@@ -71,6 +71,7 @@ secret has a default, so nothing starts until you set them.
 | `WDW_JOB_TIMEOUT_MINUTES` | worker | `30` | Time limit of one job, clone and analysis (1–1440). |
 | `WDW_MAX_REPO_MB` | worker | `2048` | Largest clone on disk; the clone is stopped beyond it. |
 | `WDW_MIN_FREE_MB` | worker | `1024` | Free space to keep on the data volume; a clone is refused or stopped below it. |
+| `WDW_EXCLUDE_PATHS` | worker | empty | Additional comma-separated gitignore-style globs, e.g. `*.csv,*.pem,data/**`. Up to 100 patterns and 256 UTF-8 bytes per pattern. See [which files count](accuracy-and-privacy.md#which-files-and-lines-count). |
 | `WDW_BLAME_JOBS` | worker | `4` | Concurrent `git blame` processes per analysis (1–16). |
 | `WDW_ANALYSIS_RETENTION` | web, worker | `7d` | Age limit for published analyses and finished jobs. Whole units (`s`, `m`, `h`, `d`), from `1h` to `365d`, or `never` to disable deletion by age. |
 | `WDW_PURGE_INTERVAL` | web, worker | `1h` | Time between purge passes after startup, from `10s` to `1d` in the same whole units. Also controls how often the web app evicts cached data for expired or deleted analyses. |
@@ -111,6 +112,14 @@ Limits that are not settings: sign-in 10 attempts per minute per client and 30 o
 and 600 overall; 50 queued analyses, 3 per GitLab user; 10 retries of failed analyses per user
 and hour. Beyond them the app answers `429` (with `Retry-After` for sign-in and *People &
 teams*).
+
+To change the exclusions with Compose, edit `WDW_EXCLUDE_PATHS` in `.env` and run
+`docker compose up -d --wait worker` with the same Compose files as the deployment. For local
+images, include `-f compose.yaml -f compose.build.yaml` before `up`. The worker publishes the
+normalized list to the shared database at startup. If no analysis matches the new rules and the
+branch head, the next analysis request rebuilds it. The normalized patterns are visible in the
+page footer and in `excludePaths` at `<BASE_PATH>/api/health`, including before sign-in.
+Use non-sensitive patterns.
 
 ## Images
 
@@ -396,6 +405,7 @@ running build: give them when you report a problem).
 | `required variable SESSION_SECRET is missing a value` (or `WORKER_INTERNAL_SECRET`, `GITLAB_DEFAULT_URL`) from compose | Set it in `.env`. |
 | web exits with `whodidwhat: invalid configuration: …` (exit 78) | The message names the variable: a secret shorter than 32 characters or equal to the other one, an invalid URL, `GITLAB_DEFAULT_URL … is not in GITLAB_ALLOWED_HOSTS`, an `http://` instance without the development flag, a bad flag or number. |
 | web exits with `BASE_PATH must be empty or /segment(/segment)* …` (exit 64) | Use `/whodidwhat`, not `whodidwhat` or `/whodidwhat/`. |
+| worker exits with `worker: WDW_EXCLUDE_PATHS …` | Fix the named pattern or list limit. Use an empty value for only the built-in exclusions. |
 | worker exits with `worker: WORKER_INTERNAL_SECRET must be set …` or `… must be an integer from …` | Fix the named variable. |
 | worker unhealthy, `/health` shows `"dataDir": false` | `/data` not writable by `WDW_UID`/`WDW_GID`: see [UID and GID](#uid-and-gid). |
 | web waits forever for the worker | The worker is unhealthy: `docker compose logs worker`. |

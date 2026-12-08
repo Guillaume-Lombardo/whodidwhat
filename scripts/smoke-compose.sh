@@ -47,6 +47,11 @@ check() {
   grep -q '"status":"ok"' <<<"$health" && grep -q '"algoVersion":' <<<"$health" \
     && grep -q '"rulesHash":"[0-9a-f]\{64\}"' <<<"$health" && grep -q '"version":' <<<"$health" \
     || { echo "unexpected health: ${health}"; exit 1; }
+  if [ -n "$bp" ]; then
+    grep -Fq '"excludePaths":["*.csv","*.pem"]' <<<"$health"
+  else
+    grep -Fq '"excludePaths":[]' <<<"$health"
+  fi
   echo "health ok: ${health}"
   api="${base_url}${bp}/api/session"
   code="$(curl -s -o /dev/null -w '%{http_code}' -X POST -H 'Content-Type: application/json' \
@@ -128,6 +133,6 @@ set -e
 }
 echo "refused (exit ${status}): $(grep -m1 BASE_PATH <<<"$out")"
 
-check ""
-check "/whodidwhat"
+WDW_EXCLUDE_PATHS= check ""
+WDW_EXCLUDE_PATHS=" *.pem,*.csv,*.pem " check "/whodidwhat"
 echo "smoke ok"

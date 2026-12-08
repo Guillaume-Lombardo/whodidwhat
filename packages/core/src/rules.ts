@@ -1,4 +1,5 @@
 import { createHash } from 'node:crypto';
+import ignore from 'ignore';
 import type { FileClass } from './types.js';
 
 /**
@@ -7,7 +8,7 @@ import type { FileClass } from './types.js';
  * edit here changes the analysis key.
  *
  * Paths are handled as "binary strings" (latin1, one char per byte), so matching works for any
- * byte sequence; every pattern below is ASCII.
+ * byte sequence. Configured patterns are converted from UTF-8 to the same representation.
  */
 export interface Rules {
   /** Language by exact file name (case-sensitive), checked before extensions. */
@@ -22,6 +23,8 @@ export interface Rules {
   excludedFilenames: string[];
   /** Lower-cased file name suffixes excluded (minified and generated code). */
   excludedSuffixes: string[];
+  /** Additional positive gitignore-style patterns. */
+  excludePaths?: readonly string[];
 }
 
 export const DEFAULT_RULES: Rules = {
@@ -203,6 +206,56 @@ export const DEFAULT_RULES: Rules = {
   ],
 };
 
+function trimPattern(raw: string): string {
+  const pattern = raw.trimStart();
+  const trimmed = pattern.trimEnd();
+  if (trimmed.length === pattern.length) return trimmed;
+  // Keep the first trailing space if it is escaped, as in a gitignore pattern.
+  let startOfEscapes = trimmed.length;
+  while (startOfEscapes > 0 && trimmed[startOfEscapes - 1] === '\\') startOfEscapes--;
+  return (trimmed.length - startOfEscapes) % 2 === 1
+    ? trimmed + pattern.charAt(trimmed.length)
+    : trimmed;
+}
+
+function normalizeExcludePaths(patterns: readonly string[]): string[] {
+  return [...new Set(patterns.map(trimPattern))].sort();
+}
+
+/** Parse the worker's comma-separated list. An unset or empty variable uses only built-in rules. */
+export function parseExcludePaths(raw: string | undefined): string[] {
+  if (raw === undefined || raw === '') return [];
+  const maxPatterns = 100;
+  const maxPatternBytes = 256;
+  const patterns = raw.split(',');
+  if (patterns.length > maxPatterns) {
+    throw new ExcludePathsError(`must contain at most ${String(maxPatterns)} patterns`);
+  }
+  for (const [index, rawPattern] of patterns.entries()) {
+    const pattern = trimPattern(rawPattern);
+    const prefix = `pattern ${String(index + 1)}`;
+    if (/\p{Cc}/u.test(rawPattern))
+      throw new ExcludePathsError(`${prefix} contains a control character`);
+    if (pattern === '') throw new ExcludePathsError(`${prefix} is empty`);
+    if (Buffer.byteLength(pattern) > maxPatternBytes) {
+      throw new ExcludePathsError(`${prefix} exceeds ${String(maxPatternBytes)} bytes`);
+    }
+    if (pattern.startsWith('!') || pattern.startsWith('#')) {
+      throw new ExcludePathsError(
+        `${prefix} must be a positive glob (escape a literal leading ! or #)`,
+      );
+    }
+  }
+  return normalizeExcludePaths(patterns);
+}
+
+export class ExcludePathsError extends Error {
+  constructor(reason: string) {
+    super(`WDW_EXCLUDE_PATHS ${reason}.`);
+    this.name = 'ExcludePathsError';
+  }
+}
+
 function canonicalJson(value: unknown): string {
   if (Array.isArray(value)) return `[${value.map(canonicalJson).join(',')}]`;
   if (value !== null && typeof value === 'object') {
@@ -215,7 +268,11 @@ function canonicalJson(value: unknown): string {
 }
 
 export function rulesHash(rules: Rules = DEFAULT_RULES): string {
-  return createHash('sha256').update(canonicalJson(rules)).digest('hex');
+  const { excludePaths = [], ...builtIn } = rules;
+  const patterns = normalizeExcludePaths(excludePaths);
+  // Keep the existing hash when no additional exclusions are configured.
+  const effective = patterns.length > 0 ? { ...builtIn, excludePaths: patterns } : builtIn;
+  return createHash('sha256').update(canonicalJson(effective)).digest('hex');
 }
 
 /** Classifies paths (binary strings) into language + excluded, with a per-path cache. */
@@ -225,12 +282,19 @@ export class Classifier {
   private readonly excludedNames: Set<string>;
   private readonly byFilename: Map<string, string>;
   private readonly byExtension: Map<string, string>;
+  private readonly excludedPaths: ReturnType<typeof ignore> | undefined;
 
   constructor(private readonly rules: Rules = DEFAULT_RULES) {
     this.excludedDirs = new Set(rules.excludedDirectories);
     this.excludedNames = new Set(rules.excludedFilenames);
     this.byFilename = new Map(Object.entries(rules.languageByFilename));
     this.byExtension = new Map(Object.entries(rules.languageByExtension));
+    const patterns = normalizeExcludePaths(rules.excludePaths ?? []);
+    if (patterns.length > 0) {
+      this.excludedPaths = ignore({ ignorecase: false }).add(
+        patterns.map((pattern) => Buffer.from(pattern).toString('latin1')),
+      );
+    }
   }
 
   classify(path: string): FileClass {
@@ -256,6 +320,7 @@ export class Classifier {
       }
     }
     if (!excluded) excluded = this.rules.excludedSuffixes.some((s) => lower.endsWith(s));
+    if (!excluded && this.excludedPaths) excluded = this.excludedPaths.ignores(path);
     return { language: this.language(name, lower), excluded };
   }
 

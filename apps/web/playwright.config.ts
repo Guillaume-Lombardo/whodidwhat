@@ -26,6 +26,7 @@ const root = join(tmpdir(), 'wdw-e2e');
 const tlsDir = join(root, 'tls');
 const reposDir = join(root, 'repos');
 const dataDir = join(root, 'data');
+process.env.WDW_E2E_DATA_DIR = dataDir;
 if (process.env.WDW_E2E_SETUP !== root) {
   rmSync(root, { recursive: true, force: true });
   mkdirSync(dataDir, { recursive: true });
@@ -66,6 +67,7 @@ export default defineConfig({
         WDW_GIT_CA_FILE: caFile,
         WDW_ALLOW_UNPINNED_GIT: '1', // the runner's git; the pinned one runs in the image
         WDW_MIN_FREE_MB: '0',
+        WDW_EXCLUDE_PATHS: ' *.pem, *.csv, *.csv ',
       },
     },
     {

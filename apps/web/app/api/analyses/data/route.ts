@@ -6,7 +6,7 @@ import {
   deniedError,
   statusFor,
 } from '@/lib/analysis-api';
-import { currentAnalysis, dashboardData } from '@/lib/analyses';
+import { currentAnalysis, dashboardData, readyStatus } from '@/lib/analyses';
 import { groupIdentities } from '@/lib/people';
 import { readPeople } from '@/lib/people-store';
 import { INSTANCE_PARAM, parseSelection, SELECTION_PARAM } from '@/lib/selection';
@@ -37,7 +37,6 @@ export function GET(request: Request): Promise<Response> {
         throw err;
       }
       if (result.status.state !== 'ready') return { status: result.status, data: null };
-      const { status } = result;
       const ref = { instance: session.instance, projectId: entry.id, branch: entry.branch };
       // One read transaction: a purge cannot remove the analysis between its reads.
       return db.transaction(
@@ -48,6 +47,7 @@ export function GET(request: Request): Promise<Response> {
               status: { state: 'missing', sha: result.access.headSha },
               data: null,
             };
+          const status = readyStatus(analysis);
           const rows = dashboardData(db, analysis.id);
           const people = readPeople(db, { instance: session.instance, userId: session.user.id });
           return {
@@ -56,10 +56,10 @@ export function GET(request: Request): Promise<Response> {
               analysis: {
                 projectId: ref.projectId,
                 branch: ref.branch,
-                sha: analysis.sha,
-                publishedAt: analysis.publishedAt ?? analysis.createdAt,
-                durationMs: analysis.durationMs,
-                commits: analysis.firstParentCommits,
+                sha: status.sha,
+                publishedAt: status.publishedAt,
+                durationMs: status.durationMs,
+                commits: status.commits,
               },
               ...rows,
               groups: groupIdentities(rows.identities, people.doc),

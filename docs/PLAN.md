@@ -246,8 +246,9 @@ documented and versioned rules, not enterprise-critical. Repos < 10k commits eac
    matched against the line's current path (gitignore-like: `*.csv`, `*.pem`, `data/**`), added to
    the built-in vendored/generated/lockfile rules. Matching files are classified *excluded*
    exactly like the built-in exclusions (still replayed, so renames across the boundary stay
-   exact; left out of ownership totals and churn). The patterns are part of `rulesHash`, so
-   changing them re-analyses on the next request. The active patterns are shown to users.
+   exact; left out of ownership totals and churn). The patterns are part of `rulesHash`.
+   An analysis is reused when its key matches. Otherwise, the next request can start a fresh
+   analysis. The active patterns are shown to users.
 8. **UBI 10 base images.** Web and worker images (and the engine test image) built from Red Hat
    UBI 10 (`registry.access.redhat.com/ubi10/...`), non-root, git from the UBI packages with its
    version pinned and checked at build time; `algoVersion` bumped if the git version changes.

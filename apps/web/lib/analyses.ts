@@ -1,6 +1,7 @@
 import {
   ALGO_VERSION,
   analyses,
+  analysisRules,
   churnDay,
   commits,
   type Db,
@@ -18,7 +19,12 @@ import type { AnalysisStatus, DashboardData } from './types';
  * so rebases, force-pushes and jobs finishing out of order cannot show another commit's data.
  */
 
-export const CURRENT_RULES_HASH = rulesHash();
+export const DEFAULT_RULES_HASH = rulesHash();
+// Use the worker's rules from the same SQLite snapshot as the analysis or job.
+export const currentRulesHash = sql<string>`coalesce(
+  (select ${analysisRules.rulesHash} from ${analysisRules} where ${analysisRules.id} = 1),
+  ${DEFAULT_RULES_HASH}
+)`;
 
 export interface BranchRef {
   instance: string;
@@ -38,11 +44,25 @@ export function currentAnalysis(db: Db, ref: BranchRef, headSha: string) {
         eq(analyses.branch, ref.branch),
         eq(analyses.sha, headSha),
         eq(analyses.algoVersion, ALGO_VERSION),
-        eq(analyses.rulesHash, CURRENT_RULES_HASH),
+        eq(analyses.rulesHash, currentRulesHash),
         eq(analyses.state, 'ready'),
       ),
     )
     .get();
+}
+
+/** Both status and dashboard reads describe the same published analysis. */
+export function readyStatus(
+  analysis: typeof analyses.$inferSelect,
+): Extract<AnalysisStatus, { state: 'ready' }> {
+  return {
+    state: 'ready',
+    sha: analysis.sha,
+    rulesHash: analysis.rulesHash,
+    publishedAt: analysis.publishedAt ?? analysis.createdAt,
+    commits: analysis.firstParentCommits,
+    durationMs: analysis.durationMs,
+  };
 }
 
 /**
@@ -56,15 +76,7 @@ export function analysisStatus(db: Db, ref: BranchRef, headSha: string): Analysi
 
 function readStatus(db: Db, ref: BranchRef, headSha: string): AnalysisStatus {
   const ready = currentAnalysis(db, ref, headSha);
-  if (ready) {
-    return {
-      state: 'ready',
-      sha: ready.sha,
-      publishedAt: ready.publishedAt ?? ready.createdAt,
-      commits: ready.firstParentCommits,
-      durationMs: ready.durationMs,
-    };
-  }
+  if (ready) return readyStatus(ready);
   const job = db
     .select()
     .from(jobs)
@@ -74,7 +86,7 @@ function readStatus(db: Db, ref: BranchRef, headSha: string): AnalysisStatus {
         eq(jobs.projectId, ref.projectId),
         eq(jobs.branch, ref.branch),
         eq(jobs.algoVersion, ALGO_VERSION),
-        eq(jobs.rulesHash, CURRENT_RULES_HASH),
+        eq(jobs.rulesHash, currentRulesHash),
         or(eq(jobs.expectedSha, headSha), eq(jobs.sha, headSha)),
       ),
     )
@@ -115,7 +127,11 @@ function readStatus(db: Db, ref: BranchRef, headSha: string): AnalysisStatus {
 
 /** A failed job the worker named (it refused to retry the head): its reason, not another job's. */
 export function failedJobStatus(db: Db, jobId: string, headSha: string): AnalysisStatus | null {
-  const job = db.select().from(jobs).where(eq(jobs.id, jobId)).get();
+  const job = db
+    .select()
+    .from(jobs)
+    .where(and(eq(jobs.id, jobId), eq(jobs.rulesHash, currentRulesHash)))
+    .get();
   if (job?.state !== 'failed') return null;
   return {
     state: 'failed',

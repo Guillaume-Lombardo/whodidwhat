@@ -27,6 +27,63 @@ describe('classification rules', () => {
     expect(c.classify(path)).toEqual({ language, excluded });
   });
 
+  const configured = new Classifier({
+    ...DEFAULT_RULES,
+    excludePaths: [
+      '*.csv',
+      '*.pem',
+      'data/**',
+      'docs/*.json',
+      '/root.txt',
+      'cache/',
+      'configs/**/sample?.[jy]ml',
+      'docs/\\[draft\\].txt',
+      'café.txt',
+      '  literal space\\  ',
+      'entry[[:digit:]].txt',
+      'entry[]].txt',
+    ],
+  });
+
+  it.each([
+    ['rows.csv', true],
+    ['nested/.private.pem', true],
+    ['nested/rows.CSV', false],
+    ['nested/new\nline.csv', true],
+    ['odd/\xff.csv', true],
+    ['data/rows/deep.txt', true],
+    ['other/data/deep.txt', false],
+    ['docs/config.json', true],
+    ['docs/deep/config.json', false],
+    ['nested/docs/config.json', false],
+    ['root.txt', true],
+    ['nested/root.txt', false],
+    ['nested/cache/file.txt', true],
+    ['nested/cache', false],
+    ['configs/sample1.yml', true],
+    ['configs/dev/sample2.jml', true],
+    ['configs/dev/sample12.yml', false],
+    ['docs/[draft].txt', true],
+    [Buffer.from('nested/café.txt').toString('latin1'), true],
+    ['pnpm-lock.yaml', true],
+    ['literal space ', true],
+    ['literal space', false],
+    ['entry2.txt', true],
+    ['entry].txt', true],
+  ])('matches configured path %s with excluded=%s', (path, excluded) => {
+    expect(configured.classify(path).excluded).toBe(excluded);
+  });
+
+  it('normalizes configured patterns before hashing and preserves the default key', () => {
+    const hash = (excludePaths: string[]) => rulesHash({ ...DEFAULT_RULES, excludePaths });
+    expect(hash([])).toBe(rulesHash());
+    expect(hash(['*.csv', '*.pem'])).toBe(hash([' *.pem ', '*.csv', '*.pem']));
+    expect(hash(['*.csv', '*.pem'])).not.toBe(hash(['*.csv']));
+    expect(hash(['*.csv'])).not.toBe(rulesHash());
+    expect(hash(['secret\\ '])).toBe(hash(['  secret\\  ']));
+    expect(hash(['secret\\ '])).not.toBe(hash(['secret']));
+  });
+
   it('hashes the rules canonically', () => {
     const reordered = Object.fromEntries(
       Object.entries(DEFAULT_RULES).reverse(),

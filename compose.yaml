@@ -30,6 +30,8 @@ services:
       WDW_MIN_FREE_MB: ${WDW_MIN_FREE_MB:-1024}
       # Concurrent `git blame` processes per analysis (1-16).
       WDW_BLAME_JOBS: ${WDW_BLAME_JOBS:-4}
+      # Additional comma-separated gitignore-style file exclusions.
+      WDW_EXCLUDE_PATHS: ${WDW_EXCLUDE_PATHS:-}
       # Optional PEM bundle (mounted in the container) for a GitLab behind a private CA.
       WDW_GIT_CA_FILE: ${WDW_GIT_CA_FILE:-}
     volumes:

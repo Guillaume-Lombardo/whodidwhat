@@ -10,7 +10,7 @@ import {
   type ProjectCube,
 } from '@/lib/aggregate';
 import { checkInstanceParam, checkProjects, database } from '@/lib/analysis-api';
-import { currentAnalysis } from '@/lib/analyses';
+import { currentAnalysis, readyStatus } from '@/lib/analyses';
 import { peopleResolver } from '@/lib/people';
 import { readPeople } from '@/lib/people-store';
 import { MAX_SELECTION } from '@/lib/gitlab/api';
@@ -95,7 +95,13 @@ export function GET(request: Request): Promise<Response> {
             };
           const cube = cachedCube(db, analysis);
           cubes.push(cube);
-          return { id, branch, path: analysis.projectPath, included: true, status };
+          return {
+            id,
+            branch,
+            path: analysis.projectPath,
+            included: true,
+            status: readyStatus(analysis),
+          };
         });
         const data =
           cubes.length === 0

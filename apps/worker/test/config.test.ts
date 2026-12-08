@@ -16,6 +16,7 @@ describe('loadWorkerConfig', () => {
       minFreeBytes: 1024 * 1024 * 1024,
       blameJobs: 4,
       retention: { analysisRetentionMs: 7 * 86_400_000, purgeIntervalMs: 3_600_000 },
+      excludePaths: [],
       gitCaFile: undefined,
       allowUnpinnedGit: false,
     });
@@ -71,6 +72,38 @@ describe('loadWorkerConfig', () => {
     const load = () => loadWorkerConfig({ ...BASE, [name]: value });
     expect(load).toThrow(WorkerConfigError);
     expect(load).toThrow(new RegExp(`^${name} must be a duration`));
+  });
+
+  it('normalizes the configured path exclusions and accepts an empty setting', () => {
+    expect(loadWorkerConfig({ ...BASE, WDW_EXCLUDE_PATHS: '' }).excludePaths).toEqual([]);
+    expect(
+      loadWorkerConfig({ ...BASE, WDW_EXCLUDE_PATHS: ' data/**, *.pem,*.csv, *.pem ' })
+        .excludePaths,
+    ).toEqual(['*.csv', '*.pem', 'data/**']);
+    expect(
+      loadWorkerConfig({
+        ...BASE,
+        WDW_EXCLUDE_PATHS: ' secret\\  ,entry[[:digit:]].txt,entry[]].txt',
+      }).excludePaths,
+    ).toEqual(['entry[[:digit:]].txt', 'entry[]].txt', 'secret\\ ']);
+  });
+
+  it.each([
+    ['*.csv,,*.pem', /pattern 2 is empty/],
+    [',*.pem', /pattern 1 is empty/],
+    ['*.csv,', /pattern 2 is empty/],
+    [' ', /pattern 1 is empty/],
+    [`${'é'.repeat(129)}`, /pattern 1 exceeds 256 bytes/],
+    [Array<string>(101).fill('*.csv').join(','), /at most 100 patterns/],
+    ['*.csv,\t*.pem', /pattern 2 contains a control character/],
+    ['*.csv\n*.pem', /pattern 1 contains a control character/],
+    ['*.csv\x7f', /pattern 1 contains a control character/],
+    ['!*.csv', /pattern 1 must be a positive glob/],
+    ['#comment', /pattern 1 must be a positive glob/],
+  ])('refuses an invalid exclusion list at startup (%#)', (value, reason) => {
+    const load = () => loadWorkerConfig({ ...BASE, WDW_EXCLUDE_PATHS: value });
+    expect(load).toThrow(WorkerConfigError);
+    expect(load).toThrow(new RegExp(`^WDW_EXCLUDE_PATHS .*${reason.source}`));
   });
 
   it('refuses numbers out of range, naming the variable', () => {

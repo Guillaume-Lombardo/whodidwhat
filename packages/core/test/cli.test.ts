@@ -1,5 +1,5 @@
 import { execFileSync, spawnSync } from 'node:child_process';
-import { mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import { mkdtempSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { basename, dirname, join } from 'node:path';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
@@ -15,6 +15,7 @@ describe.skipIf(!pinnedGit)('wdw-replay CLI', () => {
 
   beforeAll(() => {
     const out = join(root, 'dist');
+    symlinkSync(join(pkg, 'node_modules'), join(root, 'node_modules'), 'dir');
     execFileSync(
       join(pkg, '../../node_modules/.bin/tsc'),
       ['-p', join(pkg, 'tsconfig.build.json'), '--outDir', out],

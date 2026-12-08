@@ -1,7 +1,7 @@
 import { mkdtemp } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { DB_FILE, openDatabase } from '@whodidwhat/core/db';
+import { analysisRules, DB_FILE, openDatabase } from '@whodidwhat/core/db';
 import { migrateDatabase } from '@whodidwhat/core/db/migrate';
 import { createApp } from './app.js';
 import { installAskpass } from './clone.js';
@@ -38,9 +38,15 @@ async function main(): Promise<void> {
     maxRepoBytes: config.maxRepoBytes,
     minFreeBytes: config.minFreeBytes,
     blameJobs: config.blameJobs,
+    excludePaths: config.excludePaths,
     caFile: config.gitCaFile,
   });
   const recovered = await queue.start();
+  const activeRules = { rulesHash: queue.rulesHash, excludePaths: config.excludePaths };
+  db.insert(analysisRules)
+    .values({ id: 1, ...activeRules })
+    .onConflictDoUpdate({ target: analysisRules.id, set: activeRules })
+    .run();
   if (recovered.interrupted > 0 || recovered.discarded > 0) {
     process.stdout.write(
       `worker: ${String(recovered.interrupted)} interrupted jobs, ${String(recovered.discarded)} unpublished analyses removed\n`,

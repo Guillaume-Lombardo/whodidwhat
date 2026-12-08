@@ -241,6 +241,37 @@ export function exclusions(root: string): FixtureRepo {
   return r;
 }
 
+/** Configured exclusions: renamed files keep their owners across both directions. */
+export function configuredExclusions(root: string): FixtureRepo {
+  const r = new FixtureRepo(root, 'configured-exclusions');
+  r.lines('data/rows.csv', ['row 1', 'row 2', 'row 3', 'row 4'])
+    .lines('src/notes.txt', ['note 1', 'note 2'])
+    .lines('keys/example.pem', [
+      'placeholder 1',
+      'placeholder 2',
+      'placeholder 3',
+      'placeholder 4',
+    ]);
+  r.commit(alice, 'initial');
+
+  r.mv('data/rows.csv', 'src/rows.txt');
+  r.commit(bob, 'move rows to a counted path');
+
+  r.mv('src/notes.txt', 'data/notes.csv');
+  r.commit(carol, 'move notes to an excluded path');
+
+  r.lines('keys/example.pem', [
+    'placeholder 1',
+    'replaced placeholder',
+    'placeholder 3',
+    'placeholder 4',
+    'placeholder 5',
+  ]);
+  r.lines('src/rows.txt', ['row 1', 'row 2', 'row 3', 'row 4', 'row 5']);
+  r.commit(bob, 'edit tracked rows and excluded placeholders');
+  return r;
+}
+
 /** Mailmap: the analysed revision's .mailmap applies to the whole history. */
 export function mailmap(root: string): { repo: FixtureRepo; beforeMailmap: string } {
   const r = new FixtureRepo(root, 'mailmap');

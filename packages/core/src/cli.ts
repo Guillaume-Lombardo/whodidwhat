@@ -4,6 +4,7 @@ import { once } from 'node:events';
 import { finished } from 'node:stream/promises';
 import { parseArgs } from 'node:util';
 import { analyze, gitVersion, type AnalyzeOptions } from './analyze.js';
+import { DEFAULT_RULES, parseExcludePaths } from './rules.js';
 import { PINNED_GIT_VERSION } from './version.js';
 
 const USAGE = `Usage: wdw-replay <bare-repo> --branch <name> [options]
@@ -21,6 +22,8 @@ Options:
   --no-churn             skip the churn pass
   --out <file>           write records to <file> instead of stdout
   -h, --help             show this help
+
+WDW_EXCLUDE_PATHS adds comma-separated file exclusion patterns.
 
 Exit code: 0 ok, 1 verification mismatches, 2 usage or analysis error.
 The git version should be ${PINNED_GIT_VERSION} (pinned in the worker image).`;
@@ -60,6 +63,7 @@ async function main(): Promise<number> {
     verify = { points };
   }
 
+  const excludePaths = parseExcludePaths(process.env.WDW_EXCLUDE_PATHS);
   const version = await gitVersion();
   if (version !== PINNED_GIT_VERSION) {
     process.stderr.write(`warning: git ${version} is not the pinned ${PINNED_GIT_VERSION}\n`);
@@ -80,6 +84,7 @@ async function main(): Promise<number> {
     branch: values.branch,
     jobs,
     churn: !values['no-churn'],
+    rules: { ...DEFAULT_RULES, excludePaths },
   };
   if (values.sha !== undefined) options.sha = values.sha;
   if (verify !== undefined) options.verify = verify;

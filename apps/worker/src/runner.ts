@@ -8,7 +8,7 @@ import type { AnalysisKey, Store } from './store.js';
  * Runs the replay engine (`wdw-replay`, packages/core) in a child process on the cloned bare
  * repository and streams its NDJSON records into the database. A child process keeps the
  * worker's HTTP API responsive and lets a timeout kill the whole process group (git included).
- * The child never sees the GitLab token: its environment holds PATH and TMPDIR only.
+ * The child receives only PATH, TMPDIR and the configured exclusion patterns.
  */
 
 const require = createRequire(import.meta.url);
@@ -34,6 +34,7 @@ export interface RunAnalysisOptions {
   /** `path_with_namespace` of the project, stored with the analysis. */
   projectPath?: string;
   blameJobs: number;
+  excludePaths: readonly string[];
   signal: AbortSignal;
   store: Store;
   /** Progress rows are written at most this often. */
@@ -57,7 +58,11 @@ export async function runAnalysis(opts: RunAnalysisOptions): Promise<number> {
       String(opts.blameJobs),
     ],
     {
-      env: { PATH: process.env.PATH ?? '/usr/bin:/bin', TMPDIR: opts.tmpDir },
+      env: {
+        PATH: process.env.PATH ?? '/usr/bin:/bin',
+        TMPDIR: opts.tmpDir,
+        WDW_EXCLUDE_PATHS: opts.excludePaths.join(','),
+      },
       stdio: ['ignore', 'pipe', 'pipe'],
       detached: true,
     },

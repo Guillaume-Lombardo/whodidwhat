@@ -2,7 +2,8 @@ import { ALGO_VERSION, type Db } from '@whodidwhat/core/db';
 import { cachedCube } from './aggregate';
 import { recentlyDenied, rememberDenial } from './access';
 import { checkProjects, viewerOf } from './analysis-api';
-import { CURRENT_RULES_HASH, currentAnalysis } from './analyses';
+import { sql } from 'drizzle-orm';
+import { currentAnalysis, currentRulesHash } from './analyses';
 import { BodyTooLarge, readLimitedText, RequestError } from './api';
 import { getConfig } from './config';
 import { getWriteDb } from './db';
@@ -104,16 +105,12 @@ export interface PeopleView extends PeopleState {
 
 /** Branches of this instance with a published analysis (current algorithm and rules). */
 function analysedBranches(db: Db, instance: string): { id: number; branch: string }[] {
-  return db.$client
-    .prepare(
-      `select project_id id, branch from analyses
-       where instance = ? and state = 'ready' and algo_version = ? and rules_hash = ?
-       group by project_id, branch order by max(published_at) desc limit ?`,
-    )
-    .all(instance, ALGO_VERSION, CURRENT_RULES_HASH, MAX_PEOPLE_BRANCHES + 1) as {
-    id: number;
-    branch: string;
-  }[];
+  return db.all(sql`
+    select project_id id, branch from analyses
+    where instance = ${instance} and state = 'ready' and algo_version = ${ALGO_VERSION}
+      and rules_hash = ${currentRulesHash}
+    group by project_id, branch order by max(published_at) desc limit ${MAX_PEOPLE_BRANCHES + 1}
+  `);
 }
 
 /**

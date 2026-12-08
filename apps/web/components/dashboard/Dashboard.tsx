@@ -37,6 +37,7 @@ import {
   Segmented,
   swatch,
   tooltipStyle,
+  useRefreshRulesFooter,
   whole,
 } from './common';
 import { type ChartOption, EChart } from './EChart';
@@ -136,6 +137,7 @@ export function Dashboard({
   const title = project?.nameWithNamespace ?? `Project #${String(projectId)}`;
   const status = load.state === 'loaded' ? load.view.status : undefined;
   const data = load.state === 'loaded' ? load.view.data : null;
+  useRefreshRulesFooter(data === null ? undefined : status);
 
   return (
     <div className="space-y-5">
@@ -230,7 +232,7 @@ function PendingCard({
         <>
           <h2 className="font-semibold">
             {status.state === 'missing'
-              ? 'This branch has not been analysed at its current head'
+              ? 'This branch needs an analysis for its current head and rules'
               : status.state === 'interrupted'
                 ? 'The analysis was interrupted'
                 : 'The analysis failed'}
@@ -506,7 +508,7 @@ function Charts({ data }: { data: DashboardData }) {
           Drag the bar under the chart (or scroll on it), or set the dates above, to choose a
           period. Click a legend entry to hide it; the churn chart and the table follow.
           {data.excludedLines > 0 &&
-            ` ${whole.format(data.excludedLines)} lines in vendored, generated or lock files are not counted.`}
+            ` ${whole.format(data.excludedLines)} lines in excluded files are not counted.`}
         </p>
       </Card>
 

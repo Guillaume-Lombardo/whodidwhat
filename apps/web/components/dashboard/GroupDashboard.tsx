@@ -29,6 +29,7 @@ import {
   Segmented,
   swatch,
   tooltipStyle,
+  useRefreshRulesFooter,
   whole,
 } from './common';
 import { type ChartOption, EChart } from './EChart';
@@ -143,6 +144,8 @@ export function GroupDashboard({
   const statuses = useAnalysisStatuses(instance, entries, onSessionEnded);
   const bulk = useBulkLaunch(statuses, entries);
   const view = load.state === 'loaded' ? load.view : null;
+  const included = view?.projects.find((project) => project.included);
+  useRefreshRulesFooter(included?.status);
   const liveStatus = useCallback(
     (p: AggregateProject): AggregateProject['status'] => {
       // A refusal from the aggregate read wins (the status route would refuse the same way).
@@ -267,10 +270,10 @@ export function GroupDashboard({
   );
 }
 
-/** What the aggregate depends on in a status: ready at which head, refused, or neither. */
+/** Identify the published analysis in a status, including replacements at the same head. */
 function accessSig(s: BranchStatus | undefined): string {
   if (!s) return '?';
-  if (s.state === 'ready') return `r:${s.sha}`;
+  if (s.state === 'ready') return `r:${s.sha}:${String(s.publishedAt)}`;
   return s.state === 'denied' ? 'd' : 'o';
 }
 
@@ -670,7 +673,7 @@ function Charts({
           {data.bucketAdjusted &&
             ` The timeline is too long for the size asked: ${data.bucket}s are used.`}
           {data.excludedLines > 0 &&
-            ` ${whole.format(data.excludedLines)} lines in vendored, generated or lock files are not counted.`}
+            ` ${whole.format(data.excludedLines)} lines in excluded files are not counted.`}
         </p>
       </Card>
 

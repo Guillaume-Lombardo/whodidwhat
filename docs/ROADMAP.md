@@ -11,7 +11,7 @@ Each lot is one pull request. Details and rules: [PLAN.md](PLAN.md).
 - [x] Lot 4 — Groups & multi-project: time-bucket aggregation, language/project filters, scheduled purge.
 - [x] Lot 5 — Aliases & teams: merge identities / assign to team, suggestions, JSON import/export.
 - [x] Lot 6 — Polish: docs (rules, privacy, deployment), configuration, image publication.
-- [ ] Lot 7 — Configurable file exclusions (`WDW_EXCLUDE_PATHS`, part of `rulesHash`).
+- [x] Lot 7 — Configurable file exclusions (`WDW_EXCLUDE_PATHS`, part of `rulesHash`).
 - [ ] Lot 8 — UBI 10 base images for web, worker and engine tests.
 - [x] Lot 9 — Configurable analysis retention and purge schedule (or no purge).
 - [ ] Lot 10 — Team hierarchy (sub-teams, roll-up by level, import/export v2).

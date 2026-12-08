@@ -1,7 +1,7 @@
 import { randomUUID } from 'node:crypto';
 import { mkdir, readdir, rm } from 'node:fs/promises';
 import { join } from 'node:path';
-import { ALGO_VERSION, rulesHash } from '@whodidwhat/core/db';
+import { ALGO_VERSION, DEFAULT_RULES, rulesHash } from '@whodidwhat/core/db';
 import { CloneError, hardenedClone, type CloneOptions, type CloneRequest } from './clone.js';
 import { AnalysisError, runAnalysis } from './runner.js';
 import type { AnalysisKey, Store } from './store.js';
@@ -64,6 +64,7 @@ export interface QueueOptions {
   maxRepoBytes: number;
   minFreeBytes: number;
   blameJobs: number;
+  excludePaths?: readonly string[];
   caFile?: string | undefined;
   /** Jobs waiting in all (default 50) and queued or running per GitLab user (default 3). */
   maxQueued?: number;
@@ -91,8 +92,6 @@ interface Job {
   deadline: number;
 }
 
-export const CURRENT_RULES_HASH = rulesHash();
-
 export class JobQueue {
   private readonly byKey = new Map<string, Job>();
   private readonly pending: Job[] = [];
@@ -104,7 +103,11 @@ export class JobQueue {
   private readonly idle = new Set<() => void>();
   private closed = false;
 
-  constructor(private readonly opts: QueueOptions) {}
+  readonly rulesHash: string;
+
+  constructor(private readonly opts: QueueOptions) {
+    this.rulesHash = rulesHash({ ...DEFAULT_RULES, excludePaths: opts.excludePaths ?? [] });
+  }
 
   /** Empties the clone directory (worker start) and marks leftover jobs interrupted. */
   async start(): Promise<{ interrupted: number; discarded: number }> {
@@ -119,7 +122,7 @@ export class JobQueue {
    * Requests are deduplicated per requester before the clone (another user's token may fail where
    * theirs works); jobs of different users that clone the same sha still build one analysis.
    */
-  static dedupKey(
+  private dedupKey(
     r: Pick<JobRequest, 'instance' | 'username' | 'projectId' | 'branch' | 'expectedSha'>,
   ): string {
     return JSON.stringify([
@@ -129,7 +132,7 @@ export class JobQueue {
       r.branch,
       r.expectedSha,
       ALGO_VERSION,
-      CURRENT_RULES_HASH,
+      this.rulesHash,
     ]);
   }
 
@@ -142,7 +145,7 @@ export class JobQueue {
       branch: request.branch,
       expectedSha: request.expectedSha,
       algoVersion: ALGO_VERSION,
-      rulesHash: CURRENT_RULES_HASH,
+      rulesHash: this.rulesHash,
     };
     const existing = store.readyAnalysis({ ...base, sha: request.expectedSha });
     if (existing) {
@@ -150,7 +153,7 @@ export class JobQueue {
       store.createDoneJob({ id, ...base }, existing.id);
       return { jobId: id, state: 'done', analysisId: existing.id, deduplicated: false };
     }
-    const key = JobQueue.dedupKey(request);
+    const key = this.dedupKey(request);
     const active = this.byKey.get(key);
     if (active) {
       return { jobId: active.id, state: active.state, analysisId: null, deduplicated: true };
@@ -288,7 +291,7 @@ export class JobQueue {
         branch: request.branch,
         sha: cloned.sha,
         algoVersion: ALGO_VERSION,
-        rulesHash: CURRENT_RULES_HASH,
+        rulesHash: this.rulesHash,
       };
       const analysisKey = JSON.stringify(key);
       const ready = store.readyAnalysis(key);
@@ -308,6 +311,7 @@ export class JobQueue {
           key,
           projectPath: request.projectPath,
           blameJobs: this.opts.blameJobs,
+          excludePaths: this.opts.excludePaths ?? [],
           signal: controller.signal,
           store,
         });
