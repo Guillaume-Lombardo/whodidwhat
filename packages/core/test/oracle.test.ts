@@ -1,0 +1,353 @@
+import { mkdtempSync, rmSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { afterAll, beforeAll, describe, expect, it } from 'vitest';
+import { openRepository } from '../src/analyze.js';
+import { IdentityTable } from '../src/identities.js';
+import { Replay } from '../src/replay.js';
+import { Classifier } from '../src/rules.js';
+import { verifyOwnership } from '../src/verify.js';
+import {
+  ambiguous,
+  binaries,
+  exclusions,
+  LATIN1_NAME,
+  linear,
+  mailmap,
+  merges,
+} from './fixtures/fixtures.js';
+import { collect, finalByKey, nameOf, pinnedGit, sumDeltas, type Collected } from './helpers.js';
+
+const root = mkdtempSync(join(tmpdir(), 'wdw-fixtures-'));
+afterAll(() => rmSync(root, { recursive: true, force: true }));
+
+/** Invariants that hold for every analysis. */
+function checkInvariants(c: Collected): void {
+  // Cumulated deltas equal the final ownership.
+  expect(sumDeltas(c)).toEqual(finalByKey(c));
+  // Commit indexes are dense and the axis is monotonic.
+  c.commits.forEach((commit, i) => {
+    expect(commit.idx).toBe(i);
+    if (i > 0) expect(commit.axisDate >= (c.commits[i - 1]?.axisDate ?? '')).toBe(true);
+  });
+  expect(c.commits.length).toBe(c.analysis.firstParentCommits);
+  // No zero deltas, no duplicate keys within a commit.
+  const seen = new Set<string>();
+  for (const d of c.deltas) {
+    expect(d.delta).not.toBe(0);
+    const key = `${String(d.commitIdx)}|${String(d.identityId)}|${d.language}|${String(d.excluded)}`;
+    expect(seen.has(key)).toBe(false);
+    seen.add(key);
+  }
+}
+
+/** Ownership equals `git blame --porcelain` at every first-parent commit. */
+function expectOracle(c: Collected): void {
+  expect(c.verify.length).toBe(c.commits.length);
+  for (const v of c.verify) {
+    expect({ commit: v.commitIdx, mismatches: v.mismatches }).toEqual({
+      commit: v.commitIdx,
+      mismatches: [],
+    });
+  }
+  expect(c.stats.verifyFailures).toBe(0);
+}
+
+/** Final per-file owners (names), keyed by path decoded as UTF-8 (latin1 kept for invalid names). */
+async function ownersAtEnd(gitDir: string, sha?: string): Promise<Record<string, string[]>> {
+  const { ctx, dispose } = await openRepository(gitDir, 'main', sha);
+  try {
+    const identities = new IdentityTable();
+    const replay = new Replay({
+      ctx,
+      identities,
+      classifier: new Classifier(),
+      blameConcurrency: 2,
+    });
+    for await (const _ of replay.run());
+    const out: Record<string, string[]> = {};
+    for (const [path, owners] of replay.snapshot()) {
+      const bytes = Buffer.from(path, 'latin1');
+      const utf8 = bytes.toString('utf8');
+      out[Buffer.from(utf8).equals(bytes) ? utf8 : path] = owners.map(
+        (id) => identities.get(id).name,
+      );
+    }
+    return out;
+  } finally {
+    await dispose();
+  }
+}
+
+/** Churn summed over days: "name|language|excluded" → [added, removed]. */
+function churnByKey(c: Collected): Record<string, [number, number]> {
+  const out: Record<string, [number, number]> = {};
+  for (const r of c.churn) {
+    const key = `${nameOf(c, r.identityId)}|${r.language}|${String(r.excluded)}`;
+    const cur = out[key] ?? [0, 0];
+    out[key] = [cur[0] + r.added, cur[1] + r.removed];
+  }
+  return out;
+}
+
+function deltasOf(c: Collected, idx: number): Record<string, number> {
+  return sumDeltas(
+    c,
+    c.deltas.filter((d) => d.commitIdx === idx),
+  );
+}
+
+describe.skipIf(!pinnedGit)('replay engine vs git blame oracle', () => {
+  describe('linear history', () => {
+    let gitDir: string;
+    let c: Collected;
+    beforeAll(async () => {
+      gitDir = linear(root).bare();
+      c = await collect({ gitDir, branch: 'main', verify: 'all' });
+    });
+
+    it('matches blame at every commit', () => {
+      expectOracle(c);
+      checkInvariants(c);
+    });
+
+    it('emits zero-delta points for the empty and the mode-only commits', () => {
+      expect(c.commits.map((x) => x.idx)).toEqual([0, 1, 2, 3, 4, 5, 6, 7, 8]);
+      expect(deltasOf(c, 2)).toEqual({});
+      expect(deltasOf(c, 3)).toEqual({});
+    });
+
+    it('tracks renames, no-EOL, CRLF and odd paths', async () => {
+      const owners = await ownersAtEnd(gitDir);
+      expect(owners).toEqual({
+        'lib/main.ts': ['Alice', 'Bob', 'Alice', 'Alice', 'Bob'],
+        'README.md': ['Alice', 'Bob', 'Bob'],
+        'crlf.txt': ['Alice', 'Carol', 'Alice', 'Carol'],
+        'script.sh': ['Alice', 'Alice'],
+        [LATIN1_NAME.toString('latin1')]: ['Alice', 'Bob'],
+        'moved/we ird "q".txt': ['Alice'],
+        ':colon.txt': ['Alice'],
+        '-dash.txt': ['Alice'],
+        'tab\tname.txt': ['Alice'],
+        'new\nline.txt': ['Alice', 'Bob'],
+        'ünïcödé.md': ['Alice'],
+      });
+    });
+
+    it('computes churn per author, language and exclusion; renames count modified lines only', () => {
+      expect(churnByKey(c)).toEqual({
+        'Alice|TypeScript|false': [5, 0],
+        'Alice|Markdown|false': [3, 0],
+        'Alice|Text|false': [9, 0],
+        'Alice|Shell|false': [2, 0],
+        'Alice|Python|false': [2, 0],
+        'Bob|TypeScript|false': [2, 2],
+        'Bob|Markdown|false': [2, 1],
+        'Bob|Text|false': [2, 0],
+        'Bob|Python|false': [0, 2],
+        'Carol|Text|false': [2, 1],
+      });
+      expect(new Set(c.churn.map((r) => r.dayUtc))).toEqual(new Set(['2024-01-01']));
+    });
+  });
+
+  describe('merge-commit MRs', () => {
+    let gitDir: string;
+    let c: Collected;
+    beforeAll(async () => {
+      gitDir = merges(root).bare();
+      c = await collect({ gitDir, branch: 'main', verify: 'all' });
+    });
+
+    it('matches blame at every commit', () => {
+      expectOracle(c);
+      checkInvariants(c);
+      expect(c.stats.merges).toBe(6);
+      expect(c.stats.blames).toBeGreaterThanOrEqual(6);
+    });
+
+    it('re-attributes merged lines to their authors', async () => {
+      expect(await ownersAtEnd(gitDir)).toEqual({
+        // f1 alice, F2 from mr1 (bob), f3 from mr8 (dave), "same line" added on both sides: the
+        // first parent's (alice), as blame does.
+        'f.ts': ['Alice', 'Bob', 'Dave', 'Alice', 'Alice', 'Alice'],
+        // Conflict resolved by the merger: the resolution line stays with the merger.
+        'lib/g.ts': ['Alice', 'Dave', 'Carol', 'Alice', 'Erin'],
+        // Merge result equal to the second-parent blob: alice's main-side edit is gone.
+        'h.ts': ['Alice', 'Bob', 'Bob', 'Alice', 'Bob'],
+        'k.ts': ['Erin', 'Alice', 'Alice'],
+        'n.ts': ['Bob', 'Dave'],
+        's.ts': ['Dave', 'Dave'],
+        'ff.ts': ['Bob', 'Erin'],
+      });
+    });
+
+    it('dates the timeline by first-parent committer date', () => {
+      const merge = c.commits.find((x) => x.isMerge);
+      expect(merge && nameOf(c, merge.identityId)).toBe('Carol');
+      expect(
+        c.commits.every((x) => x.parents.length === (x.isMerge ? 2 : x.idx === 0 ? 0 : 1)),
+      ).toBe(true);
+    });
+
+    it('counts side-branch commits in churn but not merges', () => {
+      const churn = churnByKey(c);
+      expect(churn['Dave|TypeScript|false']).toBeDefined();
+      expect(churn['Carol|TypeScript|false']).toBeUndefined();
+    });
+
+    it('is deterministic', async () => {
+      const again = await collect({ gitDir, branch: 'main', jobs: 8, verify: 'all' });
+      const strip = (x: Collected) => ({ ...x, stats: { ...x.stats, durationMs: 0 } });
+      expect(strip(again)).toEqual(strip(c));
+    });
+  });
+
+  describe('binaries, attributes, symlinks, submodules, type changes', () => {
+    let gitDir: string;
+    let c: Collected;
+    beforeAll(async () => {
+      gitDir = binaries(root).bare();
+      c = await collect({ gitDir, branch: 'main', verify: 'all' });
+    });
+
+    it('matches blame at every commit', () => {
+      expectOracle(c);
+      checkInvariants(c);
+    });
+
+    it('tracks text files only, ignoring .gitattributes', async () => {
+      expect(await ownersAtEnd(gitDir)).toEqual({
+        // text → binary → text: "common" (in all three versions) goes back to alice.
+        'data.txt': ['Carol', 'Alice', 'Carol', 'Alice'],
+        // `binary` in .gitattributes is ignored: still tracked.
+        'notes.md': ['Alice', 'Alice', 'Erin'],
+        '.gitattributes': ['Alice', 'Alice', 'Alice'],
+        // Binary renamed into a text file: lines common with the binary blob keep their owner.
+        'blob.txt': [...Array<string>(8).fill('Alice'), 'Dave'],
+        // Binary → text on a side branch, merged.
+        'img/logo.png': ['Bob', 'Bob'],
+      });
+    });
+
+    it('removes every line when a file becomes binary', () => {
+      // Commit 2: data.txt becomes binary (4 lines by alice).
+      expect(deltasOf(c, 2)).toEqual({ 'Alice|Text|false': -4 });
+    });
+  });
+
+  describe('exclusion-crossing renames', () => {
+    let c: Collected;
+    beforeAll(async () => {
+      c = await collect({ gitDir: exclusions(root).bare(), branch: 'main', verify: 'all' });
+    });
+
+    it('matches blame at every commit', () => {
+      expectOracle(c);
+      checkInvariants(c);
+    });
+
+    it('emits transfer deltas between classes', () => {
+      expect(deltasOf(c, 0)).toEqual({ 'Alice|JavaScript|false': 4, 'Alice|JSON|true': 2 });
+      expect(deltasOf(c, 1)).toEqual({ 'Alice|JavaScript|false': -4, 'Alice|JavaScript|true': 4 });
+      expect(deltasOf(c, 2)).toEqual({
+        'Alice|JavaScript|true': -4,
+        'Alice|TypeScript|false': 3,
+        'Carol|TypeScript|false': 1,
+      });
+      expect(deltasOf(c, 3)).toEqual({ 'Bob|JSON|true': 1 });
+    });
+
+    it('counts only modified lines of renames in churn', () => {
+      expect(churnByKey(c)).toEqual({
+        'Alice|JavaScript|false': [4, 0],
+        'Alice|JSON|true': [2, 0],
+        'Carol|TypeScript|false': [1, 1],
+        'Bob|JSON|true': [1, 0],
+      });
+    });
+  });
+
+  describe('mailmap', () => {
+    let gitDir: string;
+    let beforeMailmap: string;
+    let c: Collected;
+    beforeAll(async () => {
+      const f = mailmap(root);
+      gitDir = f.repo.bare();
+      beforeMailmap = f.beforeMailmap;
+      c = await collect({ gitDir, branch: 'main', verify: 'all' });
+    });
+
+    it('matches blame at every commit', () => {
+      expectOracle(c);
+      checkInvariants(c);
+    });
+
+    it("applies the analysed revision's .mailmap to all history", () => {
+      expect(c.identities.map((i) => `${i.name} <${i.email}>`).sort()).toEqual([
+        'Alice <alice@example.com>',
+        'Bobby <bob@example.com>',
+      ]);
+    });
+
+    it('uses no mailmap when the analysed revision has none', async () => {
+      const early = await collect({ gitDir, branch: 'main', sha: beforeMailmap, verify: 'all' });
+      expectOracle(early);
+      expect(early.identities.map((i) => `${i.name} <${i.email}>`).sort()).toEqual([
+        'Alice <alice@example.com>',
+        'Bob <bob@example.com>',
+        'alice <alice@old.example>',
+      ]);
+    });
+  });
+
+  describe('ambiguous renames (replay is the reference)', () => {
+    let c: Collected;
+    let gitDir: string;
+    beforeAll(async () => {
+      gitDir = ambiguous(root).bare();
+      c = await collect({ gitDir, branch: 'main' });
+    });
+
+    it('pairs identical renamed files as stated', async () => {
+      checkInvariants(c);
+      expect(await ownersAtEnd(gitDir)).toEqual({
+        'x/first.txt': ['Alice', 'Alice'],
+        'x/second.txt': ['Bob', 'Bob'],
+      });
+    });
+  });
+
+  it('reports mismatches when ownership differs from blame', async () => {
+    const gitDir = join(root, 'linear.git');
+    const { ctx, dispose } = await openRepository(gitDir, 'main');
+    try {
+      const identities = new IdentityTable();
+      const replay = new Replay({
+        ctx,
+        identities,
+        classifier: new Classifier(),
+        blameConcurrency: 2,
+      });
+      for await (const _ of replay.run());
+      const tampered = new Map(replay.snapshot());
+      const readme = tampered.get('README.md') ?? [];
+      tampered.set('README.md', [
+        ...readme.slice(0, -1),
+        identities.intern('Mallory', 'm@example.com'),
+      ]);
+      tampered.delete('script.sh');
+      tampered.set('ghost.txt', []);
+      const result = await verifyOwnership(ctx, ctx.sha, tampered, identities, 2);
+      expect(result.mismatchCount).toBe(3);
+      expect(result.mismatches.map((m) => [m.path, m.line])).toEqual([
+        ['README.md', 3],
+        ['ghost.txt', 0],
+        ['script.sh', 0],
+      ]);
+    } finally {
+      await dispose();
+    }
+  });
+});

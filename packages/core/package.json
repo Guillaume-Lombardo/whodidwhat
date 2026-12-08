@@ -1,0 +1,25 @@
+{
+  "name": "@whodidwhat/core",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "description": "Replay engine: line ownership and churn from git history",
+  "exports": {
+    ".": {
+      "wdw-source": "./src/index.ts",
+      "types": "./dist/index.d.ts",
+      "default": "./dist/index.js"
+    }
+  },
+  "bin": {
+    "wdw-replay": "./dist/cli.js"
+  },
+  "files": [
+    "dist"
+  ],
+  "scripts": {
+    "build": "tsc -p tsconfig.build.json",
+    "typecheck": "tsc -p tsconfig.json --noEmit",
+    "test": "vitest run"
+  }
+}

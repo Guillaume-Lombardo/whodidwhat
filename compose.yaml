@@ -1,0 +1,66 @@
+# whodidwhat: web + worker sharing a local data volume (Docker Compose and Podman Compose).
+# Both containers run with the same UID/GID; web starts once the worker is healthy.
+name: whodidwhat
+
+x-app-build-args: &app-build-args
+  APP_UID: ${WDW_UID:-10001}
+  APP_GID: ${WDW_GID:-10001}
+
+services:
+  worker:
+    build:
+      context: .
+      dockerfile: apps/worker/Dockerfile
+      args: *app-build-args
+    image: whodidwhat-worker:local
+    user: '${WDW_UID:-10001}:${WDW_GID:-10001}'
+    environment:
+      WDW_DATA_DIR: /data
+      WORKER_PORT: '8080'
+    volumes:
+      - data:/data
+    healthcheck:
+      test:
+        - CMD
+        - node
+        - -e
+        - "fetch('http://127.0.0.1:8080/health').then(r => process.exit(r.ok ? 0 : 1), () => process.exit(1))"
+      interval: 10s
+      timeout: 5s
+      retries: 5
+      start_period: 10s
+    restart: unless-stopped
+
+  web:
+    build:
+      context: .
+      dockerfile: apps/web/Dockerfile
+      args: *app-build-args
+    image: whodidwhat-web:local
+    user: '${WDW_UID:-10001}:${WDW_GID:-10001}'
+    environment:
+      # Sub-path behind a reverse proxy, e.g. /whodidwhat (empty = served at the root).
+      BASE_PATH: ${BASE_PATH:-}
+      WDW_DATA_DIR: /data
+      WORKER_URL: http://worker:8080
+    ports:
+      - '${WDW_WEB_PORT:-3000}:3000'
+    volumes:
+      - data:/data
+    depends_on:
+      worker:
+        condition: service_healthy
+    healthcheck:
+      test:
+        - CMD
+        - node
+        - -e
+        - "fetch('http://127.0.0.1:3000' + (process.env.BASE_PATH || '') + '/api/health').then(r => process.exit(r.ok ? 0 : 1), () => process.exit(1))"
+      interval: 10s
+      timeout: 5s
+      retries: 5
+      start_period: 15s
+    restart: unless-stopped
+
+volumes:
+  data:

@@ -114,6 +114,12 @@ documented and versioned rules, not enterprise-critical. Repos < 10k commits eac
 - Jobs: in-memory queue in the worker, status in SQLite, dedup by key; on worker start,
   `queued`/`running` → `interrupted`.
 - Charts: ECharts. One image per app + `compose.yaml` (Docker & Podman).
+- **Sub-path deployment:** `BASE_PATH` (e.g. `/whodidwhat`, empty = root), read at container start,
+  not at build: the web image is built with a placeholder `basePath` that the entrypoint rewrites
+  (strict validation: empty or `/segment(/segment)*` in `[A-Za-z0-9._-]`, no trailing slash), so one
+  published image serves any sub-path. Pages, assets, API routes, healthcheck and redirects live
+  under it. The session cookie (lot 2) gets `Path=<BASE_PATH>/`; Origin checks and redirects take
+  `BASE_PATH` into account. The worker is internal and unaffected.
 
 ## 5. Aliases & teams
 - User configuration, not purged, stored server-side keyed by (instance, GitLab user id), JSON

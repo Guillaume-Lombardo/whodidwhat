@@ -8,3 +8,5 @@ coverage/
 !.env.example
 data/
 .agent-tmp/
+*.tsbuildinfo
+next-env.d.ts

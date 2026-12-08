@@ -1,0 +1,110 @@
+#!/usr/bin/env node
+import { createWriteStream } from 'node:fs';
+import { once } from 'node:events';
+import { parseArgs } from 'node:util';
+import { analyze, gitVersion, type AnalyzeOptions } from './analyze.js';
+import { PINNED_GIT_VERSION } from './version.js';
+
+const USAGE = `Usage: wdw-replay <bare-repo> --branch <name> [options]
+
+Replays the first-parent history of <branch> and prints NDJSON records:
+analysis, identity, commit, ownership_delta, verify, churn_day, final_ownership, stats.
+
+Options:
+  --branch <name>        branch to analyse (refs/heads/<name>), required
+  --sha <sha>            analyse this exact commit instead of the branch head
+  --jobs <n>             concurrent git blame processes (default 4)
+  --verify               compare ownership with git blame --porcelain at several commits
+  --verify-points <n>    number of evenly spaced first-parent commits to verify (default 5)
+  --verify-all           verify at every first-parent commit
+  --no-churn             skip the churn pass
+  --out <file>           write records to <file> instead of stdout
+  -h, --help             show this help
+
+Exit code: 0 ok, 1 verification mismatches, 2 usage or analysis error.
+The git version should be ${PINNED_GIT_VERSION} (pinned in the worker image).`;
+
+async function main(): Promise<number> {
+  const { values, positionals } = parseArgs({
+    allowPositionals: true,
+    options: {
+      branch: { type: 'string' },
+      sha: { type: 'string' },
+      jobs: { type: 'string' },
+      verify: { type: 'boolean' },
+      'verify-points': { type: 'string' },
+      'verify-all': { type: 'boolean' },
+      'no-churn': { type: 'boolean' },
+      out: { type: 'string' },
+      help: { type: 'boolean', short: 'h' },
+    },
+  });
+  if (values.help) {
+    process.stdout.write(`${USAGE}\n`);
+    return 0;
+  }
+  const gitDir = positionals[0];
+  if (!gitDir || positionals.length !== 1 || !values.branch) {
+    process.stderr.write(`${USAGE}\n`);
+    return 2;
+  }
+  const jobs = values.jobs === undefined ? 4 : Number(values.jobs);
+  if (!Number.isInteger(jobs) || jobs < 1) throw new Error('--jobs must be a positive integer');
+  let verify: AnalyzeOptions['verify'];
+  if (values['verify-all']) verify = 'all';
+  else if (values.verify || values['verify-points'] !== undefined) {
+    const points = values['verify-points'] === undefined ? 5 : Number(values['verify-points']);
+    if (!Number.isInteger(points) || points < 1)
+      throw new Error('--verify-points must be a positive integer');
+    verify = { points };
+  }
+
+  const version = await gitVersion();
+  if (version !== PINNED_GIT_VERSION) {
+    process.stderr.write(`warning: git ${version} is not the pinned ${PINNED_GIT_VERSION}\n`);
+  }
+
+  const out = values.out ? createWriteStream(values.out) : process.stdout;
+  let verifyFailures = 0;
+  const options: AnalyzeOptions = {
+    gitDir,
+    branch: values.branch,
+    jobs,
+    churn: !values['no-churn'],
+  };
+  if (values.sha !== undefined) options.sha = values.sha;
+  if (verify !== undefined) options.verify = verify;
+  for await (const record of analyze(options)) {
+    if (!out.write(`${JSON.stringify(record)}\n`)) await once(out, 'drain');
+    if (record.type === 'verify' && record.mismatchCount > 0) {
+      process.stderr.write(
+        `verify: ${String(record.mismatchCount)} mismatches at commit #${String(record.commitIdx)} ${record.sha}\n`,
+      );
+    }
+    if (record.type === 'stats') {
+      verifyFailures = record.verifyFailures;
+      const peakRssMiB = Math.round(process.resourceUsage().maxRSS / 1024);
+      process.stderr.write(
+        `done: ${String(record.commits)} commits (${String(record.merges)} merges), ${String(record.blames)} blames, ` +
+          `${String(record.blobProbes)} blob probes, ${String(record.churnCommits)} churn commits, ` +
+          `verified ${String(record.verifiedCommits)} commits (${String(record.verifyFailures)} failing), ` +
+          `${String(record.durationMs)} ms, node peak RSS ${String(peakRssMiB)} MiB\n`,
+      );
+    }
+  }
+  if (out !== process.stdout) {
+    out.end();
+    await once(out, 'finish');
+  }
+  return verifyFailures > 0 ? 1 : 0;
+}
+
+main().then(
+  (code) => {
+    process.exitCode = code;
+  },
+  (err: unknown) => {
+    process.stderr.write(`error: ${err instanceof Error ? err.message : String(err)}\n`);
+    process.exitCode = 2;
+  },
+);
