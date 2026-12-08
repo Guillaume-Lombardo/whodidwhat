@@ -55,6 +55,8 @@ export function Dashboard({
   const [project, setProject] = useState<ProjectDto | null>(null);
   const [round, setRound] = useState(0);
   const [launching, setLaunching] = useState(false);
+  /** Last status known (read or returned by a launch): whether to keep following it. */
+  const lastStatus = useRef<AnalysisStatus | null>(null);
 
   useEffect(() => {
     apiFetch<ProjectLookup[]>(`/api/gitlab/projects/lookup${query}`)
@@ -65,19 +67,20 @@ export function Dashboard({
   useEffect(() => {
     let cancelled = false;
     let timer: ReturnType<typeof setTimeout> | undefined;
-    let active = false;
     const read = async () => {
       try {
         const view = await apiFetch<View>(`/api/analyses/data${query}`);
         if (cancelled) return;
+        lastStatus.current = view.status;
         setLoad({ state: 'loaded', view });
-        active = isActive(view.status);
-        if (active) timer = setTimeout(() => void read(), POLL_ACTIVE_MS);
+        if (isActive(view.status)) timer = setTimeout(() => void read(), POLL_ACTIVE_MS);
       } catch (err) {
         if (cancelled) return;
+        const transient = !(err instanceof ApiError) || err.status === 0 || err.status >= 500;
         if (isSessionEnded(err)) setLoad({ state: 'session_ended' });
         // A transient failure while an analysis runs: keep its progress and read again later.
-        else if (active) timer = setTimeout(() => void read(), POLL_RETRY_MS);
+        else if (transient && lastStatus.current && isActive(lastStatus.current))
+          timer = setTimeout(() => void read(), POLL_RETRY_MS);
         else
           setLoad({
             state: 'error',
@@ -99,6 +102,7 @@ export function Dashboard({
     setLaunching(true);
     try {
       const status = await launchAnalysis(projectId, branch);
+      lastStatus.current = status;
       setLoad({ state: 'loaded', view: { status, data: null } });
       setRound((r) => r + 1);
     } catch (err) {
@@ -251,7 +255,13 @@ function escapeHtml(text: string): string {
   );
 }
 
-const dateFmt = new Intl.DateTimeFormat('en', { year: 'numeric', month: 'short', day: 'numeric' });
+// Days are UTC days everywhere (period fields, labels, axes), like the churn buckets.
+const dateFmt = new Intl.DateTimeFormat('en', {
+  year: 'numeric',
+  month: 'short',
+  day: 'numeric',
+  timeZone: 'UTC',
+});
 const monthFmt = new Intl.DateTimeFormat('en', { year: 'numeric', month: 'long', timeZone: 'UTC' });
 const dayFmtUtc = new Intl.DateTimeFormat('en', {
   year: 'numeric',
@@ -351,14 +361,19 @@ function Charts({ data }: { data: DashboardData }) {
       const [lo, hi] =
         axis === 'time' ? [(times[0] ?? 0) * 1000, (times[n - 1] ?? 0) * 1000] : [0, n - 1];
       const at = (pct: number) => lo + ((hi - lo) * pct) / 100;
+      const first = Math.min(n - 1, Math.ceil(at(z.start)));
+      const last = Math.max(0, Math.floor(at(z.end)));
       const next: [number, number] =
         axis === 'time'
           ? [at(z.start), at(z.end)]
-          : [
-              // Only the commits inside the window (rounded inwards).
-              (times[Math.min(n - 1, Math.ceil(at(z.start)))] ?? 0) * 1000,
-              (times[Math.max(0, Math.floor(at(z.end)))] ?? 0) * 1000,
-            ];
+          : first <= last
+            ? // Only the commits inside the window (rounded inwards).
+              [(times[first] ?? 0) * 1000, (times[last] ?? 0) * 1000]
+            : // A window between two commits: the time between them, holding neither.
+              [
+                (times[last] ?? 0) * 1000 + 1,
+                Math.max((times[first] ?? 0) * 1000 - 1, (times[last] ?? 0) * 1000 + 1),
+              ];
       const isFull = z.start <= 0 && z.end >= 100;
       periodRef.current = isFull ? null : next;
       clearTimeout(debounce.current);
@@ -747,10 +762,19 @@ function areaChart(
     else {
       const range = commitRange(data, period[0], period[1]);
       if (range) zoom = { startValue: range[0], endValue: range[1] };
+      else {
+        // No commit in the period: the gap between the commits around it.
+        let before = 0;
+        times.forEach((t, i) => {
+          if (t * 1000 < period[0]) before = i;
+        });
+        zoom = { startValue: before, endValue: Math.min(before + 1, times.length - 1) };
+      }
     }
   }
   return {
     animation: false,
+    useUTC: true,
     color: series.map((s) => s.color),
     grid: { left: 8, right: 16, top: 16, bottom: 56, containLabel: true },
     // The legend is HTML (keyboard-operable) above the chart; this one only hides series.
@@ -852,9 +876,12 @@ function churnChart(
   end: number,
   theme: ChartTheme,
 ): ChartOption {
-  const at = (b: { time: number }) => Math.max(b.time, start);
+  // The axis starts at the first bucket, even when the period starts inside it: bars stay evenly
+  // spaced (ECharts sizes them from the smallest gap).
+  const min = Math.min(start, bars[0]?.time ?? start);
   return {
     animation: false,
+    useUTC: true,
     grid: { left: 8, right: 16, top: 32, bottom: 8, containLabel: true },
     legend: {
       top: 0,
@@ -881,7 +908,7 @@ function churnChart(
     },
     xAxis: {
       type: 'time',
-      min: start,
+      min,
       max: end,
       ...axisStyle(theme),
       splitLine: { show: false },
@@ -898,7 +925,7 @@ function churnChart(
         stack: 'churn',
         barMaxWidth: 14,
         itemStyle: { color: theme.added, borderRadius: [3, 3, 0, 0] },
-        data: bars.map((b) => [at(b), b.added]),
+        data: bars.map((b) => [b.time, b.added]),
       },
       {
         type: 'bar',
@@ -906,7 +933,7 @@ function churnChart(
         stack: 'churn',
         barMaxWidth: 14,
         itemStyle: { color: theme.removed, borderRadius: [0, 0, 3, 3] },
-        data: bars.map((b) => [at(b), -b.removed]),
+        data: bars.map((b) => [b.time, -b.removed]),
       },
     ],
   };

@@ -367,5 +367,13 @@ describe('store', () => {
     expect(db.select().from(analyses).where(eq(analyses.id, late)).get()?.supersededAt).toBe(t0);
     expect(publish(SHA_B, 'next')).toBeGreaterThan(late);
     expect(store.sweep(t0 + SUPERSEDED_TTL_MS + 1)).toBe(1);
+    // A head seen before the job started says nothing about what that job cloned.
+    const fresh = store.beginAnalysis(
+      key(SHA_A, 'next'),
+      { gitVersion: 't', firstParentCommits: 0 },
+      t0 + 2,
+      t0 + 1,
+    );
+    expect(db.select().from(analyses).where(eq(analyses.id, fresh)).get()?.supersededAt).toBeNull();
   });
 });

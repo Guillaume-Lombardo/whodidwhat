@@ -34,7 +34,10 @@ const branchOf = (k: { instance: string; projectId: number; branch: string }) =>
   JSON.stringify([k.instance, k.projectId, k.branch]);
 
 export class Store {
-  /** Last head reported per branch: an analysis of another sha created later starts superseded. */
+  /**
+   * Last head reported per branch, with when it was last seen: an analysis of another sha created
+   * later starts superseded, if that head was seen after its job started.
+   */
   private readonly heads = new Map<string, { sha: string; at: number }>();
 
   constructor(readonly db: Db) {}
@@ -167,9 +170,11 @@ export class Store {
     key: AnalysisKey,
     meta: { gitVersion: string; firstParentCommits: number },
     now = Date.now(),
+    /** Start of the job: older head observations predate its clone and say nothing about it. */
+    since = 0,
   ): number {
     const head = this.heads.get(branchOf(key));
-    const supersededAt = head && head.sha !== key.sha ? head.at : null;
+    const supersededAt = head && head.sha !== key.sha && head.at >= since ? head.at : null;
     return this.db
       .insert(analyses)
       .values({ ...key, ...meta, state: 'building', createdAt: now, supersededAt })
@@ -207,12 +212,9 @@ export class Store {
     head: { instance: string; projectId: number; branch: string; sha: string },
     now = Date.now(),
   ): void {
-    const known = this.heads.get(branchOf(head));
-    if (known?.sha !== head.sha) {
-      this.heads.delete(branchOf(head));
-      if (this.heads.size >= 10_000) this.heads.delete(this.heads.keys().next().value ?? '');
-      this.heads.set(branchOf(head), { sha: head.sha, at: now });
-    }
+    this.heads.delete(branchOf(head));
+    if (this.heads.size >= 10_000) this.heads.delete(this.heads.keys().next().value ?? '');
+    this.heads.set(branchOf(head), { sha: head.sha, at: now });
     const branch = and(
       eq(analyses.instance, head.instance),
       eq(analyses.projectId, head.projectId),

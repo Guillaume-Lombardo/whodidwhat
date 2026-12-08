@@ -222,6 +222,7 @@ export class JobQueue {
           gitDir: cloned.gitDir,
           tmpDir: jobDir,
           key,
+          jobStartedAt: started,
           blameJobs: this.opts.blameJobs,
           signal: controller.signal,
           store,
