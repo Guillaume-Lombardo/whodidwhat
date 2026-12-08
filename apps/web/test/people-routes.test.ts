@@ -20,7 +20,7 @@ import { resetAccessCache } from '../lib/access';
 import type { AggregateData } from '../lib/aggregate';
 import { resetConfig } from '../lib/config';
 import { closeDb } from '../lib/db';
-import type { ImportReport, PeopleDoc } from '../lib/people';
+import { type ImportReport, type PeopleDoc, teamKey } from '../lib/people';
 import type { PeopleState, PeopleView } from '../lib/people-api';
 import { readPeople } from '../lib/people-store';
 import { PEOPLE_PER_USER_LIMIT, resetRateLimits } from '../lib/rate-limit';
@@ -204,7 +204,7 @@ async function change(
   cookie: string,
   body: unknown,
   headers: Record<string, string> = ORIGIN,
-): Promise<{ status: number; body: PeopleState & { error?: { code: string } } }> {
+): Promise<{ status: number; body: PeopleState & { error?: { code: string; message: string } } }> {
   if (typeof body === 'object' && body !== null && !('owner' in body))
     body = { owner: await ownerFor(cookie), ...body };
   const res = await r.people.POST(
@@ -380,9 +380,11 @@ describe('people & teams routes', () => {
       (await change(elsewhere, { revision: 0, op: 'createTeam', name: 'Second instance' })).status,
     ).toBe(200);
     expect(readPeople(db, { instance: fake.url, userId: 1 }).doc.teams).toEqual([]);
-    expect(readPeople(db, { instance: fake.url, userId: 2 }).doc.teams).toEqual([{ name: 'Bots' }]);
+    expect(readPeople(db, { instance: fake.url, userId: 2 }).doc.teams).toEqual([
+      { name: 'Bots', parent: null },
+    ]);
     expect(readPeople(db, { instance: second.url, userId: 1 }).doc.teams).toEqual([
-      { name: 'Second instance' },
+      { name: 'Second instance', parent: null },
     ]);
     expect(db.select().from(peopleConfigs).all()).toHaveLength(3);
   });
@@ -486,7 +488,9 @@ describe('people & teams routes', () => {
     });
     // The row is gone (no undo copy left); the bot user's configuration is untouched.
     expect(db.select().from(peopleConfigs).all()).toHaveLength(1);
-    expect(readPeople(db, { instance: fake.url, userId: 2 }).doc.teams).toEqual([{ name: 'Bots' }]);
+    expect(readPeople(db, { instance: fake.url, userId: 2 }).doc.teams).toEqual([
+      { name: 'Bots', parent: null },
+    ]);
     expect((await change(good, { revision: 0, op: 'undo' })).body).toMatchObject({
       revision: 0,
       doc: { teams: [] },
@@ -530,6 +534,42 @@ describe('people & teams routes', () => {
     expect((await change(bot, { revision: 0, op: 'createTeam', name: 'Bots' })).status).toBe(200);
   });
 
+  it('loads v1 documents in place and can undo the first hierarchy change', async () => {
+    const legacy = {
+      format: 'whodidwhat-people',
+      version: 1,
+      teams: [{ name: 'Core' }],
+      people: [],
+    };
+    db.insert(peopleConfigs)
+      .values({
+        instance: fake.url,
+        userId: 1,
+        revision: 1,
+        data: JSON.stringify(legacy),
+        previous: null,
+        updatedAt: 0,
+      })
+      .run();
+    const cookie = await cookieFor(GOOD);
+    const get = await view(cookie);
+    expect(get.body.doc).toEqual({
+      ...legacy,
+      version: 2,
+      teams: [{ name: 'Core', parent: null }],
+    });
+    const child = await change(cookie, {
+      revision: 1,
+      op: 'createTeam',
+      name: 'API',
+      parent: 'Core',
+    });
+    expect(child.body.doc.teams).toContainEqual({ name: 'API', parent: 'Core' });
+    const undone = await change(cookie, { revision: 2, op: 'undo' });
+    expect(undone.body.doc).toEqual(get.body.doc);
+    expect(undone.body.canUndo).toBe(false);
+  });
+
   it('exports and imports (merge or replace) with strict validation and a report', async () => {
     const cookie = await cookieFor(GOOD);
     await change(cookie, {
@@ -539,6 +579,7 @@ describe('people & teams routes', () => {
       people: [],
       team: 'Core',
     });
+    await change(cookie, { revision: 1, op: 'createTeam', name: 'API', parent: 'Core' });
     const exported = await r.exportRoute.GET(
       new Request(`${APP}/whodidwhat/api/people/export`, { headers: { cookie } }),
     );
@@ -548,7 +589,11 @@ describe('people & teams routes', () => {
     );
     const file = await exported.text();
     const parsed = JSON.parse(file) as PeopleDoc & { instance: string };
-    expect(parsed).toMatchObject({ format: 'whodidwhat-people', version: 1, instance: fake.url });
+    expect(parsed).toMatchObject({ format: 'whodidwhat-people', version: 2, instance: fake.url });
+    expect(parsed.teams).toEqual([
+      { name: 'Core', parent: null },
+      { name: 'API', parent: 'Core' },
+    ]);
     expect(parsed.people.map((p) => [p.name, p.teams])).toEqual([
       ['Alice Martin', ['Core']],
       ['Bob', ['Core']],
@@ -562,6 +607,7 @@ describe('people & teams routes', () => {
     const replaced = await importDoc(bot, 'mode=replace&revision=0', file);
     expect(replaced.status).toBe(200);
     expect(replaced.body.doc.people).toEqual(parsed.people);
+    expect(replaced.body.doc.teams).toEqual(parsed.teams);
     expect(replaced.body.report).toMatchObject({
       mode: 'replace',
       peopleAdded: 2,
@@ -578,7 +624,7 @@ describe('people & teams routes', () => {
         { name: 'alice martin', teams: ['Web'], identities: [ref(ALICE2)] },
       ],
     };
-    const merged = await importDoc(cookie, 'mode=merge&revision=1', JSON.stringify(incoming));
+    const merged = await importDoc(cookie, 'mode=merge&revision=2', JSON.stringify(incoming));
     expect(merged.status).toBe(200);
     expect(merged.body.report).toMatchObject({
       teamsAdded: 1,
@@ -596,13 +642,25 @@ describe('people & teams routes', () => {
 
     // Refusals: nothing changes.
     for (const [query, body, status, message] of [
-      ['mode=merge&revision=2', JSON.stringify({ ...incoming, version: 2 }), 400, /version/],
-      ['mode=merge&revision=2', JSON.stringify({ ...incoming, extra: true }), 400, /unknown field/],
-      ['mode=merge&revision=2', '{"format":', 400, /not valid JSON/],
-      ['mode=merge&revision=2', 'x'.repeat(1_100_000), 413, /larger than/],
-      ['mode=upsert&revision=2', JSON.stringify(incoming), 400, /mode/],
+      ['mode=merge&revision=3', JSON.stringify({ ...incoming, version: 3 }), 400, /version/],
+      ['mode=merge&revision=3', JSON.stringify({ ...incoming, extra: true }), 400, /unknown field/],
+      [
+        'mode=merge&revision=3',
+        JSON.stringify({ ...incoming, version: 2, teams: [{ name: 'Web', parent: 'Web' }] }),
+        400,
+        /cycle/,
+      ],
+      [
+        'mode=merge&revision=3',
+        JSON.stringify({ ...incoming, version: 2, teams: [{ name: 'Web', parent: 'Missing' }] }),
+        400,
+        /unknown parent/,
+      ],
+      ['mode=merge&revision=3', '{"format":', 400, /not valid JSON/],
+      ['mode=merge&revision=3', 'x'.repeat(1_100_000), 413, /larger than/],
+      ['mode=upsert&revision=3', JSON.stringify(incoming), 400, /mode/],
       ['mode=merge', JSON.stringify(incoming), 400, /revision/],
-      ['mode=merge&revision=1', JSON.stringify(incoming), 409, /another tab/],
+      ['mode=merge&revision=2', JSON.stringify(incoming), 409, /another tab/],
     ] as const) {
       const res = await importDoc(cookie, query, body);
       expect([res.status, res.body.error?.message]).toEqual([
@@ -610,16 +668,58 @@ describe('people & teams routes', () => {
         expect.stringMatching(message),
       ]);
     }
-    expect(readPeople(db, { instance: fake.url, userId: 1 }).revision).toBe(2);
+    expect(readPeople(db, { instance: fake.url, userId: 1 }).revision).toBe(3);
+  });
+
+  it('applies the storage limit after resolving merge conflicts', async () => {
+    const cookie = await cookieFor(GOOD);
+    const identities = Array.from({ length: 350 }, (_, i) => ({
+      name: `Committer ${String(i)}`,
+      email: `${String(i)}@example.com`,
+    }));
+    db.insert(peopleConfigs)
+      .values({
+        instance: fake.url,
+        userId: 1,
+        revision: 1,
+        data: JSON.stringify({
+          format: 'whodidwhat-people',
+          version: 1,
+          teams: [],
+          people: [{ name: 'Existing', teams: [], identities }],
+        }),
+        previous: null,
+        updatedAt: 0,
+      })
+      .run();
+    const teams = Array.from({ length: 10 }, (_, i) => ({
+      name: `${'\u1100\u1161'.repeat(48)} ${String(i)}`,
+    }));
+    const references = teams.map((t) => t.name.normalize('NFC'));
+    const incoming = JSON.stringify({
+      format: 'whodidwhat-people',
+      version: 1,
+      teams,
+      people: identities.map((id) => ({ name: id.name, teams: references, identities: [id] })),
+    });
+    const merged = await importDoc(cookie, 'mode=merge&revision=1', incoming);
+    expect(merged.status).toBe(200);
+    expect(merged.body.report).toMatchObject({ teamsAdded: 10, peopleSkipped: 350 });
   });
 });
 
 describe('dashboards group by person and team at read time', () => {
-  async function aggregated(cookie: string, by: string) {
+  async function aggregated(cookie: string, by: string, team: Record<string, string> = {}) {
+    const params = new URLSearchParams(
+      Object.entries(team).map(([k, v]) => [k, JSON.stringify(v)]),
+    );
     const res = await r.aggregate.GET(
-      new Request(`${APP}/whodidwhat/api/analyses/aggregate?p=101:main&p=111:main&by=${by}`, {
-        headers: { cookie },
-      }),
+      new Request(
+        `${APP}/whodidwhat/api/analyses/aggregate?p=101:main&p=111:main&by=${by}&${params.toString()}`,
+        {
+          headers: { cookie },
+        },
+      ),
     );
     expect(res.status).toBe(200);
     return ((await res.json()) as AggregateView).data as AggregateData;
@@ -693,9 +793,104 @@ describe('dashboards group by person and team at read time', () => {
         { name: 'Alice', detail: '2 identities' },
         { name: 'Bob', detail: 'bob@example.com' },
       ],
-      teams: [{ name: 'Web' }, { name: 'Core' }],
+      teams: [
+        { key: 't\nweb', name: 'Web' },
+        { key: 't\ncore', name: 'Core' },
+      ],
+      hierarchy: [
+        { name: 'Web', parent: null },
+        { name: 'Core', parent: null },
+      ],
       person: [0, 1],
       team: [0, 1],
     });
+  });
+
+  it.each(['\ufb2c'.repeat(100), 'Special \ud800'])(
+    'preserves lossless team keys in aggregate queries',
+    async (name) => {
+      publish(101, S1, [ALICE, BOB]);
+      const cookie = await cookieFor(GOOD);
+      const doc = {
+        format: 'whodidwhat-people',
+        version: 2,
+        teams: [
+          { name, parent: null },
+          { name: 'Child', parent: name },
+        ],
+        people: [{ name: 'Alice', teams: ['Child'], identities: [ref(ALICE)] }],
+      };
+      expect((await importDoc(cookie, 'mode=replace&revision=0', JSON.stringify(doc))).status).toBe(
+        200,
+      );
+      const result = await aggregated(cookie, 'team', {
+        team: teamKey(name),
+        teamLevel: teamKey(name),
+      });
+      expect(result.rows.map((r) => [r.name, r.lines])).toEqual([['Child', 30]]);
+    },
+  );
+
+  it('keeps a team subtree private and persists moves, deletion and undo', async () => {
+    publish(101, S1, [ALICE, BOB]);
+    publish(111, S2, [ALICE2, SECRET]);
+    const cookie = await cookieFor(GOOD);
+    const v2 = {
+      format: 'whodidwhat-people',
+      version: 2,
+      teams: [
+        { name: 'Engineering', parent: null },
+        { name: 'Backend', parent: 'Engineering' },
+        { name: 'API', parent: 'Backend' },
+        { name: 'Frontend', parent: 'Engineering' },
+      ],
+      people: [
+        { name: 'Alice', teams: ['API'], identities: [ref(ALICE)] },
+        { name: 'Bob', teams: ['Backend'], identities: [ref(BOB)] },
+        { name: 'Alice 2', teams: ['Engineering'], identities: [ref(ALICE2)] },
+        { name: 'Other', teams: ['Frontend'], identities: [ref(SECRET)] },
+      ],
+    };
+    expect((await importDoc(cookie, 'mode=replace&revision=0', JSON.stringify(v2))).status).toBe(
+      200,
+    );
+    const top = await aggregated(cookie, 'team');
+    expect(top.rows.map((r) => [r.name, r.lines])).toEqual([['Engineering', 67]]);
+    const inside = await aggregated(cookie, 'team', { teamLevel: teamKey('Backend') });
+    expect(inside.rows.map((r) => [r.name, r.lines])).toEqual([
+      ['API', 30],
+      ['Engineering (direct)', 20],
+      ['Backend (direct)', 10],
+      ['Frontend', 7],
+    ]);
+    expect(inside.totalLines).toBe(top.totalLines);
+    expect(inside.series.reduce((sum, series) => sum + (series.values.at(-1) ?? 0), 0)).toBe(67);
+    const filtered = await aggregated(cookie, 'language', { team: teamKey('Backend') });
+    expect(filtered.totalLines).toBe(40);
+    expect(filtered.facets.projects.map((p) => p.lines)).toEqual([40, 0]);
+
+    const bot = await aggregated(await cookieFor(BOT), 'team', { teamLevel: teamKey('Backend') });
+    expect(bot.teams).toEqual([]);
+    expect(bot.rows.map((r) => [r.name, r.lines])).toEqual([['Unassigned', 67]]);
+    const cycle = await change(cookie, {
+      revision: 1,
+      op: 'moveTeam',
+      team: 'Engineering',
+      parent: 'API',
+    });
+    expect(cycle.status).toBe(400);
+    expect(cycle.body.error?.message).toMatch(/cycle/);
+    expect(
+      (await change(cookie, { revision: 1, op: 'moveTeam', team: 'Backend', parent: null })).status,
+    ).toBe(200);
+    expect((await change(cookie, { revision: 2, op: 'undo' })).body.doc.teams).toEqual(v2.teams);
+    const deleted = await change(cookie, { revision: 3, op: 'deleteTeam', team: 'Backend' });
+    expect(deleted.body.doc.teams).toContainEqual({ name: 'API', parent: 'Engineering' });
+    expect(deleted.body.doc.people).toContainEqual({
+      name: 'Bob',
+      teams: [],
+      identities: [ref(BOB)],
+    });
+    expect((await change(cookie, { revision: 4, op: 'undo' })).body.doc.teams).toEqual(v2.teams);
   });
 });

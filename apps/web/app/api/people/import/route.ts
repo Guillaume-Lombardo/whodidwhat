@@ -23,9 +23,9 @@ import { changePeople } from '@/lib/people-store';
 export const dynamic = 'force-dynamic';
 
 /**
- * `POST ?mode=merge|replace&owner=<owner>&revision=<n>` with an exported document as the body (at most 1 MB):
+ * `POST ?mode=merge|replace&owner=<owner>&revision=<n>` with an exported document as the body (size limited):
  * validated strictly, then merged into the viewer's configuration or replacing it. The answer
- * reports what was added and the conflicts (identities already in another person stay there).
+ * reports what was added and conflicts with existing identity owners or team parents.
  * Undoable like any change.
  */
 export const POST = withOriginCheck((request: Request): Promise<Response> =>

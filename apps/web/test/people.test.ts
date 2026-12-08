@@ -22,7 +22,7 @@ const bob = { name: 'Bob', email: 'bob@example.com' };
 const carol = { name: 'Carol', email: 'carol@example.com' };
 
 function doc(people: PeopleDoc['people'] = [], teams: string[] = []): PeopleDoc {
-  return { ...emptyPeopleDoc(), teams: teams.map((name) => ({ name })), people };
+  return { ...emptyPeopleDoc(), teams: teams.map((name) => ({ name, parent: null })), people };
 }
 
 const apply = (d: PeopleDoc, op: PeopleOp) => applyPeopleOp(d, parsePeopleOp(op));
@@ -44,7 +44,7 @@ describe('document validation (stored, imported)', () => {
   it.each([
     ['not an object', [], /must be a JSON object/],
     ['wrong format', { ...doc(), format: 'other' }, /format: must be/],
-    ['unsupported version', { ...doc(), version: 2 }, /version: must be 1/],
+    ['unsupported version', { ...doc(), version: 3 }, /version: must be 1 or 2/],
     ['unknown field', { ...doc(), extra: 1 }, /unknown field "extra"/],
     ['missing field', { format: 'whodidwhat-people', version: 1, teams: [] }, /missing field/],
     ['duplicate team (case)', doc([], ['Core', 'core']), /duplicate team/],
@@ -111,7 +111,128 @@ describe('document validation (stored, imported)', () => {
         identities: [{ name: 'n'.repeat(250), email: `${String(p)}${'e'.repeat(80)}@x` }],
       })),
     );
-    expect(() => serializePeopleDoc(parsePeopleDoc(big))).toThrow(/exceed 1 MB/);
+    expect(() => serializePeopleDoc(parsePeopleDoc(big))).toThrow(/exceed 1007000 bytes/);
+  });
+});
+
+describe('team hierarchy', () => {
+  const forest = parsePeopleDoc({
+    ...doc(),
+    teams: [
+      { name: 'Backend', parent: 'ENG' },
+      { name: 'Eng', parent: null },
+      { name: 'API', parent: 'Backend' },
+    ],
+  });
+
+  it('upgrades v1 teams to roots and round-trips v2 references', () => {
+    const old = { ...doc(), version: 1, teams: [{ name: 'Eng' }] };
+    expect(parsePeopleDoc(old)).toEqual(doc([], ['Eng']));
+    expect(parsePeopleDoc(exportPeopleDoc(forest, 'https://gitlab.example.com'))).toEqual(forest);
+    expect(forest.teams[0]).toEqual({ name: 'Backend', parent: 'Eng' });
+    expect(() => parsePeopleDoc({ ...old, teams: forest.teams })).toThrow(/unknown field "parent"/);
+  });
+
+  it.each([
+    [{ name: 'Eng' }, /missing field "parent"/],
+    [{ name: 'Eng', parent: 10 }, /must be a string/],
+    [{ name: 'Eng', parent: 'Missing' }, /unknown parent "Missing"/],
+    [{ name: 'Eng', parent: 'eng' }, /parent cycle/],
+  ])('refuses an invalid parent: %j', (team, error) => {
+    expect(() => parsePeopleDoc({ ...doc(), teams: [team] })).toThrow(error);
+  });
+
+  it('creates, moves, renames and deletes teams without breaking memberships', () => {
+    let d = apply(forest, { op: 'createTeam', name: 'Web', parent: 'eng' });
+    d = apply(d, { op: 'assign', team: 'backend', identities: [alice], people: [] });
+    d = apply(d, { op: 'renameTeam', team: 'Backend', name: 'Platform' });
+    expect(d.teams.find((t) => t.name === 'API')?.parent).toBe('Platform');
+    expect(d.people[0]?.teams).toEqual(['Platform']);
+    d = apply(d, { op: 'moveTeam', team: 'Platform', parent: null });
+    expect(d.teams[0]?.parent).toBeNull();
+    d = apply(d, { op: 'moveTeam', team: 'Platform', parent: 'web' });
+    expect(d.teams[0]?.parent).toBe('Web');
+    d = apply(d, { op: 'deleteTeam', team: 'Platform' });
+    expect(d.teams.find((t) => t.name === 'API')?.parent).toBe('Web');
+    expect(d.people[0]?.teams).toEqual([]);
+    d = apply(d, { op: 'deleteTeam', team: 'Eng' });
+    expect(d.teams.find((t) => t.name === 'Web')?.parent).toBeNull();
+  });
+
+  it('refuses cycles and tests the depth of a moved subtree', () => {
+    expect(() => apply(forest, { op: 'moveTeam', team: 'Eng', parent: 'API' })).toThrow(
+      /parent cycle/,
+    );
+    expect(() => apply(forest, { op: 'createTeam', name: 'New', parent: 'Unknown' })).toThrow(
+      /No team named/,
+    );
+    let d = forest;
+    for (const [name, parent] of [
+      ['S1', null],
+      ['S2', 'S1'],
+      ['S3', 'S2'],
+    ] as const)
+      d = apply(d, { op: 'createTeam', name, parent });
+    const five = apply(d, { op: 'moveTeam', team: 'Eng', parent: 'S2' });
+    expect(() => apply(five, { op: 'createTeam', name: 'New', parent: 'API' })).toThrow(
+      /maximum team depth of 5/,
+    );
+    expect(() => apply(d, { op: 'moveTeam', team: 'Eng', parent: 'S3' })).toThrow(
+      /maximum team depth of 5/,
+    );
+    expect(() =>
+      parsePeopleDoc({
+        ...d,
+        teams: d.teams.map((t) => (t.name === 'Eng' ? { ...t, parent: 'S3' } : t)),
+      }),
+    ).toThrow(/maximum team depth of 5/);
+    const incoming = parsePeopleDoc({
+      ...doc(),
+      teams: [
+        { name: 'API', parent: null },
+        { name: 'New', parent: 'API' },
+      ],
+    });
+    expect(() => importPeopleDoc(five, incoming, 'merge')).toThrow(/maximum team depth of 5/);
+  });
+
+  it('merges new teams by canonical names and reports differing parents', () => {
+    const incoming = parsePeopleDoc({
+      ...doc(),
+      teams: [
+        { name: 'eng', parent: 'Web' },
+        { name: 'BACKEND', parent: null },
+        { name: 'Tools', parent: 'ENG' },
+        { name: 'Web', parent: null },
+      ],
+    });
+    const { doc: merged, report } = importPeopleDoc(forest, incoming, 'merge');
+    expect(merged.teams).toEqual([
+      ...forest.teams,
+      { name: 'Tools', parent: 'Eng' },
+      { name: 'Web', parent: null },
+    ]);
+    expect(report.parentConflicts).toEqual([
+      { team: 'Eng', keptParent: null, ignoredParent: 'Web' },
+      { team: 'Backend', keptParent: 'Eng', ignoredParent: null },
+    ]);
+  });
+
+  it('caps the list of parent conflicts without losing their total', () => {
+    const current = doc(
+      [],
+      ['Parent', ...Array.from({ length: 102 }, (_, i) => `Team ${String(i)}`)],
+    );
+    const incoming = {
+      ...current,
+      teams: current.teams.map((team) =>
+        team.name === 'Parent' ? team : { ...team, parent: 'Parent' },
+      ),
+    };
+    const merged = importPeopleDoc(current, incoming, 'merge');
+    expect(merged.doc).toEqual(current);
+    expect(merged.report.parentConflicts).toHaveLength(100);
+    expect(merged.report.moreParentConflicts).toBe(2);
   });
 });
 

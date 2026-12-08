@@ -14,5 +14,5 @@ Each lot is one pull request. Details and rules: [PLAN.md](PLAN.md).
 - [x] Lot 7 — Configurable file exclusions (`WDW_EXCLUDE_PATHS`, part of `rulesHash`).
 - [ ] Lot 8 — UBI 10 base images for web, worker and engine tests.
 - [x] Lot 9 — Configurable analysis retention and purge schedule (or no purge).
-- [ ] Lot 10 — Team hierarchy (sub-teams, roll-up by level, import/export v2).
+- [x] Lot 10 — Team hierarchy (sub-teams, roll-up by level, import/export v2).
 - [ ] Version 0.2.0.

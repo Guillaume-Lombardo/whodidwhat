@@ -1,7 +1,14 @@
 import type { Db } from '@whodidwhat/core/db';
 import { getConfig } from './config';
 import { type Bucket, bucketFor, bucketStart } from './dashboard-model';
-import { emptyPeopleDoc, type IdentityRef, peopleResolver, type ResolvedIdentity } from './people';
+import {
+  emptyPeopleDoc,
+  peopleResolver,
+  type IdentityRef,
+  type ResolvedIdentity,
+  type TeamDoc,
+} from './people';
+import { teamHierarchy, teamMatches, teamRollup } from './team-hierarchy';
 
 /**
  * Multi-project aggregation (PLAN §2): every project's surviving lines are resampled on time
@@ -81,6 +88,7 @@ export interface AggregateFilters {
   languages?: ReadonlySet<string>;
   projects?: ReadonlySet<number>;
   groups?: ReadonlySet<string>;
+  team?: string;
 }
 
 export interface AggregateOptions {
@@ -92,6 +100,8 @@ export interface AggregateOptions {
   filters: AggregateFilters;
   /** The viewer's people & teams (read time only); none: every identity is its own person. */
   people?: (id: IdentityRef) => ResolvedIdentity;
+  teams?: readonly TeamDoc[];
+  teamLevel?: string;
 }
 
 export interface AggregateSeries {
@@ -130,6 +140,9 @@ export interface Facet<T> {
 
 export interface AggregateData {
   groupBy: GroupBy;
+  teamLevel: string;
+  teamFilter: string;
+  teams: readonly TeamDoc[];
   bucket: Bucket;
   /** The requested bucket was too fine for the timeline and a coarser one is used. */
   bucketAdjusted: boolean;
@@ -492,23 +505,20 @@ interface EntityInfo {
 function entityKeys(
   cube: ProjectCube,
   groupBy: GroupBy,
-  people: (id: IdentityRef) => ResolvedIdentity,
+  resolved: ResolvedIdentity[],
+  rollup: ReturnType<typeof teamRollup>,
 ): { ofRow: (person: number, lang: number) => string; info: (key: string) => EntityInfo } {
   switch (groupBy) {
     case 'person':
     case 'team': {
-      const resolved = cube.people.map(people);
-      const keys = resolved.map((r) => (groupBy === 'person' ? r.personKey : r.teamKey));
-      const byKey = new Map(
-        resolved.map((r, i): [string, EntityInfo] => [
-          keys[i] ?? '',
-          groupBy === 'person'
-            ? { key: keys[i] ?? '', name: r.personName, detail: r.personDetail }
-            : { key: keys[i] ?? '', name: r.teamName, detail: null },
-        ]),
+      const entities = resolved.map((r) =>
+        groupBy === 'person'
+          ? { key: r.personKey, name: r.personName, detail: r.personDetail }
+          : { ...(rollup.get(r.teamKey) ?? { key: r.teamKey, name: r.teamName }), detail: null },
       );
+      const byKey = new Map(entities.map((e) => [e.key, e]));
       return {
-        ofRow: (person) => keys[person] ?? '',
+        ofRow: (person) => entities[person]?.key ?? '',
         info: (key) => byKey.get(key) ?? { key, name: key, detail: null },
       };
     }
@@ -548,7 +558,35 @@ function entityKeys(
 
 /** The aggregated dashboard of `cubes` (each one a project the viewer was granted). */
 export function aggregate(cubes: readonly ProjectCube[], opts: AggregateOptions): AggregateData {
-  const { languages: langFilter, projects: projectFilter, groups: groupFilter } = opts.filters;
+  const {
+    languages: langFilter,
+    projects: projectFilter,
+    groups: groupFilter,
+    team,
+  } = opts.filters;
+  const teams = opts.teams ?? [];
+  const hierarchy = teamHierarchy(teams);
+  const teamLevel =
+    opts.groupBy === 'team' && hierarchy.get(opts.teamLevel ?? '')?.hasChildren
+      ? (opts.teamLevel ?? '')
+      : '';
+  const rollup = teamRollup(hierarchy, teamLevel);
+  const people = opts.people ?? peopleResolver(emptyPeopleDoc());
+  const resolved = new Map<ProjectCube, ResolvedIdentity[]>();
+  const resolve = (c: ProjectCube) => {
+    const known = resolved.get(c);
+    if (known) return known;
+    const identities = c.people.map(people);
+    resolved.set(c, identities);
+    return identities;
+  };
+  const teamPass = new Map<ProjectCube, boolean[]>();
+  if (team)
+    for (const c of cubes)
+      teamPass.set(
+        c,
+        resolve(c).map((id) => teamMatches(hierarchy, id.teamKey, team)),
+      );
   const projectPass = (c: ProjectCube) => !projectFilter || projectFilter.has(c.projectId);
   const groupPass = (c: ProjectCube) => !groupFilter || groupFilter.has(c.group);
   const langPassOf = (c: ProjectCube) => c.languages.map((l) => !langFilter || langFilter.has(l));
@@ -565,7 +603,9 @@ export function aggregate(cubes: readonly ProjectCube[], opts: AggregateOptions)
     const langPass = langPassOf(c);
     const width = c.languages.length;
     const perLang = new Float64Array(width);
-    for (let i = 0; i < c.head.length; i++) inc(perLang, i % width, c.head[i] ?? 0);
+    const pass = teamPass.get(c);
+    for (let i = 0; i < c.head.length; i++)
+      if (!pass || pass[Math.floor(i / width)]) inc(perLang, i % width, c.head[i] ?? 0);
     let langLines = 0;
     c.languages.forEach((l, i) => {
       const lines = perLang[i] ?? 0;
@@ -625,15 +665,16 @@ export function aggregate(cubes: readonly ProjectCube[], opts: AggregateOptions)
   // Entities get dense indexes; each cube maps (person, language) to one, or -1 (filtered out).
   const entityIndex = new Map<string, number>();
   const entities: EntityInfo[] = [];
-  const people = opts.people ?? peopleResolver(emptyPeopleDoc());
   const entityOf = selected.map((c) => {
-    const keys = entityKeys(c, opts.groupBy, people);
+    const identities = opts.groupBy === 'person' || opts.groupBy === 'team' ? resolve(c) : [];
+    const keys = entityKeys(c, opts.groupBy, identities, rollup);
+    const pass = teamPass.get(c);
     const langPass = langPassOf(c);
     const width = c.languages.length;
     const map = new Int32Array(c.people.length * width);
     for (let person = 0; person < c.people.length; person++) {
       for (let l = 0; l < width; l++) {
-        if (!langPass[l] || !c.present[person * width + l]) {
+        if ((pass && !pass[person]) || !langPass[l] || !c.present[person * width + l]) {
           map[person * width + l] = -1;
           continue;
         }
@@ -767,6 +808,9 @@ export function aggregate(cubes: readonly ProjectCube[], opts: AggregateOptions)
 
   return {
     groupBy: opts.groupBy,
+    teamLevel,
+    teamFilter: team ?? '',
+    teams,
     bucket,
     bucketAdjusted,
     buckets,

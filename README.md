@@ -168,8 +168,10 @@ whose `info/attributes` defines attributes: analyse a clean clone.
 
 ![People & teams (light)](docs/screenshots/people-light.png)
 ![People & teams (dark)](docs/screenshots/people-dark.png)
-![Combined dashboard by team (light)](docs/screenshots/team-dashboard-light.png)
-![Combined dashboard by team (dark)](docs/screenshots/team-dashboard-dark.png)
+![Combined dashboard by top-level teams (light)](docs/screenshots/team-dashboard-root-light.png)
+![Combined dashboard by top-level teams (dark)](docs/screenshots/team-dashboard-root-dark.png)
+![Combined dashboard within Engineering (light)](docs/screenshots/team-dashboard-light.png)
+![Combined dashboard within Engineering (dark)](docs/screenshots/team-dashboard-dark.png)
 
 The *People & teams* screen (`/people`) merges git identities into people and puts people in
 teams. Model: git identity (name and email, after the repository's mailmap) → person (0 or 1) →
@@ -187,11 +189,20 @@ teams (0 to 20).
   identities and people with the same name, or the same email local part (`+tag`, dots, dashes
   and underscores ignored; generic local parts such as `noreply` or `root` are not matched),
   ignoring accents and case. *Undo last change* reverts the last change or import, once.
+- **Sub-teams:** use *Add sub-team* on a team or choose a parent when creating it. Use *Move*
+  to change its parent or bring it to the top level. A team has at most one parent, cycles are
+  refused, and a branch can contain at most five teams including the root. Counts show direct
+  memberships, including secondary teams. Deleting a team moves its children to its parent (or
+  to the top level) and removes the deleted team from its members. Undo restores the previous tree.
 - **Dashboards apply it when they are read**; analyses never change. *People* groups by person
   (an identity in no person is shown as it is), *Teams* by team, *Identities* by raw git
   identity. A person in several teams is counted in their **main team** only (the first one,
   marked *main*; *Make it the main team* changes it), so the team areas add up to the same total
-  as the other views. Identities and people in no team count as *Unassigned*.
+  as the other views. Identities and people in no team count as *Unassigned*. The *Team level*
+  selector starts at the top level. Open a team to see its child teams and its own lines as
+  *Team name (direct)*. Other branches stay rolled up so the total stays the same. *Filter by
+  team* includes the selected team and all its descendants, based on each person's main team,
+  across the available groupings.
 - **Storage:** one configuration per GitLab user per instance (normalized instance URL, numeric
   user id), on the server in the shared SQLite database (table `people_configs`, written by the
   web app only), never in the browser. Two tabs editing at once, or a page left open after signing
@@ -212,10 +223,13 @@ teams (0 to 20).
 ```json
 {
   "format": "whodidwhat-people",
-  "version": 1,
+  "version": 2,
   "exportedAt": "2026-12-08T10:00:00.000Z",
   "instance": "https://gitlab.example.com",
-  "teams": [{ "name": "Core" }],
+  "teams": [
+    { "name": "Engineering", "parent": null },
+    { "name": "Core", "parent": "Engineering" }
+  ],
   "people": [
     {
       "name": "Alice Martin",
@@ -229,18 +243,23 @@ teams (0 to 20).
 }
 ```
 
-- Validation is strict: no unknown or missing field, `version` 1 only (`exportedAt` and
-  `instance` are optional and ignored on import), no control characters, team and person names
-  unique ignoring case, each person with at least one identity, an identity in one person only,
-  teams referenced by a person must be listed. `teams[0]` of a person is their main team.
-  Identities are matched by exact name and email (email compared in lower case).
-- Limits: 1 MB per file and per stored configuration, 500 teams, 5000 people, 20,000
-  identities, 500 identities and 20 teams per person, names of 200 (person), 100 (team) and 256
-  (identity) characters, emails of 320.
+- Version 2 requires a `parent` on every team, either `null` for a root or a listed team name.
+  Version 1 files still import with all teams at the top level. Unknown parents, cycles, and
+  branches deeper than five teams are rejected. Validation also rejects unknown or missing
+  fields and control characters. `exportedAt` and `instance` are optional and ignored on import.
+  Team and person names are unique ignoring case. Every person has at least one identity and all
+  referenced teams must be listed. `teams[0]` of a person is their main team. An identity belongs
+  to one person at most, matched by exact name and email (email compared in lower case).
+- Limits are 1,007,000 bytes for the stored document, 1,008,024 bytes per upload (including
+  export metadata), 500 teams, 5,000 people, 20,000 identities, 500 identities and 20 teams per person.
+  Names are limited to 200 (person), 100 (team) and 256 (identity) characters, and emails to 320.
 - **Merge** (default) adds the file's teams and people to yours: a person with the same name
   (ignoring case) gets the file's identities and teams added. An identity already in another of
   your people stays there and is listed in the conflict report; a person left with no identity
-  is skipped. **Replace** makes the file your configuration. Both can be undone once.
+  is skipped. An existing team keeps its parent when an import gives it a different one. The
+  conflict report lists both parents for up to 100 teams and counts any further conflicts. New teams
+  keep their imported parent. If the combined tree exceeds the depth limit, the entire import is
+  refused. **Replace** makes the file your configuration. Both can be undone once.
 
 ### Retention
 
