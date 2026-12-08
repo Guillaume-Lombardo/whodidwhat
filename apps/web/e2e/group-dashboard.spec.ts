@@ -66,7 +66,8 @@ test.describe('combined dashboard', () => {
     for (let i = 0; i < 3; i++) {
       await page.goto(`${BASE}/dashboard?p=101:main&p=102:main`);
       await expect(page.getByRole('heading', { name: '2 projects combined' })).toBeVisible();
-      await page.waitForTimeout(500);
+      // The toggle reads the theme once mounted, i.e. after hydration.
+      await expect(page.getByRole('button', { name: 'Switch to light theme' })).toBeVisible();
       await expect(page.locator('html')).toHaveAttribute('data-theme', 'dark');
     }
     expect(errors).toEqual([]);
