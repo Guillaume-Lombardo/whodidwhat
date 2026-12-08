@@ -15,6 +15,8 @@ export interface SelectionEntry {
   branch: string | null;
 }
 
+/** Most projects one selection (and one URL) may hold. */
+export const MAX_SELECTION = 200;
 export const SELECTION_PARAM = 'p';
 export const INSTANCE_PARAM = 'i';
 /** Budget for the selection in the query string (Node rejects request heads over 16 KiB). */

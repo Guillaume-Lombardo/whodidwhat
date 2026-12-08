@@ -69,10 +69,10 @@ command requires bumping the version. Documented approximations: in churn, a typ
 engine and the oracle. git always reads `$GIT_DIR/info/attributes`, so the CLI refuses a repository
 whose `info/attributes` defines attributes: analyse a clean clone.
 
-## Web app: sign-in and selection
+## Web app: home, sign-in and selection
 
-![Sign-in (light)](docs/screenshots/login-light.png)
-![Picker (dark)](docs/screenshots/picker-dark.png)
+![Analysed projects (light)](docs/screenshots/home-light.png)
+![Project picker (dark)](docs/screenshots/picker-dark.png)
 
 - **Sign-in:** choose an allowed GitLab instance and paste a token (personal, group or project
   access token, classic or fine-grained) with `read_api` and `read_repository`. The token's user
@@ -86,14 +86,28 @@ whose `info/attributes` defines attributes: analyse a clean clone.
 - **GitLab calls** go through one client (`apps/web/lib/gitlab/client.ts`): base URL from the
   session, 10 s timeout, pagination, redirects never followed (a redirect is reported as an error),
   normalized errors without the token.
-- **Selection:** group tree (subgroups and projects, server-side search, "Load more"), "Your
-  projects" (membership), checking a group selects all its projects (up to 200), branch per
-  project (default preselected, server-side search). Subgroups shared without their parent group
-  appear as roots. The selection lives in the URL (`?i=<instance>&p=<project id>:<branch>&p=...`)
-  so the link can be shared; each colleague's page re-reads it with their own token and flags
-  projects they cannot see or branches that no longer exist. A link made on another instance is
-  not opened (project ids are per instance). Each selected branch shows its analysis status
-  (see below).
+- **Analysed projects:** the home page lists retained analyses of the branches you can read.
+  Open a branch dashboard, select projects for a combined dashboard, or open a namespace dashboard
+  covering its subgroups. The group link covers the whole group even while a search is active.
+  Each dashboard includes one branch per project. Group links take the latest listed analysis
+  for each project. *Select all matching projects* keeps any selected branches that match and adds
+  one matching branch per project. The dashboard limit is 200 projects and an 8,000-character
+  selection query. *Update available* means the latest stored analysis no longer matches the
+  current branch head or rules. Open its dashboard to analyse the current head.
+- **Choose projects to analyse:** open the picker below the analysed projects. It opens
+  automatically when you have no visible analyses or follow a shared selection. Check a group
+  to add its projects (up to 200), or pick projects individually and choose a branch.
+  Subgroups shared without their parent appear as roots. The selection lives in the URL
+  (`?i=<instance>&p=<project id>:<branch>&p=...`). Each viewer opens the link with their own
+  token. Links to another GitLab instance prompt the viewer to switch instances.
+- **Search:** type characters in order from a project or group name or full path.
+  For example, `wdw` matches `whodidwhat` and `g1/who` matches `g1lom/whodidwhat`.
+  Fuzzy search ignores case and accents, ranks matches and highlights matching characters.
+  In *Groups*, search matches all loaded namespaces and the projects of expanded groups.
+  The picker fetches up to 500 visible groups and 500 member projects per tab. Each expanded
+  group loads up to 500 direct subgroups and 500 direct projects. When a list is larger,
+  GitLab search supplements local matches and *Load more* appears when more results are
+  available. The branch selector uses GitLab search.
 
 ## Analyses and dashboard
 

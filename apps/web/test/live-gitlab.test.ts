@@ -47,11 +47,12 @@ describe.skipIf(!enabled)(`live GitLab (${instance})`, () => {
     log(`top-level groups: ${String(top.items.length)} (next page ${String(top.nextPage)})`);
     const group = top.items[0];
     if (!group) throw new Error('no group');
-    const children = await listGroupChildren(client, group.id, 1);
+    const children = await listGroupChildren(client, group.id, { groupPage: 1, projectPage: 1 });
     const all = await listAllGroupProjects(client, group.id);
-    expect(all.projects.length).toBeGreaterThanOrEqual(children.projects.length);
+    if (!all.truncated)
+      expect(all.projects.length).toBeGreaterThanOrEqual(children.projects.items.length);
     log(
-      `first group: ${String(children.groups.length)} subgroups, ${String(children.projects.length)} direct projects, ${String(all.projects.length)} projects with subgroups`,
+      `first group: ${String(children.groups.items.length)} subgroups, ${String(children.projects.items.length)} direct projects, ${String(all.projects.length)} projects with subgroups`,
     );
     const needle = group.name.slice(0, 3);
     const found = await listGroups(client, { search: needle });

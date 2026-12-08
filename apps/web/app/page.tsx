@@ -1,7 +1,7 @@
 import { cookies } from 'next/headers';
 import { Header } from '@/components/Header';
 import { LoginForm } from '@/components/LoginForm';
-import { Picker } from '@/components/picker/Picker';
+import { ProjectsHome } from '@/components/picker/ProjectsHome';
 import { getConfig } from '@/lib/config';
 import { MAX_SELECTION } from '@/lib/gitlab/api';
 import { InstanceError, normalizeInstanceUrl } from '@/lib/instance';
@@ -43,7 +43,7 @@ export default async function Home({
       <Header session={signedIn ? toPublicSession(session) : null} />
       <main className="mx-auto max-w-6xl px-4 py-8">
         {signedIn ? (
-          <Picker
+          <ProjectsHome
             instance={session.instance}
             initialSelection={selection}
             foreignInstance={foreignInstance}

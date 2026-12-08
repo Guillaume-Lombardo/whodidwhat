@@ -1,51 +1,65 @@
 'use client';
 
+import { fuzzyResults } from '@/lib/fuzzy';
 import type { Page } from '@/lib/gitlab/client';
 import type { ProjectDto } from '@/lib/types';
 import { apiFetch } from '../fetch-json';
-import { Alert, Spinner } from '../ui';
-import { EmptyState, LoadMore, type PickerApi } from './Picker';
+import { Spinner } from '../ui';
+import { EmptyState, ListOverflow, type PickerApi } from './Picker';
 import { ProjectRow } from './ProjectRow';
-import { usePaged } from './usePaged';
-import { useEffect } from 'react';
+import { usePickerList } from './usePaged';
 
-/** Projects the user is a member of (server-side search). */
-export function ProjectList({ search, api }: { search: string; api: PickerApi }) {
-  const list = usePaged((page) =>
-    apiFetch<Page<ProjectDto>>(
-      `/api/gitlab/projects?${new URLSearchParams({ search, page: String(page) }).toString()}`,
-    ),
+const keyOf = (p: ProjectDto) => p.id;
+const projectFields = (p: ProjectDto) => [p.name, p.pathWithNamespace] as const;
+
+export function ProjectList({
+  query,
+  search,
+  api,
+}: {
+  query: string;
+  search: string;
+  api: PickerApi;
+}) {
+  const list = usePickerList<ProjectDto, number>(
+    (term, page, signal) =>
+      apiFetch<Page<ProjectDto>>(
+        `/api/gitlab/projects?${new URLSearchParams({ search: term, page: String(page) })}`,
+        { signal },
+      ),
+    1,
+    query,
+    search,
+    keyOf,
+    api.onError,
   );
-  const { onError } = api;
-  useEffect(() => {
-    if (list.error) onError(list.error);
-  }, [list.error, onError]);
+  const results = fuzzyResults(list.items, query, projectFields, (p) =>
+    list.serverMatches.has(p.id),
+  );
 
-  if (list.items.length === 0) {
-    if (list.loading)
-      return (
+  return (
+    <div>
+      {results.map(({ item, nameMatch, pathMatch }) => (
+        <ProjectRow
+          key={item.id}
+          project={item}
+          api={api}
+          showNamespace
+          nameMatch={nameMatch}
+          pathMatch={pathMatch}
+        />
+      ))}
+      {list.loading && (
         <div className="p-3">
           <Spinner label="Loading projects" />
         </div>
-      );
-    if (list.error)
-      return (
-        <div className="p-2">
-          <Alert>Projects could not be loaded.</Alert>
-        </div>
-      );
-    return (
-      <EmptyState>
-        {search ? `No project matches “${search}”.` : 'You are not a member of any project.'}
-      </EmptyState>
-    );
-  }
-  return (
-    <div>
-      {list.items.map((p) => (
-        <ProjectRow key={p.id} project={p} api={api} showNamespace />
-      ))}
-      {list.nextPage !== null && <LoadMore onClick={list.loadMore} loading={list.loading} />}
+      )}
+      {!list.loading && !list.error && results.length === 0 && (
+        <EmptyState>
+          {query ? `No project matches “${query}”.` : 'You are not a member of any project.'}
+        </EmptyState>
+      )}
+      <ListOverflow list={list} label="projects" />
     </div>
   );
 }

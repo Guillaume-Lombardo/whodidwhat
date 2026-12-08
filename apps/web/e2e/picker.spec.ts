@@ -53,18 +53,22 @@ test.describe('project picker', () => {
     await expect.poll(() => selectionParams(page)).toEqual(['201:main']);
   });
 
-  test('server-side search for groups and projects, with empty states', async ({ page }) => {
+  test('fuzzy search for groups and projects, with highlights and no pagination', async ({
+    page,
+  }) => {
     await signIn(page);
-    await page.getByLabel('Search groups').fill('too');
+    await page.getByLabel('Search groups').fill('PL/TLS');
     const tree = page.getByRole('tree', { name: 'Groups' });
     await expect(tree.getByText('platform/tools')).toBeVisible();
+    await expect(tree.locator('mark').filter({ hasText: '/t' })).toBeVisible();
     await expect(tree.getByText('Data', { exact: true })).toHaveCount(0);
     await page.getByLabel('Search groups').fill('zzz');
     await expect(page.getByText('No group matches “zzz”.')).toBeVisible();
 
     await page.getByRole('tab', { name: 'Your projects' }).click();
-    await page.getByLabel('Search projects').fill('dot');
+    await page.getByLabel('Search projects').fill('AL/DTF');
     await expect(page.getByText('alice/dotfiles')).toBeVisible();
+    await expect(page.getByRole('button', { name: 'Load more' })).toHaveCount(0);
     await page.getByRole('checkbox', { name: 'Select project Alice Martin / dotfiles' }).click();
     await expect.poll(() => selectionParams(page)).toEqual(['401:main']);
   });

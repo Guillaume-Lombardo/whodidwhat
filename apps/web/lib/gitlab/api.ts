@@ -1,11 +1,12 @@
-import { GitLabError, type GitLabClient, type Page } from './client';
-import type { BranchDto, GroupDto, ProjectDto, ProjectLookup } from '../types';
+import { groupRoots, PICKER_BATCH_SIZE } from '../picker';
+import { MAX_SELECTION } from '../selection';
+import { GitLabError, type GitLabClient, type Page, type Query } from './client';
+import type { BranchDto, GroupDto, ProjectDto, ProjectLookup, TreeGroupDto } from '../types';
 
 /** GitLab listings used by the picker, mapped to the small DTOs the browser receives. */
 
 export const PAGE_SIZE = 20;
-/** Most projects one selection (and one URL) may hold. */
-export const MAX_SELECTION = 200;
+export { MAX_SELECTION };
 
 const isObject = (v: unknown): v is Record<string, unknown> => typeof v === 'object' && v !== null;
 const str = (v: unknown): string | null => (typeof v === 'string' ? v : null);
@@ -47,71 +48,74 @@ function mapPage<T>(page: Page<unknown>, map: (v: unknown) => T): Page<T> {
   return { items: page.items.map(map), nextPage: page.nextPage };
 }
 
-/** Most groups read to build the tree roots (beyond, the search finds the others). */
-export const MAX_GROUPS = 1000;
+/** GitLab returns at most 100 results per request. Fetch five pages per list request. */
+const PICKER_PAGE_SIZE = 100;
 
-/**
- * Tree roots: every visible group whose parent is not visible (a top-level group, or a subgroup
- * shared without its parent), paginated here. With `search`, every matching group (any depth).
- */
-export async function listGroups(
+async function pickerBatch<T>(
   client: GitLabClient,
-  opts: { search?: string; page?: number },
-): Promise<Page<GroupDto>> {
-  const search = opts.search?.trim() ?? '';
-  const page = opts.page ?? 1;
-  if (search) {
-    const found = await client.getPage(
-      '/groups',
-      { search, order_by: 'path', sort: 'asc' },
-      page,
-      PAGE_SIZE,
-    );
-    return mapPage(found, toGroup);
+  path: string,
+  query: Query,
+  map: (v: unknown) => T,
+  start: number | null,
+): Promise<Page<T>> {
+  const items: T[] = [];
+  let page = start;
+  for (let i = 0; i < PICKER_BATCH_SIZE / PICKER_PAGE_SIZE && page !== null; i++) {
+    const result = await client.getPage(path, query, page, PICKER_PAGE_SIZE);
+    items.push(...result.items.map(map));
+    page = result.nextPage !== null && result.nextPage > page ? result.nextPage : null;
   }
-  const { items } = await client.getAll('/groups', { order_by: 'path', sort: 'asc' }, MAX_GROUPS);
-  const visible = items.map((v) => ({ group: toGroup(v), parent: parentId(v) }));
-  const ids = new Set(visible.map((g) => g.group.id));
-  const roots = visible
-    .filter((g) => g.parent === null || !ids.has(g.parent))
-    .map((g) => g.group)
-    .sort((a, b) => a.fullPath.localeCompare(b.fullPath));
-  const start = (page - 1) * PAGE_SIZE;
+  return { items, nextPage: page };
+}
+
+function toTreeGroup(v: unknown): TreeGroupDto {
   return {
-    items: roots.slice(start, start + PAGE_SIZE),
-    nextPage: start + PAGE_SIZE < roots.length ? page + 1 : null,
+    ...toGroup(v),
+    parentId: isObject(v) && typeof v.parent_id === 'number' ? v.parent_id : null,
   };
 }
 
-const parentId = (v: unknown): number | null =>
-  isObject(v) && typeof v.parent_id === 'number' ? v.parent_id : null;
+/** The picker needs visible subgroups for local search as well as roots for browsing. */
+export async function listGroups(
+  client: GitLabClient,
+  opts: { search?: string; page?: number; all?: boolean },
+): Promise<Page<TreeGroupDto>> {
+  const search = opts.search?.trim() || undefined;
+  const found = await pickerBatch(
+    client,
+    '/groups',
+    { search, order_by: 'path', sort: 'asc' },
+    toTreeGroup,
+    opts.page ?? 1,
+  );
+  return search || opts.all ? found : { ...found, items: groupRoots(found.items) };
+}
 
-/** Direct subgroups and direct projects of a group (one tree level). */
+export interface ChildPages {
+  groups: Page<GroupDto>;
+  projects: Page<ProjectDto>;
+}
+
+/** Direct subgroups and direct projects, with independent cursors for the two lists. */
 export async function listGroupChildren(
   client: GitLabClient,
   groupId: number,
-  page: number,
-): Promise<{ groups: GroupDto[]; projects: ProjectDto[]; nextPage: number | null }> {
+  opts: { groupPage: number | null; projectPage: number | null; search?: string },
+): Promise<ChildPages> {
+  const search = opts.search?.trim() || undefined;
+  const order = { search, order_by: 'name', sort: 'asc' };
+  const path = `/groups/${String(groupId)}`;
   const [groups, projects] = await Promise.all([
-    client.getPage(
-      `/groups/${String(groupId)}/subgroups`,
-      { order_by: 'name', sort: 'asc' },
-      page,
-      PAGE_SIZE,
-    ),
-    client.getPage(
-      `/groups/${String(groupId)}/projects`,
-      { include_subgroups: false, simple: true, order_by: 'name', sort: 'asc' },
-      page,
-      PAGE_SIZE,
+    pickerBatch(client, `${path}/subgroups`, order, toGroup, opts.groupPage),
+    pickerBatch(
+      client,
+      `${path}/projects`,
+      { ...order, include_subgroups: false, simple: true },
+      toProject,
+      opts.projectPage,
     ),
   ]);
-  const next = groups.nextPage ?? projects.nextPage;
-  return {
-    groups: groups.items.map(toGroup),
-    projects: projects.items.map(toProject),
-    nextPage: next === null ? null : page + 1,
-  };
+  return { groups, projects };
 }
 
 /** Every project of a group and its subgroups (checking a group selects them all). */
@@ -133,7 +137,8 @@ export async function listMemberProjects(
   opts: { search?: string; page?: number },
 ): Promise<Page<ProjectDto>> {
   const search = opts.search?.trim() ?? '';
-  const page = await client.getPage(
+  return pickerBatch(
+    client,
     '/projects',
     {
       membership: true,
@@ -143,10 +148,9 @@ export async function listMemberProjects(
       search: search || undefined,
       search_namespaces: search ? true : undefined,
     },
+    toProject,
     opts.page ?? 1,
-    PAGE_SIZE,
   );
-  return mapPage(page, toProject);
 }
 
 /** Branches of a project, optionally filtered by GitLab's server-side search. */
@@ -171,10 +175,16 @@ export async function mapLimit<T, R>(
 ): Promise<R[]> {
   const results: R[] = new Array<R>(items.length);
   let next = 0;
+  let failed = false;
   async function worker(): Promise<void> {
-    while (next < items.length) {
+    while (!failed && next < items.length) {
       const i = next++;
-      results[i] = await fn(items[i] as T);
+      try {
+        results[i] = await fn(items[i] as T);
+      } catch (err) {
+        failed = true;
+        throw err;
+      }
     }
   }
   await Promise.all(Array.from({ length: Math.min(limit, items.length) }, worker));

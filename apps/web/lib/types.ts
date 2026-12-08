@@ -10,6 +10,10 @@ export interface GroupDto {
   fullName: string;
 }
 
+export interface TreeGroupDto extends GroupDto {
+  parentId: number | null;
+}
+
 export interface ProjectDto {
   id: number;
   name: string;
@@ -19,6 +23,16 @@ export interface ProjectDto {
   defaultBranch: string | null;
   webUrl: string | null;
   archived: boolean;
+}
+
+export interface RecentAnalysis {
+  id: number;
+  name: string;
+  path: string;
+  branch: string;
+  analysedAt: number;
+  shortSha: string;
+  current: boolean;
 }
 
 export interface BranchDto {

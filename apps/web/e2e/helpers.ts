@@ -17,11 +17,19 @@ export { expect };
 export const BASE = '/whodidwhat';
 export const GOOD_TOKEN = 'glpat-good-token-0001';
 
-export async function signIn(page: Page, token = GOOD_TOKEN, query = ''): Promise<void> {
+export async function signIn(
+  page: Page,
+  token = GOOD_TOKEN,
+  query = '',
+  openPicker = true,
+): Promise<void> {
   await page.goto(`${BASE}${query}`);
   await page.getByLabel('Access token').fill(token);
   await page.getByRole('button', { name: 'Sign in' }).click();
-  await expect(page.getByRole('heading', { name: 'Choose projects' })).toBeVisible();
+  await expect(page.getByRole('heading', { name: 'Analysed projects' })).toBeVisible();
+  await expect(page.getByText('Checking analysed projects…')).toBeHidden();
+  const toggle = page.getByRole('button', { name: 'Choose projects to analyse', expanded: false });
+  if (openPicker && (await toggle.isVisible())) await toggle.click();
 }
 
 export function selectionParams(page: Page): string[] {

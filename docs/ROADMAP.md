@@ -16,3 +16,4 @@ Each lot is one pull request. Details and rules: [PLAN.md](PLAN.md).
 - [x] Lot 9 — Configurable analysis retention and purge schedule (or no purge).
 - [x] Lot 10 — Team hierarchy (sub-teams, roll-up by level, import/export v2).
 - [x] Version 0.2.0.
+- [x] Lot 11 — Analysed projects on the home page, group dashboard links and fuzzy project search.

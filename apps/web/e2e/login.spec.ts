@@ -85,7 +85,7 @@ test.describe('sign in', () => {
     expect(none.status()).toBe(403);
     // Still signed in.
     await page.reload();
-    await expect(page.getByRole('heading', { name: 'Choose projects' })).toBeVisible();
+    await expect(page.getByRole('heading', { name: 'Choose projects to analyse' })).toBeVisible();
   });
 
   test('signs out', async ({ page, context }) => {

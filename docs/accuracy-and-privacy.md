@@ -110,7 +110,8 @@ a cached copy.
 
 With `never`, current analyses retain commit metadata and authors' names and emails
 indefinitely. Finished jobs also accumulate, so the database and its backups can keep growing.
-A new branch head observed by whodidwhat still starts the 15-minute cleanup of the older head.
+A new branch head observed while opening a dashboard or checking its status still starts the
+15-minute cleanup of the older head.
 Temporary clones and unfinished analyses are cleaned up independently, and the worker still
 reclaims unused database pages. New clones are refused when free disk space drops below
 `WDW_MIN_FREE_MB`. A branch that is never checked again can keep its last analysis.
@@ -125,11 +126,19 @@ reclaims unused database pages. New clones are refused when free disk space drop
   Only line counts, commit metadata and author identities are kept.
 - File contents, file names from analysed repositories and commit messages are not stored.
 
-Who sees what: a dashboard or the *People & teams* list only ever shows data of branches the
-viewer's own GitLab token can read (checked with GitLab on every read; a check is reused for
-5 minutes, so access removed in GitLab can still show data for up to 5 minutes). Analyses are shared between viewers who can read the same branch; *People & teams*
+Who sees what: a dashboard, *Analysed projects*, or *People & teams* only shows data from
+branches the viewer's own GitLab token can read (the GitLab access check is reused for up to
+5 minutes). Analyses are shared between viewers who can read the same branch. *People & teams*
 are private to each GitLab user (every token of a group or project access token's bot user
 shares one).
+
+*Analysed projects* checks up to 500 distinct project and branch pairs with the most recent
+retained published analyses in the session's instance, six at a time. GitLab project names
+and paths, analysed branches, dates and short commit IDs are returned only after access is
+confirmed. Links and counts use those same rows. The API emits no totals or truncation flag
+for the unchecked or unreadable candidates. A retained analysis of an older head can appear
+with *Update available*. Dashboards still independently verify access and require an analysis
+of the current head and rules. Purged analyses disappear from the list.
 
 **Export:** *Export JSON* on the *People & teams* page downloads the viewer's configuration (the
 same names and emails); it is only created on that explicit click. Administrators can back up

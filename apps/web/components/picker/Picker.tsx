@@ -1,6 +1,7 @@
 'use client';
 
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { PICKER_BATCH_SIZE } from '@/lib/picker';
 import { fitsInUrl, type SelectionEntry, selectionSearch } from '@/lib/selection';
 import type { ProjectDto, ProjectLookup } from '@/lib/types';
 import { ApiError, apiFetch, isSessionEnded } from '../fetch-json';
@@ -36,6 +37,7 @@ export function Picker({
   initialSelection,
   foreignInstance,
   maxSelection,
+  onPublished,
 }: {
   /** The session's instance, written into shared links. */
   instance: string;
@@ -46,6 +48,7 @@ export function Picker({
    */
   foreignInstance: string | null;
   maxSelection: number;
+  onPublished: () => void;
 }) {
   const [selection, setSelection] = useState<SelectionEntry[]>(initialSelection);
   // Latest selection, updated synchronously: concurrent group checks build on each other.
@@ -175,12 +178,6 @@ export function Picker({
   return (
     <div className="grid gap-6 lg:grid-cols-[minmax(0,1fr)_26rem]">
       <div className="space-y-4">
-        <div>
-          <h1 className="text-xl font-semibold tracking-tight">Choose projects</h1>
-          <p className="mt-1 text-sm text-zinc-600 dark:text-zinc-400">
-            Check a group to select all its projects, or pick projects one by one.
-          </p>
-        </div>
         {foreignInstance !== null && (
           <Alert tone="warning">
             {foreignInstance === ''
@@ -228,6 +225,7 @@ export function Picker({
             </div>
             <input
               type="search"
+              maxLength={100}
               value={query}
               onChange={(e) => setQuery(e.target.value)}
               placeholder={tab === 'groups' ? 'Search groups' : 'Search projects'}
@@ -242,9 +240,9 @@ export function Picker({
             className="max-h-[36rem] overflow-y-auto p-2"
           >
             {tab === 'groups' ? (
-              <GroupTree key={`g:${search}`} search={search} api={api} />
+              <GroupTree query={query.trim()} search={search} api={api} />
             ) : (
-              <ProjectList key={`p:${search}`} search={search} api={api} />
+              <ProjectList query={query.trim()} search={search} api={api} />
             )}
           </div>
         </Card>
@@ -262,6 +260,7 @@ export function Picker({
           setNotice(null);
         }}
         onSessionEnded={onSessionEnded}
+        onPublished={onPublished}
       />
     </div>
   );
@@ -271,12 +270,24 @@ export function EmptyState({ children }: { children: React.ReactNode }) {
   return <p className="px-3 py-8 text-center text-sm text-zinc-500">{children}</p>;
 }
 
-export function LoadMore({ onClick, loading }: { onClick: () => void; loading: boolean }) {
+export function ListOverflow({
+  list,
+  label,
+}: {
+  list: { overflow: boolean; more: boolean; loadMore: () => void; loading: boolean };
+  label: string;
+}) {
+  if (!list.overflow) return null;
   return (
-    <div className="px-2 py-2">
-      <Button variant="ghost" onClick={onClick} disabled={loading} className="w-full">
-        {loading ? 'Loading…' : 'Load more'}
-      </Button>
+    <div className="space-y-1 px-2 py-2">
+      <p className="text-sm text-zinc-600 dark:text-zinc-400">
+        More than {PICKER_BATCH_SIZE} {label}. Refine the search to find more on GitLab.
+      </p>
+      {list.more && (
+        <Button variant="ghost" onClick={list.loadMore} disabled={list.loading}>
+          Load more
+        </Button>
+      )}
     </div>
   );
 }

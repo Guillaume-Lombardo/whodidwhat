@@ -40,12 +40,12 @@ test.describe('analysis and dashboard', () => {
       ((await response.json()) as { state: string }).state,
     );
     // The status is polled until the analysis is published.
-    await expect(page.getByRole('link', { name: 'Open dashboard' })).toBeVisible({
+    await expect(page.getByRole('link', { name: 'Open dashboard', exact: true })).toBeVisible({
       timeout: 150_000,
     });
     await expect(page.getByText('Ready', { exact: true })).toBeVisible();
 
-    await page.getByRole('link', { name: 'Open dashboard' }).click();
+    await page.getByRole('link', { name: 'Open dashboard', exact: true }).click();
     await expect(page).toHaveURL(new RegExp(`${BASE}/dashboard\\?.*p=101%3Amain`));
     await expect(page.getByRole('heading', { name: 'Platform / api' })).toBeVisible();
     await expect(page.getByText('5 lines in excluded files are not counted.')).toBeVisible();
@@ -90,7 +90,7 @@ test.describe('analysis and dashboard', () => {
     const documentStart = await page.evaluate(() => performance.timeOrigin);
     await page.getByRole('link', { name: /Selection/ }).click();
     await expect(footer).toHaveAttribute('data-rules-hash', previousHash);
-    await page.getByRole('link', { name: 'Open dashboard' }).click();
+    await page.getByRole('link', { name: 'Open dashboard', exact: true }).click();
     await expect(page.getByTestId('summary')).toBeVisible();
     await expect(footer).toHaveAttribute('data-rules-hash', active.rulesHash);
     await page.getByText('Configured file exclusions', { exact: true }).click();

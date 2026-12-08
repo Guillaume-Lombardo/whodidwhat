@@ -17,6 +17,7 @@ import {
   rulesHash,
   type Db,
 } from '@whodidwhat/core/db';
+import { eq } from 'drizzle-orm';
 import { migrateDatabase } from '@whodidwhat/core/db/migrate';
 import { afterAll, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
 import { resetAccessCache } from '../lib/access';
@@ -29,6 +30,7 @@ import type {
   AnalysisStatus,
   DashboardData,
   ProjectAnalysisStatus,
+  RecentAnalysis,
 } from '../lib/types';
 import {
   FAILING_PROJECT,
@@ -64,6 +66,7 @@ let r: {
   analyses: typeof import('../app/api/analyses/route');
   data: typeof import('../app/api/analyses/data/route');
   aggregate: typeof import('../app/api/analyses/aggregate/route');
+  recent: typeof import('../app/api/analyses/recent/route');
 };
 
 async function readBody(req: IncomingMessage): Promise<Record<string, unknown>> {
@@ -91,6 +94,7 @@ beforeAll(async () => {
     analyses: await import('../app/api/analyses/route'),
     data: await import('../app/api/analyses/data/route'),
     aggregate: await import('../app/api/analyses/aggregate/route'),
+    recent: await import('../app/api/analyses/recent/route'),
   };
 });
 afterAll(async () => {
@@ -164,11 +168,12 @@ function publish(
   lines: number,
   projectPath: string | null = null,
   hash = rulesHash(),
+  instance = fake.url,
 ): number {
   const id = db
     .insert(analyses)
     .values({
-      instance: fake.url,
+      instance,
       projectId,
       branch,
       sha,
@@ -642,4 +647,135 @@ describe('aggregated dashboard', () => {
       token.active = true;
     }
   });
+});
+
+describe('recent analyses', () => {
+  const BOT = 'glpat-project-bot-tok'; // a second GitLab user
+  const get = (cookie?: string, query = '') =>
+    r.recent.GET(
+      new Request(`${APP}/whodidwhat/api/analyses/recent${query}`, {
+        headers: cookie ? { cookie } : {},
+      }),
+    );
+
+  it('requires a valid session and returns private, uncached results', async () => {
+    const response = await get();
+    expect(response.status).toBe(401);
+    expect(response.headers.get('cache-control')).toBe('no-store');
+  });
+
+  it('checks each viewer before disclosing names, paths, or even the number of analyses', async () => {
+    setBranchHead(101, 'main', S1);
+    setBranchHead(111, 'develop', S2);
+    publish(101, 'main', S1, 2000, 1);
+    publish(111, 'develop', S2, 3000, 1);
+    const owner = await cookieFor(GOOD);
+    const reader = await cookieFor(BOT);
+    const full = await get(owner);
+    expect(full.status).toBe(200);
+    expect(full.headers.get('cache-control')).toBe('no-store');
+    expect((await full.json()) as RecentAnalysis[]).toEqual([
+      {
+        id: 111,
+        name: 'cli',
+        path: 'platform/tools/cli',
+        branch: 'develop',
+        analysedAt: 3000,
+        shortSha: S2.slice(0, 8),
+        current: true,
+      },
+      {
+        id: 101,
+        name: 'api',
+        path: 'platform/api',
+        branch: 'main',
+        analysedAt: 2000,
+        shortSha: S1.slice(0, 8),
+        current: true,
+      },
+    ]);
+    setProjectAccess(BOT, 111, false);
+    try {
+      const start = fake.requests.length;
+      const response = await get(reader);
+      expect(response.status).toBe(200);
+      const body = await response.text();
+      expect(body).not.toContain('platform/tools/cli');
+      expect(JSON.parse(body)).toEqual([
+        {
+          id: 101,
+          name: 'api',
+          path: 'platform/api',
+          branch: 'main',
+          analysedAt: 2000,
+          shortSha: S1.slice(0, 8),
+          current: true,
+        },
+      ]);
+      expect(fake.requests.slice(start).map((request) => request.path)).not.toContain(
+        '/gitlab/api/v4/projects/111',
+      );
+    } finally {
+      setProjectAccess(BOT, 111, true);
+    }
+  });
+
+  it('ignores a foreign instance parameter and omits purged and unpublished analyses', async () => {
+    const cookie = await cookieFor(GOOD);
+    const purged = publish(101, 'main', S1, 2000, 1);
+    db.delete(analyses).where(eq(analyses.id, purged)).run();
+    const unfinished = publish(101, 'develop', S1, 3000, 1);
+    db.update(analyses).set({ state: 'building' }).where(eq(analyses.id, unfinished)).run();
+    publish(111, 'develop', S2, 3000, 1, null, rulesHash(), fake.movedUrl);
+    const start = fake.requests.length;
+    const response = await get(cookie, `?i=${encodeURIComponent(fake.movedUrl)}`);
+    expect(response.status).toBe(200);
+    expect(await response.json()).toEqual([]);
+    expect(fake.requests).toHaveLength(start);
+  });
+
+  it('uses the analysed head when retained and otherwise marks a retained analysis for update', async () => {
+    setBranchHead(101, 'main', S1);
+    setBranchHead(101, 'develop', S3);
+    publish(101, 'main', S1, 2000, 1);
+    publish(101, 'main', S2, 4000, 1);
+    publish(101, 'develop', S2, 3000, 1);
+    const response = await get(await cookieFor(GOOD));
+    expect(response.status).toBe(200);
+    expect(await response.json()).toMatchObject([
+      { id: 101, branch: 'develop', shortSha: S2.slice(0, 8), current: false },
+      { id: 101, branch: 'main', shortSha: S1.slice(0, 8), current: true },
+    ]);
+  });
+
+  it('checks at most 500 distinct branches and reveals no hidden truncation count', async () => {
+    publish(101, 'main', S1, 1000, 1);
+    const values = Array.from({ length: 501 }, (_, i) => ({
+      instance: fake.url,
+      projectId: 20_000 + i,
+      branch: 'main',
+      sha: S1,
+      algoVersion: ALGO_VERSION,
+      rulesHash: rulesHash(),
+      state: 'ready' as const,
+      gitVersion: 'test',
+      firstParentCommits: 1,
+      createdAt: 2000 + i,
+      publishedAt: 2000 + i,
+    }));
+    db.insert(analyses).values(values).run();
+    const cookie = await cookieFor(GOOD);
+    const start = fake.requests.length;
+    const response = await get(cookie);
+    expect(response.status).toBe(200);
+    expect(await response.json()).toEqual([]);
+    const requests = fake.requests.slice(start).map((request) => request.path);
+    expect(requests).toHaveLength(500);
+    expect(requests.some((path) => path.includes('/projects/101/'))).toBe(false);
+    expect(requests.some((path) => path.includes('/projects/20000/'))).toBe(false);
+    expect(requests.some((path) => path.includes('/projects/20500/'))).toBe(true);
+    // Denials are cached per viewer: another home load does not hit GitLab again.
+    expect(await (await get(cookie)).json()).toEqual([]);
+    expect(fake.requests).toHaveLength(start + 500);
+  }, 15_000);
 });
