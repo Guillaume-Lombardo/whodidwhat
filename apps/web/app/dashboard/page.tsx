@@ -1,16 +1,21 @@
 import { cookies } from 'next/headers';
 import Link from 'next/link';
 import { Dashboard } from '@/components/dashboard/Dashboard';
+import { GroupDashboard } from '@/components/dashboard/GroupDashboard';
 import { Header } from '@/components/Header';
 import { LoginForm } from '@/components/LoginForm';
 import { getConfig } from '@/lib/config';
+import { MAX_SELECTION } from '@/lib/gitlab/api';
 import { InstanceError, normalizeInstanceUrl } from '@/lib/instance';
 import { INSTANCE_PARAM, parseSelection, SELECTION_PARAM } from '@/lib/selection';
 import { SESSION_COOKIE, toPublicSession, unsealSession } from '@/lib/session';
 
 export const dynamic = 'force-dynamic';
 
-/** Single-project dashboard: `?i=<instance>&p=<project id>:<branch>`. */
+/**
+ * Dashboard of a selection, `?i=<instance>&p=<project id>:<branch>&p=...`: one project gets the
+ * single-project dashboard (with its per-commit axis), several the combined one.
+ */
 export default async function DashboardPage({
   searchParams,
 }: {
@@ -22,7 +27,9 @@ export default async function DashboardPage({
   const signedIn = session !== null && config.allowedInstances.includes(session.instance);
   const params = await searchParams;
   const raw = [params[SELECTION_PARAM] ?? []].flat();
-  const [entry] = parseSelection(raw, 1);
+  const entries = parseSelection(raw, MAX_SELECTION);
+  const [entry] = entries;
+  const named = entries.flatMap((e) => (e.branch === null ? [] : [{ id: e.id, branch: e.branch }]));
   const rawInstance = [params[INSTANCE_PARAM]].flat()[0];
   let linkInstance: string | null = null;
   let badInstance = false;
@@ -34,8 +41,9 @@ export default async function DashboardPage({
   }
 
   let problem: string | null = null;
-  if (!entry || entry.branch === null || raw.length !== 1)
-    problem = 'This link does not name exactly one project and branch.';
+  if (raw.length > MAX_SELECTION)
+    problem = `This link names more than ${String(MAX_SELECTION)} projects.`;
+  else if (named.length === 0) problem = 'This link does not name a project and branch.';
   else if (badInstance) problem = 'This link names an invalid GitLab instance.';
   else if (signedIn && linkInstance !== null && linkInstance !== session.instance)
     problem = config.allowedInstances.includes(linkInstance)
@@ -60,15 +68,21 @@ export default async function DashboardPage({
               }
             />
           </>
-        ) : problem !== null || !entry || entry.branch === null ? (
+        ) : problem !== null || !entry ? (
           <div className="mx-auto max-w-md space-y-3 text-center text-sm">
             <p className="text-zinc-700 dark:text-zinc-300">{problem}</p>
             <Link href="/" className="font-medium text-indigo-600 underline dark:text-indigo-400">
               Choose projects
             </Link>
           </div>
-        ) : (
+        ) : entries.length === 1 && entry.branch !== null ? (
           <Dashboard instance={session.instance} projectId={entry.id} branch={entry.branch} />
+        ) : (
+          <GroupDashboard
+            instance={session.instance}
+            entries={named}
+            ignored={entries.length - named.length}
+          />
         )}
       </main>
     </>

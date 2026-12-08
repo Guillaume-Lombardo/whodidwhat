@@ -30,11 +30,21 @@ export function launchAnalysis(projectId: number, branch: string): Promise<Analy
   });
 }
 
+/**
+ * `busy`: the worker refused for now (too many analyses waiting or running); with
+ * `retryWhenBusy` the status is left as it was so the caller can try again later.
+ */
+export type LaunchOutcome = 'started' | 'busy' | 'failed' | 'session_ended';
+
 export interface StatusesState {
   get: (id: number, branch: string) => BranchStatus | undefined;
   /** Error of the last status read (the statuses shown are then the previous ones). */
   error: string | null;
-  launch: (id: number, branch: string) => Promise<void>;
+  launch: (
+    id: number,
+    branch: string,
+    opts?: { retryWhenBusy?: boolean },
+  ) => Promise<LaunchOutcome>;
   launching: (id: number, branch: string) => boolean;
 }
 
@@ -89,24 +99,38 @@ export function useAnalysisStatuses(
   }, [key, instance, round, onSessionEnded]);
 
   const launch = useCallback(
-    async (id: number, branch: string) => {
+    async (
+      id: number,
+      branch: string,
+      opts: { retryWhenBusy?: boolean } = {},
+    ): Promise<LaunchOutcome> => {
       const k = entryKey(id, branch);
       setPending((prev) => new Set(prev).add(k));
       try {
         const status = await launchAnalysis(id, branch);
         setStatuses((prev) => new Map(prev).set(k, status));
         setRound((r) => r + 1); // poll again from now
+        return 'started';
       } catch (err) {
-        if (isSessionEnded(err)) onSessionEnded();
-        else
-          setStatuses((prev) =>
-            new Map(prev).set(k, {
-              state: 'failed',
-              sha: '',
-              code: err instanceof ApiError ? err.code : 'error',
-              message: err instanceof ApiError ? err.message : 'The analysis could not be started.',
-            }),
-          );
+        if (isSessionEnded(err)) {
+          onSessionEnded();
+          return 'session_ended';
+        }
+        if (
+          opts.retryWhenBusy &&
+          err instanceof ApiError &&
+          (err.code === 'worker_busy' || err.status === 0 || err.status >= 500)
+        )
+          return 'busy';
+        setStatuses((prev) =>
+          new Map(prev).set(k, {
+            state: 'failed',
+            sha: '',
+            code: err instanceof ApiError ? err.code : 'error',
+            message: err instanceof ApiError ? err.message : 'The analysis could not be started.',
+          }),
+        );
+        return 'failed';
       } finally {
         setPending((prev) => {
           const next = new Set(prev);

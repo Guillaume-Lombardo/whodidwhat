@@ -31,6 +31,8 @@ export interface RunAnalysisOptions {
   /** Directory for the engine's temporary files. */
   tmpDir: string;
   key: AnalysisKey;
+  /** `path_with_namespace` of the project, stored with the analysis. */
+  projectPath?: string;
   blameJobs: number;
   signal: AbortSignal;
   store: Store;
@@ -106,6 +108,7 @@ export async function runAnalysis(opts: RunAnalysisOptions): Promise<number> {
           analysisId = store.beginAnalysis(key, {
             gitVersion: record.gitVersion,
             firstParentCommits: total,
+            projectPath: opts.projectPath ?? null,
           });
           writerRef = store.writer(analysisId);
           store.progress(opts.jobId, 'replaying', 0, total);

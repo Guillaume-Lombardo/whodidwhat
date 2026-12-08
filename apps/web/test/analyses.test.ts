@@ -21,13 +21,19 @@ import { resetAccessCache } from '../lib/access';
 import { resetConfig } from '../lib/config';
 import { closeDb } from '../lib/db';
 import { resetRateLimits } from '../lib/rate-limit';
-import type { AnalysisStatus, DashboardData, ProjectAnalysisStatus } from '../lib/types';
+import type {
+  AggregateView,
+  AnalysisStatus,
+  DashboardData,
+  ProjectAnalysisStatus,
+} from '../lib/types';
 import {
   FAILING_PROJECT,
   type FakeGitLab,
   setBranchHead,
   setProjectAccess,
   startFakeGitLab,
+  TOKENS,
 } from './support/fake-gitlab';
 
 /**
@@ -54,6 +60,7 @@ let r: {
   session: typeof import('../app/api/session/route');
   analyses: typeof import('../app/api/analyses/route');
   data: typeof import('../app/api/analyses/data/route');
+  aggregate: typeof import('../app/api/analyses/aggregate/route');
 };
 
 async function readBody(req: IncomingMessage): Promise<Record<string, unknown>> {
@@ -80,6 +87,7 @@ beforeAll(async () => {
     session: await import('../app/api/session/route'),
     analyses: await import('../app/api/analyses/route'),
     data: await import('../app/api/analyses/data/route'),
+    aggregate: await import('../app/api/analyses/aggregate/route'),
   };
 });
 afterAll(async () => {
@@ -151,6 +159,7 @@ function publish(
   sha: string,
   publishedAt: number,
   lines: number,
+  projectPath: string | null = null,
 ): number {
   const id = db
     .insert(analyses)
@@ -166,6 +175,7 @@ function publish(
       firstParentCommits: 1,
       createdAt: publishedAt - 1000,
       publishedAt,
+      projectPath,
     })
     .returning({ id: analyses.id })
     .get().id;
@@ -446,7 +456,115 @@ describe('POST /api/analyses', () => {
     const res = await launch(cookie, { projectId: 101, branch: 'main' });
     expect(res.status).toBe(429);
     expect(await res.json()).toMatchObject({
-      error: { code: 'worker_busy', message: expect.stringContaining('retried') as string },
+      error: { code: 'retry_limit', message: expect.stringContaining('retried') as string },
     });
+    // A full per-user queue is temporary: "Analyze selection" waits and tries again.
+    for (const busy of ['busy_user', 'busy_queue']) {
+      jobsReply = { status: 429, body: `{"error":"${busy}"}` };
+      const full = await launch(cookie, { projectId: 101, branch: 'main' });
+      expect(full.status).toBe(429);
+      expect(await full.json()).toMatchObject({ error: { code: 'worker_busy' } });
+    }
+  });
+});
+
+describe('aggregated dashboard', () => {
+  async function aggregated(
+    cookie: string,
+    query: string,
+  ): Promise<{ status: number; body: AggregateView & { error?: { code: string } } }> {
+    const res = await r.aggregate.GET(
+      new Request(`${APP}/whodidwhat/api/analyses/aggregate?${query}`, { headers: { cookie } }),
+    );
+    return { status: res.status, body: (await res.json()) as AggregateView };
+  }
+  const sel = (...p: string[]) => p.map((x) => `p=${encodeURIComponent(x)}`).join('&');
+
+  it('aggregates the granted projects, leaves out and reports the refused and pending ones', async () => {
+    const now = Date.now();
+    setBranchHead(101, 'main', S1);
+    setBranchHead(111, 'main', S2);
+    setBranchHead(121, 'main', S3);
+    publish(101, 'main', S1, now, 5, 'platform/api');
+    publish(111, 'main', S2, now, 7, 'platform/tools/cli');
+    const other = await cookieFor(OTHER);
+    const both = await aggregated(other, `${sel('101:main', '111:main')}&by=group`);
+    expect(both.status).toBe(200);
+    expect(both.body.data?.rows.map((row) => [row.name, row.lines])).toEqual([
+      ['platform/tools', 7],
+      ['platform', 5],
+    ]);
+
+    setProjectAccess(GOOD, 111, false);
+    const cookie = await cookieFor(GOOD);
+    // 102 names no branch: not part of the aggregate.
+    const res = await aggregated(cookie, sel('101:main', '111:main', '121:main', '102'));
+    expect(res.status).toBe(200);
+    expect(res.body.projects).toEqual([
+      expect.objectContaining({ id: 101, included: true, path: 'platform/api' }),
+      {
+        id: 111,
+        branch: 'main',
+        path: null,
+        included: false,
+        status: { state: 'denied', reason: 'not_found', message: expect.any(String) as string },
+      },
+      expect.objectContaining({ id: 121, included: false, status: { state: 'missing', sha: S3 } }),
+    ]);
+    // Only the granted project's lines: the refused one is never counted.
+    expect(res.body.data?.totalLines).toBe(5);
+    expect(res.body.data?.rows.map((row) => [row.name, row.lines])).toEqual([['Author of 1', 5]]);
+    expect(JSON.stringify(res.body)).not.toContain('Author of 2');
+    expect(res.body.data?.facets.projects.map((f) => f.value)).toEqual([101]);
+    setBranchHead(121, 'main', null);
+  });
+
+  it('answers without data when nothing is ready, and refuses bad parameters', async () => {
+    const cookie = await cookieFor(GOOD);
+    setBranchHead(101, 'main', S1);
+    const none = await aggregated(cookie, sel('101:main'));
+    expect(none.body).toEqual({
+      projects: [expect.objectContaining({ id: 101, included: false })],
+      data: null,
+    });
+    for (const bad of ['by=team', 'bucket=year', 'from=2024-13-01', 'top=0', 'project=abc']) {
+      expect((await aggregated(cookie, `${sel('101:main')}&${bad}`)).status).toBe(400);
+    }
+    expect((await aggregated(cookie, sel('102'))).status).toBe(400);
+    const elsewhere = await aggregated(
+      cookie,
+      `${sel('101:main')}&i=${encodeURIComponent('https://gitlab.other.example')}`,
+    );
+    expect(elsewhere.status).toBe(409);
+    // A revoked token ends the session, whatever the selection.
+    expect((await aggregated('wdw_session=garbage', sel('101:main'))).status).toBe(401);
+  });
+
+  it('ends the session when GitLab refuses the token, and reports a failed check per project', async () => {
+    const now = Date.now();
+    setBranchHead(101, 'main', S1);
+    publish(101, 'main', S1, now, 5, 'platform/api');
+    const cookie = await cookieFor(GOOD);
+    // GitLab fails on one project: that project is reported, the others still count.
+    const partial = await aggregated(cookie, sel('101:main', `${String(FAILING_PROJECT)}:main`));
+    expect(partial.status).toBe(200);
+    expect(partial.body.projects[1]).toMatchObject({
+      included: false,
+      status: { state: 'denied', reason: 'unavailable' },
+    });
+    expect(partial.body.data?.totalLines).toBe(5);
+    // The token is revoked during the session: nothing is returned at all.
+    resetAccessCache();
+    const token = TOKENS[GOOD];
+    if (!token) throw new Error('missing fake token');
+    token.active = false;
+    try {
+      const res = await aggregated(cookie, sel('101:main'));
+      expect(res.status).toBe(401);
+      expect(res.body.data).toBeUndefined();
+      expect(JSON.stringify(res.body)).not.toContain('Author of 1');
+    } finally {
+      token.active = true;
+    }
   });
 });

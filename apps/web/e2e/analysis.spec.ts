@@ -25,7 +25,7 @@ test.describe('analysis and dashboard', () => {
     const launched = page.waitForResponse(
       (r) => r.url().endsWith(`${BASE}/api/analyses`) && r.request().method() === 'POST',
     );
-    await page.getByRole('button', { name: 'Analyze' }).click();
+    await page.getByRole('button', { name: 'Analyze', exact: true }).click();
     const response = await launched;
     expect(response.status()).toBe(200);
     expect(['queued', 'running', 'ready']).toContain(

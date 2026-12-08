@@ -306,6 +306,7 @@ export class JobQueue {
           gitDir: cloned.gitDir,
           tmpDir: jobDir,
           key,
+          projectPath: request.projectPath,
           blameJobs: this.opts.blameJobs,
           signal: controller.signal,
           store,

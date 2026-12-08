@@ -1,0 +1,327 @@
+import { describe, expect, it } from 'vitest';
+import {
+  aggregate,
+  type AggregateOptions,
+  MAX_BUCKETS,
+  OTHERS_KEY,
+  parentGroup,
+  type ProjectCube,
+} from '../lib/aggregate';
+
+const DAY_MS = 86_400_000;
+/** 2024-01-01 (a Monday) as an epoch day. */
+const D0 = Date.UTC(2024, 0, 1) / DAY_MS;
+
+interface Own {
+  day: number;
+  who: string;
+  lang?: string;
+  delta: number;
+}
+interface Churn {
+  day: number;
+  who: string;
+  lang?: string;
+  added: number;
+  removed: number;
+}
+
+/** A cube from readable rows (days relative to D0, people by name). */
+function cube(
+  projectId: number,
+  path: string,
+  own: Own[],
+  churn: Churn[] = [],
+  bounds?: [number, number],
+): ProjectCube {
+  const people: { name: string; email: string }[] = [];
+  const languages: string[] = [];
+  const idx = <T>(list: T[], v: T) => {
+    const i = list.indexOf(v);
+    return i === -1 ? list.push(v) - 1 : i;
+  };
+  const person = (who: string) => {
+    const i = people.findIndex((p) => p.name === who);
+    return i === -1 ? people.push({ name: who, email: `${who.toLowerCase()}@example.com` }) - 1 : i;
+  };
+  const days = own.map((r) => r.day);
+  const ownPerson = Int32Array.from(own, (r) => person(r.who));
+  const ownLang = Int32Array.from(own, (r) => idx(languages, r.lang ?? 'Go'));
+  const churnPerson = Int32Array.from(churn, (r) => person(r.who));
+  const churnLang = Int32Array.from(churn, (r) => idx(languages, r.lang ?? 'Go'));
+  const order = own.map((_, i) => i).sort((x, y) => (own[x]?.day ?? 0) - (own[y]?.day ?? 0));
+  const width = languages.length;
+  const head = new Float64Array(people.length * width);
+  const present = new Uint8Array(people.length * width);
+  own.forEach((r, i) => {
+    const at = (ownPerson[i] ?? 0) * width + (ownLang[i] ?? 0);
+    head[at] = (head[at] ?? 0) + r.delta;
+    present[(ownPerson[i] ?? 0) * width + (ownLang[i] ?? 0)] = 1;
+  });
+  churn.forEach((_, i) => (present[(churnPerson[i] ?? 0) * width + (churnLang[i] ?? 0)] = 1));
+  return {
+    analysisId: projectId,
+    projectId,
+    branch: 'main',
+    path,
+    group: parentGroup(path),
+    firstDay: bounds ? D0 + bounds[0] : days.length ? D0 + Math.min(...days) : null,
+    lastDay: bounds ? D0 + bounds[1] : days.length ? D0 + Math.max(...days) : null,
+    people,
+    languages,
+    head,
+    present,
+    own: {
+      day: Int32Array.from(order, (i) => D0 + (own[i]?.day ?? 0)),
+      person: Int32Array.from(order, (i) => ownPerson[i] ?? 0),
+      lang: Int32Array.from(order, (i) => ownLang[i] ?? 0),
+      delta: Float64Array.from(order, (i) => own[i]?.delta ?? 0),
+    },
+    churn: {
+      day: Int32Array.from(churn, (r) => D0 + r.day),
+      person: churnPerson,
+      lang: churnLang,
+      added: Float64Array.from(churn, (r) => r.added),
+      removed: Float64Array.from(churn, (r) => r.removed),
+    },
+    excludedLines: 0,
+  };
+}
+
+const opts = (over: Partial<AggregateOptions> = {}): AggregateOptions => ({
+  groupBy: 'person',
+  bucket: 'day',
+  top: 8,
+  period: null,
+  filters: {},
+  ...over,
+});
+
+const day = (d: number) => (D0 + d) * DAY_MS;
+const valuesOf = (data: ReturnType<typeof aggregate>, key: string) =>
+  data.series.find((s) => s.key === key)?.values;
+const total = (data: ReturnType<typeof aggregate>) =>
+  data.buckets.map((_, i) => data.series.reduce((a, s) => a + (s.values[i] ?? 0), 0));
+
+describe('multi-project aggregation', () => {
+  // Project A lives on days 0..3, project B starts later (days 2..5): offset histories.
+  const a = cube(1, 'team/a', [
+    { day: 0, who: 'Alice', delta: 10 },
+    { day: 1, who: 'Alice', delta: -2 },
+    { day: 3, who: 'Bob', delta: 5 },
+  ]);
+  const b = cube(2, 'team/b', [
+    { day: 2, who: 'Alice', delta: 7 },
+    { day: 5, who: 'Carol', delta: 4 },
+  ]);
+
+  it('carries each project forward on the buckets, then sums them', () => {
+    const data = aggregate([a, b], opts({ groupBy: 'project' }));
+    expect(data.bucket).toBe('day');
+    expect(data.buckets).toEqual([0, 1, 2, 3, 4, 5].map(day));
+    // B is 0 before its first commit; A keeps its last value after its last commit (days 4, 5).
+    expect(valuesOf(data, '1')).toEqual([10, 8, 8, 13, 13, 13]);
+    expect(valuesOf(data, '2')).toEqual([0, 0, 7, 7, 7, 11]);
+    expect(total(data)).toEqual([10, 8, 15, 20, 20, 24]);
+    expect(data.timeline).toEqual([day(0), day(5)]);
+  });
+
+  it('merges the same mailmapped person across projects', () => {
+    const data = aggregate([a, b], opts());
+    expect(data.series.map((s) => s.name)).toEqual(['Alice', 'Bob', 'Carol']);
+    expect(valuesOf(data, 'Alice\nalice@example.com')).toEqual([10, 8, 15, 15, 15, 15]);
+    expect(data.series.every((s) => s.key !== OTHERS_KEY)).toBe(true);
+    expect(data.totalLines).toBe(24);
+  });
+
+  it('keeps the last value through empty buckets', () => {
+    const sparse = cube(3, 'x/c', [
+      { day: 0, who: 'Alice', delta: 3 },
+      { day: 21, who: 'Alice', delta: 2 }, // weeks 2 and 3 hold no commit
+    ]);
+    const data = aggregate([sparse], opts({ bucket: 'week' }));
+    expect(data.buckets).toEqual([0, 7, 14, 21].map(day));
+    expect(total(data)).toEqual([3, 3, 3, 5]);
+  });
+
+  it('counts a project without commits in the period at its carried value', () => {
+    // Period = days 4..5: A has no commit in it, its 13 lines still count at the period's end.
+    const churnA = cube(
+      1,
+      'team/a',
+      [
+        { day: 0, who: 'Alice', delta: 10 },
+        { day: 3, who: 'Bob', delta: 3 },
+      ],
+      [
+        { day: 0, who: 'Alice', added: 10, removed: 0 },
+        { day: 3, who: 'Bob', added: 3, removed: 0 },
+      ],
+    );
+    const later = cube(
+      2,
+      'team/b',
+      [{ day: 5, who: 'Carol', delta: 4 }],
+      [{ day: 5, who: 'Carol', added: 6, removed: 2 }],
+    );
+    const data = aggregate([churnA, later], opts({ period: [D0 + 4, D0 + 5] }));
+    const rows = Object.fromEntries(data.rows.map((r) => [r.name, r]));
+    expect(rows.Alice).toMatchObject({ lines: 10, added: 0, removed: 0 });
+    expect(rows.Bob).toMatchObject({ lines: 3, added: 0, removed: 0 });
+    expect(rows.Carol).toMatchObject({ lines: 4, added: 6, removed: 2 });
+    expect(rows.Alice?.share).toBeCloseTo(10 / 17);
+    expect(data.period).toEqual([day(4), day(5)]);
+    // Ending before B's first commit: B is not there yet.
+    const early = aggregate([churnA, later], opts({ period: [D0, D0 + 1] }));
+    expect(early.rows.map((r) => [r.name, r.lines])).toEqual([['Alice', 10]]);
+  });
+
+  it('sums churn per bucket across projects', () => {
+    const p1 = cube(
+      1,
+      'g/a',
+      [{ day: 0, who: 'Alice', delta: 1 }],
+      [
+        { day: 0, who: 'Alice', added: 5, removed: 1 },
+        { day: 8, who: 'Bob', added: 2, removed: 2 },
+      ],
+      [0, 9],
+    );
+    const p2 = cube(
+      2,
+      'g/b',
+      [{ day: 1, who: 'Alice', delta: 1 }],
+      [
+        { day: 2, who: 'Alice', added: 4, removed: 0 },
+        { day: 9, who: 'Carol', added: 1, removed: 3 },
+      ],
+      [1, 9],
+    );
+    const data = aggregate([p1, p2], opts({ bucket: 'week' }));
+    const sum = (k: 'added' | 'removed') =>
+      data.buckets.map((_, i) => data.series.reduce((a, s) => a + (s[k][i] ?? 0), 0));
+    expect(sum('added')).toEqual([9, 3]);
+    expect(sum('removed')).toEqual([1, 5]);
+  });
+
+  it('clamps nothing across projects: churn stays in its own project timeline', () => {
+    // Churn days are clamped per project when read; the aggregation only buckets them.
+    const p = cube(
+      1,
+      'g/a',
+      [{ day: 3, who: 'Alice', delta: 1 }],
+      [{ day: 3, who: 'Alice', added: 1, removed: 0 }],
+    );
+    const q = cube(2, 'g/b', [{ day: 0, who: 'Bob', delta: 1 }], []);
+    const data = aggregate([p, q], opts());
+    expect(data.series.find((s) => s.name === 'Alice')?.added).toEqual([0, 0, 0, 1]);
+  });
+
+  it('folds entities beyond the top N into Others, colours by rank at the head', () => {
+    const many = cube(
+      1,
+      'g/a',
+      ['A', 'B', 'C', 'D', 'E'].map((who, i) => ({ day: i, who, delta: 10 - i })),
+    );
+    const data = aggregate([many], opts({ top: 3 }));
+    expect(data.series.map((s) => [s.name, s.slot])).toEqual([
+      ['A', 0],
+      ['B', 1],
+      ['C', 2],
+      ['Others', null],
+    ]);
+    expect(valuesOf(data, OTHERS_KEY)?.at(-1)).toBe(7 + 6);
+    expect(data.rows.find((r) => r.name === 'E')?.series).toBe(OTHERS_KEY);
+    expect(data.rows.find((r) => r.name === 'A')?.series).toBe('A\na@example.com');
+  });
+
+  it('groups by language and by parent group, and filters across facets', () => {
+    const p1 = cube(1, 'org/web/app', [
+      { day: 0, who: 'Alice', lang: 'TypeScript', delta: 10 },
+      { day: 1, who: 'Bob', lang: 'CSS', delta: 4 },
+    ]);
+    const p2 = cube(2, 'org/api', [{ day: 0, who: 'Bob', lang: 'Go', delta: 6 }]);
+    const p3 = cube(3, 'org/web/site', [{ day: 0, who: 'Carol', lang: 'TypeScript', delta: 1 }]);
+    const byGroup = aggregate([p1, p2, p3], opts({ groupBy: 'group' }));
+    expect(byGroup.rows.map((r) => [r.name, r.lines])).toEqual([
+      ['org/web', 15],
+      ['org', 6],
+    ]);
+    const ts = aggregate(
+      [p1, p2, p3],
+      opts({ groupBy: 'language', filters: { languages: new Set(['TypeScript']) } }),
+    );
+    expect(ts.rows.map((r) => [r.name, r.lines])).toEqual([['TypeScript', 11]]);
+    // Language facet: other filters only (none) → every language with its lines.
+    expect(ts.facets.languages).toEqual([
+      { value: 'TypeScript', name: 'TypeScript', lines: 11 },
+      { value: 'Go', name: 'Go', lines: 6 },
+      { value: 'CSS', name: 'CSS', lines: 4 },
+    ]);
+    // Project and group facets follow the language filter.
+    expect(ts.facets.projects.map((f) => [f.value, f.lines])).toEqual([
+      [1, 10],
+      [3, 1],
+      [2, 0],
+    ]);
+    expect(ts.facets.groups.map((f) => [f.value, f.lines])).toEqual([
+      ['org/web', 11],
+      ['org', 0],
+    ]);
+    const web = aggregate(
+      [p1, p2, p3],
+      opts({
+        groupBy: 'person',
+        filters: { groups: new Set(['org/web']), projects: new Set([1, 2]) },
+      }),
+    );
+    expect(web.rows.map((r) => [r.name, r.lines])).toEqual([
+      ['Alice', 10],
+      ['Bob', 4],
+    ]);
+  });
+
+  it('chooses the bucket from the period and never draws too many', () => {
+    const span = (days: number) =>
+      cube(1, 'g/a', [
+        { day: 0, who: 'A', delta: 1 },
+        { day: days, who: 'A', delta: 1 },
+      ]);
+    const eightYears = span(3000);
+    expect(aggregate([eightYears], opts({ bucket: 'auto' })).bucket).toBe('month');
+    // Zoomed on a month: daily buckets over the whole timeline (3001 of them).
+    const zoomed = aggregate([eightYears], opts({ bucket: 'auto', period: [D0, D0 + 30] }));
+    expect(zoomed.bucket).toBe('day');
+    expect(zoomed.buckets).toHaveLength(3001);
+    expect(aggregate([eightYears], opts({ bucket: 'auto', period: [D0, D0 + 400] })).bucket).toBe(
+      'week',
+    );
+    const forced = aggregate([span(5000)], opts({ bucket: 'day' }));
+    expect(forced.bucket).toBe('week');
+    expect(forced.bucketAdjusted).toBe(true);
+    expect(forced.buckets.length).toBeLessThanOrEqual(MAX_BUCKETS);
+  });
+
+  it('months are calendar months', () => {
+    const p = cube(1, 'g/a', [
+      { day: 30, who: 'A', delta: 1 }, // Jan 31
+      { day: 31, who: 'A', delta: 2 }, // Feb 1
+      { day: 90, who: 'A', delta: 4 }, // Mar 31
+    ]);
+    const data = aggregate([p], opts({ bucket: 'month' }));
+    expect(data.buckets).toEqual([
+      Date.UTC(2024, 0, 1),
+      Date.UTC(2024, 1, 1),
+      Date.UTC(2024, 2, 1),
+    ]);
+    expect(total(data)).toEqual([1, 3, 7]);
+  });
+
+  it('handles projects without commits and an empty selection', () => {
+    const none = cube(9, 'g/empty', []);
+    expect(aggregate([none], opts())).toMatchObject({ buckets: [], timeline: null, rows: [] });
+    const data = aggregate([a, none], opts({ groupBy: 'project' }));
+    expect(data.facets.projects.map((f) => f.value)).toEqual([1, 9]);
+    expect(data.rows.map((r) => r.key)).toEqual(['1']);
+  });
+});

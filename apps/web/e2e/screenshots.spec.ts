@@ -28,7 +28,7 @@ for (const scheme of ['light', 'dark'] as const) {
     test.setTimeout(180_000);
     await page.setViewportSize({ width: 1280, height: 1400 });
     await page.goto(`${BASE}/dashboard?p=101:main`);
-    const analyze = page.getByRole('button', { name: 'Analyze' });
+    const analyze = page.getByRole('button', { name: 'Analyze', exact: true });
     const table = page.getByTestId('summary');
     await expect(analyze.or(table)).toBeVisible();
     if (await analyze.isVisible()) await analyze.click();
@@ -37,5 +37,15 @@ for (const scheme of ['light', 'dark'] as const) {
     await chart.hover({ position: { x: 760, y: 200 } });
     await page.waitForTimeout(300); // tooltip fade-in
     await page.screenshot({ path: join(out, `dashboard-${scheme}.png`), fullPage: true });
+
+    // Combined dashboard (projects analysed by group-dashboard.spec.ts; otherwise shown as left out).
+    await page.goto(`${BASE}/dashboard?p=101:main&p=111:develop&p=102:main`);
+    await expect(page.getByTestId('coverage')).toBeVisible({ timeout: 30_000 });
+    const combined = page.getByRole('img', { name: /Stacked area chart/ });
+    if (await combined.isVisible()) {
+      await combined.hover({ position: { x: 760, y: 200 } });
+      await page.waitForTimeout(300);
+    }
+    await page.screenshot({ path: join(out, `group-dashboard-${scheme}.png`), fullPage: true });
   });
 }

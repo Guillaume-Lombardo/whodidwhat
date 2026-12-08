@@ -12,7 +12,8 @@ import {
   statusMessage,
   useAnalysisStatuses,
 } from '../analysis/status';
-import { Alert, Button, Card } from '../ui';
+import { needsLaunch, useBulkLaunch } from '../analysis/bulk';
+import { Alert, Button, Card, cx } from '../ui';
 import { BranchPicker } from './BranchPicker';
 import type { LookupState, PickerApi } from './Picker';
 
@@ -51,6 +52,7 @@ export function SelectionPanel({
     [selection, projects, lookup],
   );
   const statuses = useAnalysisStatuses(instance, tracked, onSessionEnded);
+  const bulk = useBulkLaunch(statuses);
 
   async function copyLink() {
     try {
@@ -91,6 +93,17 @@ export function SelectionPanel({
           <Alert tone="warning">{notice}</Alert>
         </div>
       )}
+      {count > 0 && (
+        <SelectionProgress
+          instance={instance}
+          selection={selection}
+          projects={projects}
+          lookup={lookup}
+          tracked={tracked}
+          statuses={statuses}
+          bulk={bulk}
+        />
+      )}
       {count === 0 ? (
         <p className="px-4 py-10 text-center text-sm text-zinc-500">
           No project selected yet.
@@ -113,6 +126,150 @@ export function SelectionPanel({
         </ul>
       )}
     </Card>
+  );
+}
+
+/** Where the selection stands: n/N ready, what is left, problems per project, bulk actions. */
+function SelectionProgress({
+  instance,
+  selection,
+  projects,
+  lookup,
+  tracked,
+  statuses,
+  bulk,
+}: {
+  instance: string;
+  selection: SelectionEntry[];
+  projects: Map<number, ProjectDto>;
+  lookup: Map<number, LookupState>;
+  tracked: { id: number; branch: string }[];
+  statuses: StatusesState;
+  bulk: ReturnType<typeof useBulkLaunch>;
+}) {
+  const total = selection.length;
+  const counts = { ready: 0, active: 0, toCompute: 0, failed: 0, noAccess: 0 };
+  const problems: { id: number; name: string; message: string }[] = [];
+  const toLaunch: { id: number; branch: string }[] = [];
+  const trackedBranch = new Map(tracked.map((t) => [t.id, t.branch]));
+  for (const entry of selection) {
+    const name = projects.get(entry.id)?.nameWithNamespace ?? `Project #${String(entry.id)}`;
+    const state = lookup.get(entry.id) ?? 'ok';
+    const branch = trackedBranch.get(entry.id);
+    if (state === 'not_accessible' || state === 'branch_missing' || state === 'error') {
+      counts.noAccess++;
+      problems.push({
+        id: entry.id,
+        name,
+        message:
+          state === 'not_accessible'
+            ? 'Not accessible with your token.'
+            : state === 'branch_missing'
+              ? 'Branch not found.'
+              : 'Could not be checked.',
+      });
+      continue;
+    }
+    const status = branch === undefined ? undefined : statuses.get(entry.id, branch);
+    if (status?.state === 'ready') counts.ready++;
+    else if (isActive(status)) counts.active++;
+    else if (status?.state === 'denied') counts.noAccess++;
+    else if (status?.state === 'failed') counts.failed++;
+    else if (status && needsLaunch(status.state)) counts.toCompute++;
+    if (branch !== undefined && needsLaunch(status?.state)) toLaunch.push({ id: entry.id, branch });
+    const message = statusMessage(status);
+    if (message && status?.state !== 'interrupted') problems.push({ id: entry.id, name, message });
+  }
+  const parts = [
+    counts.active > 0 && `${String(counts.active)} computing`,
+    counts.toCompute > 0 && `${String(counts.toCompute)} to compute`,
+    counts.failed > 0 && `${String(counts.failed)} failed`,
+    counts.noAccess > 0 && `${String(counts.noAccess)} without access`,
+  ].filter(Boolean);
+  const dashboard = `/dashboard${selectionSearch('', tracked, instance)}`;
+  return (
+    <div className="space-y-2.5 border-b border-zinc-200 px-4 py-3 dark:border-zinc-800">
+      <div className="flex flex-wrap items-baseline justify-between gap-x-3 gap-y-1">
+        <span className="text-sm" data-testid="selection-ready" aria-live="polite">
+          <span className="font-semibold tabular-nums">
+            {counts.ready}/{total}
+          </span>{' '}
+          ready
+        </span>
+        {parts.length > 0 && (
+          <span className="text-xs text-zinc-600 dark:text-zinc-400">{parts.join(' · ')}</span>
+        )}
+      </div>
+      <div
+        role="progressbar"
+        aria-label="Projects ready"
+        aria-valuemin={0}
+        aria-valuemax={total}
+        aria-valuenow={counts.ready}
+        className="h-1.5 overflow-hidden rounded-full bg-zinc-200 dark:bg-zinc-800"
+      >
+        <div
+          className="h-full rounded-full bg-emerald-500 transition-[width] duration-500"
+          style={{ width: `${String((counts.ready / total) * 100)}%` }}
+        />
+      </div>
+      <div className="flex flex-wrap items-center gap-2">
+        {bulk.running ? (
+          <>
+            <span className="text-xs text-zinc-600 dark:text-zinc-400" aria-live="polite">
+              {bulk.waiting ? 'Waiting for a free slot' : 'Starting'} · {bulk.left} left to start
+            </span>
+            <Button variant="ghost" className="px-2.5 py-1 text-xs" onClick={bulk.stop}>
+              Stop
+            </Button>
+          </>
+        ) : (
+          <Button
+            variant="primary"
+            className="px-2.5 py-1 text-xs"
+            disabled={toLaunch.length === 0}
+            onClick={() => bulk.start(toLaunch)}
+          >
+            Analyze selection{toLaunch.length > 0 && ` (${String(toLaunch.length)})`}
+          </Button>
+        )}
+        {tracked.length > 1 &&
+          (counts.ready > 0 ? (
+            <Link
+              href={dashboard}
+              className="inline-flex items-center rounded-md border border-zinc-300 px-2.5 py-1 text-xs font-medium hover:bg-zinc-100 dark:border-zinc-700 dark:hover:bg-zinc-800"
+            >
+              Open combined dashboard
+            </Link>
+          ) : (
+            <span className="text-xs text-zinc-500">
+              The combined dashboard opens once a project is ready.
+            </span>
+          ))}
+      </div>
+      {problems.length > 0 && (
+        <div className="rounded-md border border-red-200 bg-red-50 px-3 py-2 dark:border-red-900/60 dark:bg-red-950/30">
+          <p className="text-xs font-medium text-red-700 dark:text-red-300">
+            {problems.length === 1
+              ? '1 project has a problem'
+              : `${String(problems.length)} projects have a problem`}
+          </p>
+          <ul
+            aria-label="Problems"
+            className={cx(
+              'mt-1 space-y-0.5 text-xs text-red-700 dark:text-red-300',
+              problems.length > 6 && 'max-h-32 overflow-y-auto',
+            )}
+          >
+            {problems.map((p) => (
+              <li key={p.id}>
+                <span className="font-medium">{p.name}</span>: {p.message}
+              </li>
+            ))}
+          </ul>
+        </div>
+      )}
+    </div>
   );
 }
 
