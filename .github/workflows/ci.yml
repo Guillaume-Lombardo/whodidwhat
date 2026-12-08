@@ -68,6 +68,7 @@ jobs:
         env:
           # compose requires both; the smoke test below uses its own throwaway values.
           SESSION_SECRET: build-only-value-not-used-at-runtime-000000
+          WORKER_INTERNAL_SECRET: build-only-value-not-used-at-runtime-000000
           GITLAB_DEFAULT_URL: https://gitlab.example.com
       - name: Smoke test at the root and under BASE_PATH=/whodidwhat
         run: scripts/smoke-compose.sh --no-build

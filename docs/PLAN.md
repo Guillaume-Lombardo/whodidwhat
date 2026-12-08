@@ -102,12 +102,20 @@ documented and versioned rules, not enterprise-critical. Repos < 10k commits eac
   budget otherwise); git code-download probe on at most 3 repositories, sent as the token's user,
   answers cached 5 min by HMAC(token); 20 s overall deadline per sign-in and per GitLab-backed
   route. Deployments whitelist the server IP in GitLab's Rack::Attack `git_basic_auth`.
-- **Web → worker:** compose-internal network, `WORKER_INTERNAL_SECRET`; token in request body, in
-  memory for the clone only, wiped after.
+- **Web → worker:** compose-internal network (worker port never published),
+  `WORKER_INTERNAL_SECRET` (≥ 32 characters, mandatory for the worker, compared in constant time)
+  as a Bearer token on `POST /jobs` (instance from the allowlist, project id and path, branch,
+  expected sha, username, token) and `POST /heads` (head seen by an access check, starts the
+  15-min expiry of other analyses); token in request body, in memory for the clone only, wiped
+  after.
 - **Clone hygiene:** `git clone --bare --single-branch --branch <b> --no-tags`, no LFS, no submodules;
   auth via `GIT_ASKPASS` env; `credential.helper=`, `GIT_TERMINAL_PROMPT=0`,
-  `core.hooksPath=/dev/null`; stderr scrubbed; clone dir deleted after analysis and wiped at worker
-  start; job timeout, disk quota, concurrency 1–2.
+  `core.hooksPath=/dev/null`; `protocol.allow=never` except https, no system/global config, empty
+  template, no bundle URIs; stderr scrubbed (raw, URL-encoded, base64 forms); clone dir deleted
+  after analysis and wiped at worker start; job timeout (`WDW_JOB_TIMEOUT_MINUTES`), clone size
+  (`WDW_MAX_REPO_MB`) and free-space floor (`WDW_MIN_FREE_MB`) watched during the clone,
+  concurrency 1–2 (`WDW_WORKER_CONCURRENCY`). A private CA is trusted with `WDW_GIT_CA_FILE`
+  (`GIT_SSL_CAINFO`), never by disabling verification.
 - **Access check on every read** of an analysis, status or progress:
   `GET /projects/:id/repository/branches/:branch` with the viewer's token. **Cached ~5 min keyed
   by (HMAC(server secret, instance + token), project id, branch), cleared on logout; tested that a
@@ -118,12 +126,18 @@ documented and versioned rules, not enterprise-critical. Repos < 10k commits eac
 ## 4. Architecture
 - pnpm monorepo: `apps/web` (Next.js App Router, UI + API/BFF), `apps/worker` (Node/TS: clone +
   analysis, internal HTTP API), `packages/core` (replay engine, types, Drizzle schema).
-- SQLite WAL on a local volume shared by web and worker; worker owns migrations; `busy_timeout`;
-  short transactions; atomic publish. **compose: same pinned UID/GID for both containers; web
+- SQLite WAL on a local volume shared by web and worker (`/data/whodidwhat.sqlite`, Drizzle schema
+  in `packages/core/src/db`); worker owns migrations and is the only writer, web opens it
+  read-only; `busy_timeout` on both sides; rows written in short batched transactions while the
+  analysis is `building`, published (`ready` + job `done`) in one transaction. **compose: same pinned UID/GID for both containers; web
   starts after worker is healthy (migrations done).**
 - Jobs: in-memory queue in the worker, status in SQLite, dedup by key; on worker start,
   `queued`/`running` → `interrupted`.
 - Charts: ECharts. One image per app + `compose.yaml` (Docker & Podman).
+- **No test hooks in production builds:** end-to-end tests serve a fake GitLab over HTTPS with a
+  throwaway certificate and real repositories through `git http-backend`; the apps trust it
+  through standard settings (`NODE_EXTRA_CA_CERTS`, `WDW_GIT_CA_FILE`). No `file://` clone, no
+  authentication bypass.
 - **Sub-path deployment:** `BASE_PATH` (e.g. `/whodidwhat`, empty = root), read at container start,
   not at build: the web image is built with a placeholder `basePath` that the entrypoint rewrites
   (strict validation: empty or `/segment(/segment)*` in `[A-Za-z0-9._-]`, no trailing slash), so one

@@ -26,6 +26,10 @@ COPY tsconfig.base.json ./
 COPY packages/core packages/core
 COPY apps/worker apps/worker
 RUN pnpm --filter @whodidwhat/core --filter @whodidwhat/worker run build
+# Production dependencies only (drizzle-orm, better-sqlite3 with its prebuilt binding, core's
+# dist and migrations), with real files instead of workspace links.
+FROM build AS bundle
+RUN pnpm --filter @whodidwhat/worker deploy --prod --legacy /out
 
 # Engine and oracle tests against the pinned git: docker build --target engine-test ...
 FROM build AS engine-test
@@ -43,11 +47,9 @@ RUN groupadd -g "${APP_GID}" wdw \
   && mkdir -p /data \
   && chown wdw:wdw /data
 WORKDIR /app
-COPY --from=build /repo/apps/worker/package.json ./
-COPY --from=build /repo/apps/worker/dist ./dist
-COPY --from=build /repo/packages/core/package.json ./node_modules/@whodidwhat/core/package.json
-COPY --from=build /repo/packages/core/dist ./node_modules/@whodidwhat/core/dist
-RUN chmod +x node_modules/@whodidwhat/core/dist/cli.js \
+COPY --from=bundle /out ./
+RUN test -f node_modules/@whodidwhat/core/drizzle/0000_init.sql \
+  && chmod +x node_modules/@whodidwhat/core/dist/cli.js \
   && ln -s /app/node_modules/@whodidwhat/core/dist/cli.js /usr/local/bin/wdw-replay
 ENV NODE_ENV=production WDW_DATA_DIR=/data WORKER_PORT=8080
 USER wdw

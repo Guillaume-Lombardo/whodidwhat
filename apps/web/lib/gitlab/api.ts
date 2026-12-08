@@ -164,7 +164,7 @@ export async function listBranches(
   return mapPage(page, toBranch);
 }
 
-async function mapLimit<T, R>(
+export async function mapLimit<T, R>(
   items: T[],
   limit: number,
   fn: (item: T) => Promise<R>,

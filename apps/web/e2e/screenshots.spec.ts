@@ -23,5 +23,19 @@ for (const scheme of ['light', 'dark'] as const) {
     await page.getByRole('button', { name: 'Branch of Platform / api: main' }).click();
     await expect(page.getByRole('option', { name: 'release/1.0' })).toBeVisible();
     await page.screenshot({ path: join(out, `picker-${scheme}.png`) });
+
+    // Dashboard of platform/api (analysed by analysis.spec.ts, or here when run alone).
+    test.setTimeout(180_000);
+    await page.setViewportSize({ width: 1280, height: 1400 });
+    await page.goto(`${BASE}/dashboard?p=101:main`);
+    const analyze = page.getByRole('button', { name: 'Analyze' });
+    const table = page.getByTestId('summary');
+    await expect(analyze.or(table)).toBeVisible();
+    if (await analyze.isVisible()) await analyze.click();
+    await expect(table).toBeVisible({ timeout: 150_000 });
+    const chart = page.getByRole('img', { name: /Stacked area chart/ });
+    await chart.hover({ position: { x: 760, y: 200 } });
+    await page.waitForTimeout(300); // tooltip fade-in
+    await page.screenshot({ path: join(out, `dashboard-${scheme}.png`), fullPage: true });
   });
 }

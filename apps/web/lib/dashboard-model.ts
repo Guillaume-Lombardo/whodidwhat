@@ -1,0 +1,255 @@
+import type { DashboardData } from './types';
+
+/**
+ * Pure transformations behind the single-project dashboard (no chart library here, so they are
+ * unit-tested): series of surviving lines per person or language, the "others" fold, churn
+ * buckets and the summary table, all for the same filters and period.
+ */
+
+export type Dimension = 'person' | 'language';
+
+/** Categorical slots in fixed order; a ninth entity is never a new hue, it folds into Others. */
+export const MAX_SLOTS = 8;
+export const OTHERS = -1;
+
+export interface Entity {
+  /** Identity id (person) or language index. */
+  key: number;
+  name: string;
+  /** Email for a person. */
+  detail: string | null;
+  /** Surviving lines at the analysed head. */
+  lines: number;
+  /** Color slot (0..7) among the largest entities, fixed whatever N is; null beyond. */
+  color: number | null;
+}
+
+/** Every entity of the dimension, largest first (ties by name, so the order is stable). */
+export function entitiesOf(data: DashboardData, dim: Dimension): Entity[] {
+  const lines = new Map<number, number>();
+  for (const row of data.deltas) {
+    const key = dim === 'person' ? row[1] : row[2];
+    if (key === undefined) continue;
+    lines.set(key, (lines.get(key) ?? 0) + (row[3] ?? 0));
+  }
+  const base =
+    dim === 'person'
+      ? data.identities.map((p) => ({ key: p.id, name: p.name, detail: p.email }))
+      : data.languages.map((name, key) => ({ key, name, detail: null }));
+  return base
+    .map((e) => ({ ...e, lines: lines.get(e.key) ?? 0 }))
+    .sort((a, b) => b.lines - a.lines || a.name.localeCompare(b.name))
+    .map((e, rank) => ({ ...e, color: rank < MAX_SLOTS ? rank : null }));
+}
+
+export interface Series {
+  /** Entity key, or OTHERS. */
+  key: number;
+  name: string;
+  color: number | null;
+  /** Surviving lines after each first-parent commit (index = commit idx). */
+  values: number[];
+}
+
+/**
+ * Stacked series: the `topN` largest entities (with surviving lines at some point) plus one
+ * "Others" series holding everything else, only when it is not empty.
+ */
+export function stackedSeries(
+  data: DashboardData,
+  dim: Dimension,
+  entities: Entity[],
+  topN: number,
+): Series[] {
+  const n = data.commits.time.length;
+  const shown = entities.filter((e) => e.color !== null).slice(0, Math.min(topN, MAX_SLOTS));
+  const slotOf = new Map(shown.map((e, i) => [e.key, i]));
+  const series: Series[] = shown.map((e) => ({
+    key: e.key,
+    name: e.name,
+    color: e.color,
+    values: new Array<number>(n).fill(0),
+  }));
+  const others: Series = {
+    key: OTHERS,
+    name: 'Others',
+    color: null,
+    values: new Array<number>(n).fill(0),
+  };
+  let othersUsed = false;
+  for (const row of data.deltas) {
+    const [idx, identity, lang, delta] = row;
+    if (idx === undefined || delta === undefined || idx < 0 || idx >= n) continue;
+    const slot = slotOf.get((dim === 'person' ? identity : lang) ?? -2);
+    const target = slot === undefined ? others : series[slot];
+    if (!target) continue;
+    if (target === others) othersUsed = true;
+    target.values[idx] = (target.values[idx] ?? 0) + delta;
+  }
+  const all = othersUsed ? [...series, others] : series;
+  for (const s of all) {
+    let total = 0;
+    s.values = s.values.map((d) => (total += d));
+  }
+  return all;
+}
+
+export type Bucket = 'day' | 'week' | 'month';
+
+const DAY_MS = 86_400_000;
+
+/** Bucket size for a period: daily bars up to ~3 months, weekly up to 2 years, then monthly. */
+export function bucketFor(startMs: number, endMs: number): Bucket {
+  const days = (endMs - startMs) / DAY_MS;
+  if (days <= 92) return 'day';
+  if (days <= 730) return 'week';
+  return 'month';
+}
+
+/** Start (UTC, epoch ms) of the bucket holding `day` (epoch day); weeks start on Monday. */
+export function bucketStart(day: number, bucket: Bucket): number {
+  if (bucket === 'day') return day * DAY_MS;
+  if (bucket === 'week') {
+    const weekday = (((day + 3) % 7) + 7) % 7; // 1970-01-01 was a Thursday; Monday = 0
+    return (day - weekday) * DAY_MS;
+  }
+  const d = new Date(day * DAY_MS);
+  return Date.UTC(d.getUTCFullYear(), d.getUTCMonth(), 1);
+}
+
+/**
+ * Churn is dated by author date; days outside the ownership timeline (first to last first-parent
+ * commit) are clamped into it, so both charts share their bounds (PLAN §2).
+ */
+export function churnDay(data: DashboardData, day: number): number {
+  const t = data.commits.time;
+  if (t.length === 0) return day;
+  const first = Math.floor((t[0] ?? 0) / 86_400);
+  const last = Math.floor((t[t.length - 1] ?? 0) / 86_400);
+  return Math.min(Math.max(day, first), last);
+}
+
+export interface ChurnBar {
+  /** Bucket start (epoch ms, UTC). */
+  time: number;
+  added: number;
+  removed: number;
+}
+
+/**
+ * Lines added and removed per bucket in `[startMs, endMs]`, counting only the entities `visible`
+ * keeps (the legend selection, OTHERS standing for every entity outside the shown series).
+ */
+export function churnBars(
+  data: DashboardData,
+  dim: Dimension,
+  visible: (key: number) => boolean,
+  startMs: number,
+  endMs: number,
+  bucket: Bucket,
+): ChurnBar[] {
+  const bars = new Map<number, ChurnBar>();
+  for (const [rawDay, identity, lang, added, removed] of data.churn) {
+    if (rawDay === undefined) continue;
+    const day = churnDay(data, rawDay);
+    const time = day * DAY_MS;
+    if (time + DAY_MS <= startMs || time > endMs) continue;
+    if (!visible((dim === 'person' ? identity : lang) ?? -2)) continue;
+    const start = bucketStart(day, bucket);
+    const bar = bars.get(start) ?? { time: start, added: 0, removed: 0 };
+    bar.added += added ?? 0;
+    bar.removed += removed ?? 0;
+    bars.set(start, bar);
+  }
+  return [...bars.values()].sort((a, b) => a.time - b.time);
+}
+
+export interface SummaryRow {
+  key: number;
+  name: string;
+  detail: string | null;
+  color: number | null;
+  /** Surviving lines at the end of the period. */
+  lines: number;
+  share: number;
+  added: number;
+  removed: number;
+  /** First-parent commits authored in the period (people only). */
+  commits: number | null;
+}
+
+/** First-parent commit range covered by `[startMs, endMs]` (inclusive), null when empty. */
+export function commitRange(
+  data: DashboardData,
+  startMs: number,
+  endMs: number,
+): [number, number] | null {
+  const t = data.commits.time;
+  let first = -1;
+  let last = -1;
+  for (let i = 0; i < t.length; i++) {
+    const ms = (t[i] ?? 0) * 1000;
+    if (ms < startMs || ms > endMs) continue;
+    if (first === -1) first = i;
+    last = i;
+  }
+  return first === -1 ? null : [first, last];
+}
+
+/**
+ * One row per entity with surviving lines at the end of the period or activity in it, largest
+ * first: lines owned at the period's last commit, share of the total, churn and commits in it.
+ */
+export function summaryRows(
+  data: DashboardData,
+  dim: Dimension,
+  entities: Entity[],
+  startMs: number,
+  endMs: number,
+): SummaryRow[] {
+  const range = commitRange(data, startMs, endMs);
+  const lastIdx = range?.[1] ?? -1;
+  const lines = new Map<number, number>();
+  for (const [idx, identity, lang, delta] of data.deltas) {
+    if (idx === undefined || idx > lastIdx) continue;
+    const key = (dim === 'person' ? identity : lang) ?? -2;
+    lines.set(key, (lines.get(key) ?? 0) + (delta ?? 0));
+  }
+  const churn = new Map<number, { added: number; removed: number }>();
+  for (const [rawDay, identity, lang, added, removed] of data.churn) {
+    if (rawDay === undefined) continue;
+    const time = churnDay(data, rawDay) * DAY_MS;
+    if (time + DAY_MS <= startMs || time > endMs) continue;
+    const key = (dim === 'person' ? identity : lang) ?? -2;
+    const c = churn.get(key) ?? { added: 0, removed: 0 };
+    c.added += added ?? 0;
+    c.removed += removed ?? 0;
+    churn.set(key, c);
+  }
+  const commits = new Map<number, number>();
+  if (dim === 'person' && range) {
+    for (let i = range[0]; i <= range[1]; i++) {
+      const author = data.commits.author[i];
+      if (author !== undefined) commits.set(author, (commits.get(author) ?? 0) + 1);
+    }
+  }
+  const total = [...lines.values()].reduce((a, b) => a + b, 0);
+  return entities
+    .map((e) => {
+      const owned = lines.get(e.key) ?? 0;
+      const c = churn.get(e.key);
+      return {
+        key: e.key,
+        name: e.name,
+        detail: e.detail,
+        color: e.color,
+        lines: owned,
+        share: total > 0 ? owned / total : 0,
+        added: c?.added ?? 0,
+        removed: c?.removed ?? 0,
+        commits: dim === 'person' ? (commits.get(e.key) ?? 0) : null,
+      };
+    })
+    .filter((r) => r.lines !== 0 || r.added !== 0 || r.removed !== 0 || (r.commits ?? 0) > 0)
+    .sort((a, b) => b.lines - a.lines || b.added - a.added || a.name.localeCompare(b.name));
+}

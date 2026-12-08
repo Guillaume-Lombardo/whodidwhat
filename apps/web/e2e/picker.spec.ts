@@ -106,7 +106,7 @@ test.describe('project picker', () => {
       .poll(() => selectionParams(page))
       .toEqual(['101:develop', '102:gone', '301:main', '111:develop']);
     // The link names the instance its project ids belong to.
-    expect(new URL(page.url()).searchParams.get('i')).toBe('http://127.0.0.1:4010/gitlab');
+    expect(new URL(page.url()).searchParams.get('i')).toBe('https://127.0.0.1:4010/gitlab');
     await page.getByRole('button', { name: 'Remove Project #301' }).click();
     await expect(page.getByText('3 projects', { exact: true })).toBeVisible();
     await page.getByRole('button', { name: 'Clear' }).click();
@@ -116,14 +116,16 @@ test.describe('project picker', () => {
 
   test('a link made on another instance is not opened', async ({ page }) => {
     // Signed out, the sign-in form preselects the link's instance when it is allowed.
-    const link = '?i=http%3A%2F%2F127.0.0.1%3A4010%2Fmoved&p=101:main';
+    const link = '?i=https%3A%2F%2F127.0.0.1%3A4010%2Fmoved&p=101:main';
     await page.goto(`${BASE}${link}`);
-    await expect(page.getByLabel('GitLab instance')).toHaveValue('http://127.0.0.1:4010/moved');
+    await expect(page.getByLabel('GitLab instance')).toHaveValue('https://127.0.0.1:4010/moved');
     // Signed in elsewhere, an allowed instance is named so the viewer knows where to sign in.
     await signIn(page);
     await page.goto(`${BASE}${link}`);
     await expect(
-      page.getByText('This link selects projects on http://127.0.0.1:4010/moved', { exact: false }),
+      page.getByText('This link selects projects on https://127.0.0.1:4010/moved', {
+        exact: false,
+      }),
     ).toBeVisible();
     await expect(page.getByText('No project selected yet.')).toBeVisible();
     // Any other value is never echoed.

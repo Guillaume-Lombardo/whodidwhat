@@ -5,6 +5,7 @@ import {
   jsonResponse,
   sessionFromRequest,
 } from '@/lib/api';
+import { forgetViewer, viewerKey } from '@/lib/access';
 import { type AppConfig, getConfig } from '@/lib/config';
 import { GitLabClient, GitLabError } from '@/lib/gitlab/client';
 import { inspectToken, TokenRejected } from '@/lib/gitlab/token';
@@ -141,17 +142,17 @@ export const POST = withOriginCheck(async (request: Request): Promise<Response> 
   }
 });
 
-/** Sign out. */
-export const DELETE = withOriginCheck((): Promise<Response> => {
+/** Sign out: clears the cookie and every cached access grant of this token. */
+export const DELETE = withOriginCheck(async (request: Request): Promise<Response> => {
   const cfg = config();
-  if (cfg instanceof Response) return Promise.resolve(cfg);
-  return Promise.resolve(
-    new Response(null, {
-      status: 204,
-      headers: {
-        'Cache-Control': 'no-store',
-        'Set-Cookie': clearSessionCookieHeader(cookieOptions(cfg)),
-      },
-    }),
-  );
+  if (cfg instanceof Response) return cfg;
+  const session = await sessionFromRequest(request, cfg);
+  if (session) forgetViewer(viewerKey(cfg.accessCacheKey, session.instance, session.token));
+  return new Response(null, {
+    status: 204,
+    headers: {
+      'Cache-Control': 'no-store',
+      'Set-Cookie': clearSessionCookieHeader(cookieOptions(cfg)),
+    },
+  });
 });

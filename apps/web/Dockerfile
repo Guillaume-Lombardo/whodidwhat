@@ -14,11 +14,12 @@ RUN pnpm install --frozen-lockfile --filter . --filter "@whodidwhat/web..."
 
 FROM deps AS build
 COPY tsconfig.base.json ./
+COPY packages/core packages/core
 COPY apps/web apps/web
 # basePath is frozen by Next.js at build time: build with a placeholder, rewritten at start
 # from BASE_PATH by the entrypoint (one image serves any sub-path).
 ENV NEXT_TELEMETRY_DISABLED=1 WDW_BUILD_BASE_PATH=/__wdw_base_path_placeholder_7c1f__
-RUN pnpm --filter @whodidwhat/web run build
+RUN pnpm --filter @whodidwhat/core run build && pnpm --filter @whodidwhat/web run build
 
 FROM ${NODE_IMAGE} AS runtime
 ARG APP_UID=10001

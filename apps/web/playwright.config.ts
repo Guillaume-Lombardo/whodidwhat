@@ -1,21 +1,39 @@
-import { mkdirSync } from 'node:fs';
+import { mkdirSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { defineConfig, devices } from '@playwright/test';
+import { createTestCert } from '../worker/test/support/git-http.ts';
+import { createE2eRepos } from './test/support/e2e-repos.ts';
 
 /**
- * End-to-end tests: the production build served under BASE_PATH=/whodidwhat, against the fake
- * GitLab of test/support (itself under a sub-path, over http with the development flag).
+ * End-to-end tests: the production build served under BASE_PATH=/whodidwhat, the worker (built
+ * dist), and the fake GitLab of test/support served over HTTPS (under a sub-path) with real git
+ * repositories. Nothing in the app is switched into a test mode: the fake GitLab's throwaway
+ * certificate is trusted through standard settings only (NODE_EXTRA_CA_CERTS for the web app,
+ * WDW_GIT_CA_FILE for git in the worker, the setting a GitLab behind a private CA needs).
  * Build first: `pnpm test:e2e` does both.
  */
 const FAKE_PORT = Number(process.env.WDW_E2E_GITLAB_PORT ?? 4010);
 const APP_PORT = Number(process.env.WDW_E2E_APP_PORT ?? 3100);
+const WORKER_PORT = Number(process.env.WDW_E2E_WORKER_PORT ?? 4020);
 export const BASE_PATH = '/whodidwhat';
-export const FAKE_GITLAB = `http://127.0.0.1:${String(FAKE_PORT)}/gitlab`;
-export const MOVED_GITLAB = `http://127.0.0.1:${String(FAKE_PORT)}/moved`;
+export const FAKE_GITLAB = `https://127.0.0.1:${String(FAKE_PORT)}/gitlab`;
+export const MOVED_GITLAB = `https://127.0.0.1:${String(FAKE_PORT)}/moved`;
+const WORKER_SECRET = 'e2e-worker-internal-secret-not-used-anywhere-else-0123';
 
-const dataDir = join(tmpdir(), 'wdw-e2e-data');
-mkdirSync(dataDir, { recursive: true });
+// The configuration is loaded by the runner and by its workers: set up once (same env).
+const root = join(tmpdir(), 'wdw-e2e');
+const tlsDir = join(root, 'tls');
+const reposDir = join(root, 'repos');
+const dataDir = join(root, 'data');
+if (process.env.WDW_E2E_SETUP !== root) {
+  rmSync(root, { recursive: true, force: true });
+  mkdirSync(dataDir, { recursive: true });
+  createTestCert(tlsDir);
+  createE2eRepos(reposDir);
+  process.env.WDW_E2E_SETUP = root;
+}
+const caFile = join(tlsDir, 'cert.pem');
 
 export default defineConfig({
   testDir: 'e2e',
@@ -29,9 +47,24 @@ export default defineConfig({
   projects: [{ name: 'chromium', use: { ...devices['Desktop Chrome'] } }],
   webServer: [
     {
-      command: `node test/support/fake-gitlab.ts ${String(FAKE_PORT)}`,
+      command: `node test/support/fake-gitlab.ts ${String(FAKE_PORT)} ${tlsDir} ${reposDir}`,
       port: FAKE_PORT,
       reuseExistingServer: false,
+    },
+    {
+      command: 'node ../worker/dist/server.js',
+      url: `http://127.0.0.1:${String(WORKER_PORT)}/health`,
+      reuseExistingServer: false,
+      env: {
+        WDW_DATA_DIR: dataDir,
+        WORKER_PORT: String(WORKER_PORT),
+        WORKER_INTERNAL_SECRET: WORKER_SECRET,
+        GITLAB_DEFAULT_URL: FAKE_GITLAB,
+        GITLAB_ALLOWED_HOSTS: `${FAKE_GITLAB} ${MOVED_GITLAB}`,
+        WDW_GIT_CA_FILE: caFile,
+        WDW_ALLOW_UNPINNED_GIT: '1', // the runner's git; the pinned one runs in the image
+        WDW_MIN_FREE_MB: '0',
+      },
     },
     {
       command: `next start --hostname 127.0.0.1 --port ${String(APP_PORT)}`,
@@ -42,7 +75,9 @@ export default defineConfig({
         SESSION_SECRET: 'e2e-session-secret-not-used-anywhere-else-0123456789',
         GITLAB_DEFAULT_URL: FAKE_GITLAB,
         GITLAB_ALLOWED_HOSTS: `${FAKE_GITLAB} ${MOVED_GITLAB}`,
-        WDW_ALLOW_HTTP_GITLAB: 'true', // the fake GitLab speaks http
+        NODE_EXTRA_CA_CERTS: caFile, // the fake GitLab's throwaway certificate
+        WORKER_URL: `http://127.0.0.1:${String(WORKER_PORT)}`,
+        WORKER_INTERNAL_SECRET: WORKER_SECRET,
         WDW_INSECURE_COOKIE: 'true', // the app is served over http
         WDW_TRUSTED_PROXY_HOPS: '1', // tests act as distinct clients (helpers.ts)
         WDW_DATA_DIR: dataDir,

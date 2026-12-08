@@ -1,0 +1,404 @@
+import { mkdtemp, rm } from 'node:fs/promises';
+import { createServer, type IncomingMessage, type Server } from 'node:http';
+import type { AddressInfo } from 'node:net';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import {
+  ALGO_VERSION,
+  analyses,
+  commits,
+  DB_FILE,
+  identities,
+  jobs,
+  openDatabase,
+  ownershipDelta,
+  rulesHash,
+  type Db,
+} from '@whodidwhat/core/db';
+import { migrateDatabase } from '@whodidwhat/core/db/migrate';
+import { afterAll, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
+import { resetAccessCache } from '../lib/access';
+import { resetConfig } from '../lib/config';
+import { closeDb } from '../lib/db';
+import { resetRateLimits } from '../lib/rate-limit';
+import type { AnalysisStatus, DashboardData, ProjectAnalysisStatus } from '../lib/types';
+import {
+  FAILING_PROJECT,
+  type FakeGitLab,
+  setBranchHead,
+  setProjectAccess,
+  startFakeGitLab,
+} from './support/fake-gitlab';
+
+/**
+ * Access control of every analysis read (PLAN §3) and selection of the current analysis by the
+ * head sha GitLab returns to the viewer (PLAN §2).
+ */
+const APP = 'http://app.test:3000';
+const ORIGIN = { host: 'app.test:3000', origin: APP };
+const GOOD = 'glpat-good-token-0001';
+const OTHER = 'glpat-api-token-00001'; // same user, another token
+const WORKER_SECRET = 'w'.repeat(40);
+const S1 = '1'.repeat(40);
+const S2 = '2'.repeat(40);
+const S3 = '3'.repeat(40);
+
+let fake: FakeGitLab;
+let worker: Server;
+const workerCalls: { path: string; body: Record<string, unknown>; auth: string | undefined }[] = [];
+let dir: string;
+let db: Db;
+let r: {
+  session: typeof import('../app/api/session/route');
+  analyses: typeof import('../app/api/analyses/route');
+  data: typeof import('../app/api/analyses/data/route');
+};
+
+async function readBody(req: IncomingMessage): Promise<Record<string, unknown>> {
+  const chunks: Buffer[] = [];
+  for await (const c of req) chunks.push(c as Buffer);
+  return JSON.parse(Buffer.concat(chunks).toString('utf8')) as Record<string, unknown>;
+}
+
+beforeAll(async () => {
+  fake = await startFakeGitLab();
+  worker = createServer((req, res) => {
+    void readBody(req).then((body) => {
+      workerCalls.push({ path: req.url ?? '', body, auth: req.headers.authorization });
+      res.writeHead(req.url === '/jobs' ? 202 : 200, { 'content-type': 'application/json' });
+      res.end('{}');
+    });
+  });
+  await new Promise<void>((resolve) => worker.listen(0, '127.0.0.1', resolve));
+  dir = await mkdtemp(join(tmpdir(), 'wdw-web-analyses-'));
+  db = openDatabase(join(dir, DB_FILE));
+  migrateDatabase(db);
+  r = {
+    session: await import('../app/api/session/route'),
+    analyses: await import('../app/api/analyses/route'),
+    data: await import('../app/api/analyses/data/route'),
+  };
+});
+afterAll(async () => {
+  closeDb();
+  db.$client.close();
+  await fake.close();
+  await new Promise((resolve) => worker.close(resolve));
+  await rm(dir, { recursive: true, force: true });
+});
+
+beforeEach(() => {
+  vi.unstubAllEnvs();
+  vi.stubEnv('SESSION_SECRET', 's'.repeat(48));
+  vi.stubEnv('GITLAB_DEFAULT_URL', fake.url);
+  vi.stubEnv('WDW_ALLOW_HTTP_GITLAB', 'true');
+  vi.stubEnv('WDW_INSECURE_COOKIE', 'true');
+  vi.stubEnv('WDW_DATA_DIR', dir);
+  vi.stubEnv('WORKER_URL', `http://127.0.0.1:${String((worker.address() as AddressInfo).port)}`);
+  vi.stubEnv('WORKER_INTERNAL_SECRET', WORKER_SECRET);
+  resetConfig();
+  resetRateLimits();
+  resetAccessCache();
+  workerCalls.length = 0;
+  db.$client.exec('delete from jobs; delete from analyses;');
+  for (const id of [101, 111]) {
+    setProjectAccess(GOOD, id, true);
+    setProjectAccess(OTHER, id, true);
+    for (const b of ['main', 'develop']) setBranchHead(id, b, null);
+  }
+});
+
+async function cookieFor(token: string): Promise<string> {
+  const res = await r.session.POST(
+    new Request(`${APP}/whodidwhat/api/session`, {
+      method: 'POST',
+      headers: { 'content-type': 'application/json', ...ORIGIN },
+      body: JSON.stringify({ instance: fake.url, token }),
+    }),
+    {},
+  );
+  expect(res.status).toBe(200);
+  const set = res.headers.get('set-cookie') ?? '';
+  return set.slice(0, set.indexOf(';'));
+}
+
+const statusUrl = (...p: string[]) =>
+  `${APP}/whodidwhat/api/analyses?${p.map((x) => `p=${encodeURIComponent(x)}`).join('&')}`;
+
+async function statuses(cookie: string, ...p: string[]): Promise<ProjectAnalysisStatus[]> {
+  const res = await r.analyses.GET(new Request(statusUrl(...p), { headers: { cookie } }));
+  expect(res.status).toBe(200);
+  return (await res.json()) as ProjectAnalysisStatus[];
+}
+
+async function data(cookie: string, p: string): Promise<{ status: number; body: unknown }> {
+  const res = await r.data.GET(
+    new Request(`${APP}/whodidwhat/api/analyses/data?p=${encodeURIComponent(p)}`, {
+      headers: { cookie },
+    }),
+  );
+  return { status: res.status, body: await res.json() };
+}
+
+/** A published analysis of `sha` with one line per commit, published at `publishedAt`. */
+function publish(
+  projectId: number,
+  branch: string,
+  sha: string,
+  publishedAt: number,
+  lines: number,
+): number {
+  const id = db
+    .insert(analyses)
+    .values({
+      instance: fake.url,
+      projectId,
+      branch,
+      sha,
+      algoVersion: ALGO_VERSION,
+      rulesHash: rulesHash(),
+      state: 'ready',
+      gitVersion: 'test',
+      firstParentCommits: 1,
+      createdAt: publishedAt - 1000,
+      publishedAt,
+    })
+    .returning({ id: analyses.id })
+    .get().id;
+  db.insert(identities)
+    .values({ analysisId: id, id: 0, name: `Author of ${sha.slice(0, 1)}`, email: 'a@example.com' })
+    .run();
+  db.insert(commits)
+    .values({
+      analysisId: id,
+      idx: 0,
+      sha,
+      authorDate: '2024-01-01T00:00:00Z',
+      committerDate: '2024-01-01T00:00:00Z',
+      axisDate: '2024-01-01T00:00:00Z',
+      identityId: 0,
+      isMerge: false,
+    })
+    .run();
+  db.insert(ownershipDelta)
+    .values({
+      analysisId: id,
+      commitIdx: 0,
+      identityId: 0,
+      language: 'TypeScript',
+      excluded: false,
+      delta: lines,
+    })
+    .run();
+  return id;
+}
+
+function job(
+  projectId: number,
+  branch: string,
+  expectedSha: string,
+  state: 'queued' | 'running' | 'failed' | 'interrupted',
+  createdAt = Date.now(),
+) {
+  db.insert(jobs)
+    .values({
+      id: `${expectedSha.slice(0, 4)}-${state}-${String(createdAt)}`,
+      instance: fake.url,
+      projectId,
+      branch,
+      expectedSha,
+      algoVersion: ALGO_VERSION,
+      rulesHash: rulesHash(),
+      state,
+      phase: state === 'running' ? 'replaying' : 'queued',
+      progressDone: 5,
+      progressTotal: 10,
+      errorCode: state === 'failed' ? 'clone_denied' : null,
+      errorMessage:
+        state === 'failed' ? 'GitLab refused to let the token download the code.' : null,
+      createdAt,
+      updatedAt: createdAt,
+    })
+    .run();
+}
+
+describe('access check on every read', () => {
+  it('a cached grant on one project never allows reading another project or branch', async () => {
+    const cookie = await cookieFor(GOOD);
+    setBranchHead(101, 'main', S1);
+    setBranchHead(111, 'main', S2);
+    publish(101, 'main', S1, 1000, 10);
+    publish(111, 'main', S2, 1000, 20);
+    expect((await data(cookie, '101:main')).status).toBe(200); // grant on 101:main now cached
+    // GitLab no longer lets this token see 111: its data is refused despite the cached 101 grant.
+    setProjectAccess(GOOD, 111, false);
+    const other = await data(cookie, '111:main');
+    expect(other.status).toBe(403);
+    expect(JSON.stringify(other.body)).not.toContain('Author of');
+    // Another branch of the granted project is checked on its own.
+    expect((await data(cookie, '101:no-such-branch')).status).toBe(403);
+    // The status route reports the refusal and nothing else.
+    const list = await statuses(cookie, '101:main', '111:main');
+    expect(list[0]?.status.state).toBe('ready');
+    expect(list[1]?.status).toEqual({
+      state: 'denied',
+      reason: 'not_found',
+      message: expect.any(String) as string,
+    });
+  });
+
+  it('never shares a grant between tokens, even of the same user', async () => {
+    const a = await cookieFor(GOOD);
+    const b = await cookieFor(OTHER);
+    setBranchHead(101, 'main', S1);
+    publish(101, 'main', S1, 1000, 10);
+    expect((await data(a, '101:main')).status).toBe(200);
+    setProjectAccess(OTHER, 101, false);
+    expect((await data(b, '101:main')).status).toBe(403);
+    // The first token's grant is cached (5 minutes): GitLab is not asked again.
+    const before = fake.requests.length;
+    expect((await data(a, '101:main')).status).toBe(200);
+    expect(fake.requests.length).toBe(before);
+  });
+
+  it('denies when the check fails (GitLab error, unknown project), with no data', async () => {
+    const cookie = await cookieFor(GOOD);
+    const failing = await data(cookie, `${String(FAILING_PROJECT)}:main`);
+    expect(failing.status).toBe(502);
+    expect(failing.body).toMatchObject({ error: { code: 'access_unavailable' } });
+    expect((await data(cookie, '999999:main')).status).toBe(403);
+    const list = await statuses(cookie, `${String(FAILING_PROJECT)}:main`);
+    expect(list[0]?.status.state).toBe('denied');
+  });
+
+  it('signing out drops the cached grants of the token', async () => {
+    const cookie = await cookieFor(GOOD);
+    setBranchHead(101, 'main', S1);
+    publish(101, 'main', S1, 1000, 10);
+    expect((await data(cookie, '101:main')).status).toBe(200);
+    setProjectAccess(GOOD, 101, false);
+    expect((await data(cookie, '101:main')).status).toBe(200); // still cached
+    const out = await r.session.DELETE(
+      new Request(`${APP}/whodidwhat/api/session`, {
+        method: 'DELETE',
+        headers: { ...ORIGIN, cookie },
+      }),
+      {},
+    );
+    expect(out.status).toBe(204);
+    // A copy of the cookie stays valid until it expires, but its grants are gone.
+    expect((await data(cookie, '101:main')).status).toBe(403);
+  });
+
+  it('without a session nothing is read', async () => {
+    const res = await r.data.GET(new Request(`${APP}/whodidwhat/api/analyses/data?p=101:main`));
+    expect(res.status).toBe(401);
+  });
+});
+
+describe('current analysis = the analysis of the head sha', () => {
+  it('follows the head through rebases and jobs finishing out of order', async () => {
+    const cookie = await cookieFor(GOOD);
+    const current = async () => {
+      resetAccessCache(); // each read below sees the branch as GitLab returns it now
+      const res = await data(cookie, '101:main');
+      expect(res.status).toBe(200);
+      return res.body as { status: AnalysisStatus; data: DashboardData | null };
+    };
+    // S1 is the head; S2 (a later, force-pushed head) finished first, S1 finished last.
+    setBranchHead(101, 'main', S1);
+    publish(101, 'main', S1, 5000, 10);
+    publish(101, 'main', S2, 2000, 20);
+    let view = await current();
+    expect(view.data?.analysis.sha).toBe(S1);
+    expect(view.data?.deltas).toEqual([[0, 0, 0, 10]]);
+
+    // Rebase: the head moves to S3, never analysed. The newest analysis (S1) is not shown.
+    setBranchHead(101, 'main', S3);
+    view = await current();
+    expect(view).toEqual({ status: { state: 'missing', sha: S3 }, data: null });
+    // Its job: progress is shown for that head only; an older job for S1 does not count.
+    job(101, 'main', S1, 'failed', 1);
+    job(101, 'main', S3, 'running', 2);
+    view = await current();
+    expect(view.status).toMatchObject({ state: 'running', sha: S3, done: 5, total: 10 });
+
+    // Force-push back to S2: its analysis (published before S1's) is the current one.
+    setBranchHead(101, 'main', S2);
+    view = await current();
+    expect(view.data?.analysis.sha).toBe(S2);
+    expect(view.data?.deltas).toEqual([[0, 0, 0, 20]]);
+  });
+
+  it('reports the head of the latest job: failed with its message, interrupted', async () => {
+    const cookie = await cookieFor(GOOD);
+    setBranchHead(101, 'main', S1);
+    job(101, 'main', S1, 'failed', 1);
+    let [s] = await statuses(cookie, '101:main');
+    expect(s?.status).toMatchObject({ state: 'failed', code: 'clone_denied' });
+    job(101, 'main', S1, 'interrupted', 2);
+    resetAccessCache();
+    [s] = await statuses(cookie, '101:main');
+    expect(s?.status).toEqual({ state: 'interrupted', sha: S1 });
+  });
+
+  it('tells the worker which head it saw, so older analyses expire', async () => {
+    const cookie = await cookieFor(GOOD);
+    setBranchHead(101, 'main', S1);
+    await statuses(cookie, '101:main');
+    await vi.waitFor(() => expect(workerCalls.some((c) => c.path === '/heads')).toBe(true));
+    expect(workerCalls.find((c) => c.path === '/heads')).toMatchObject({
+      auth: `Bearer ${WORKER_SECRET}`,
+      body: { instance: fake.url, projectId: 101, branch: 'main', sha: S1 },
+    });
+  });
+});
+
+describe('POST /api/analyses', () => {
+  const launch = (cookie: string, body: unknown, headers: Record<string, string> = ORIGIN) =>
+    r.analyses.POST(
+      new Request(`${APP}/whodidwhat/api/analyses`, {
+        method: 'POST',
+        headers: { 'content-type': 'application/json', cookie, ...headers },
+        body: JSON.stringify(body),
+      }),
+      {},
+    );
+
+  it('checks access, then hands the job to the worker with the clone path from the API', async () => {
+    const cookie = await cookieFor(GOOD);
+    setBranchHead(101, 'main', S1);
+    const res = await launch(cookie, { projectId: 101, branch: 'main' });
+    expect(res.status).toBe(200);
+    const jobCall = workerCalls.find((c) => c.path === '/jobs');
+    expect(jobCall).toEqual({
+      path: '/jobs',
+      auth: `Bearer ${WORKER_SECRET}`,
+      body: {
+        instance: fake.url,
+        projectId: 101,
+        projectPath: 'platform/api', // path_with_namespace, never http_url_to_repo
+        branch: 'main',
+        expectedSha: S1,
+        username: 'alice',
+        token: GOOD,
+      },
+    });
+    expect(JSON.stringify(await res.json())).not.toContain(GOOD);
+  });
+
+  it('refuses without Origin, without access, and does not re-queue a ready analysis', async () => {
+    const cookie = await cookieFor(GOOD);
+    expect(
+      (await launch(cookie, { projectId: 101, branch: 'main' }, { host: 'app.test:3000' })).status,
+    ).toBe(403);
+    setProjectAccess(GOOD, 111, false);
+    expect((await launch(cookie, { projectId: 111, branch: 'main' })).status).toBe(403);
+    expect((await launch(cookie, { projectId: 101, branch: '--upload-pack=x' })).status).toBe(400);
+    setBranchHead(101, 'main', S1);
+    publish(101, 'main', S1, 1000, 10);
+    const res = await launch(cookie, { projectId: 101, branch: 'main' });
+    expect(await res.json()).toMatchObject({ state: 'ready', sha: S1 });
+    expect(workerCalls.filter((c) => c.path === '/jobs')).toEqual([]);
+  });
+});

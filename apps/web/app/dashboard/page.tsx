@@ -1,0 +1,73 @@
+import { cookies } from 'next/headers';
+import Link from 'next/link';
+import { Dashboard } from '@/components/dashboard/Dashboard';
+import { Header } from '@/components/Header';
+import { LoginForm } from '@/components/LoginForm';
+import { getConfig } from '@/lib/config';
+import { InstanceError, normalizeInstanceUrl } from '@/lib/instance';
+import { INSTANCE_PARAM, parseSelection, SELECTION_PARAM } from '@/lib/selection';
+import { SESSION_COOKIE, toPublicSession, unsealSession } from '@/lib/session';
+
+export const dynamic = 'force-dynamic';
+
+/** Single-project dashboard: `?i=<instance>&p=<project id>:<branch>`. */
+export default async function DashboardPage({
+  searchParams,
+}: {
+  searchParams: Promise<Record<string, string | string[] | undefined>>;
+}) {
+  const config = getConfig();
+  const store = await cookies();
+  const session = await unsealSession(store.get(SESSION_COOKIE)?.value, config.sessionKey);
+  const signedIn = session !== null && config.allowedInstances.includes(session.instance);
+  const params = await searchParams;
+  const raw = [params[SELECTION_PARAM] ?? []].flat();
+  const [entry] = parseSelection(raw, 1);
+  const rawInstance = [params[INSTANCE_PARAM]].flat()[0];
+  let linkInstance: string | null = null;
+  try {
+    linkInstance = rawInstance === undefined ? null : normalizeInstanceUrl(rawInstance, true);
+  } catch (err) {
+    if (!(err instanceof InstanceError)) throw err;
+  }
+
+  let problem: string | null = null;
+  if (!entry || entry.branch === null || raw.length !== 1)
+    problem = 'This link does not name exactly one project and branch.';
+  else if (signedIn && linkInstance !== null && linkInstance !== session.instance)
+    problem = config.allowedInstances.includes(linkInstance)
+      ? `This dashboard belongs to ${linkInstance}, but you are signed in to ${session.instance}.`
+      : 'This dashboard belongs to a GitLab instance this server does not allow.';
+
+  return (
+    <>
+      <Header session={signedIn ? toPublicSession(session) : null} />
+      <main className="mx-auto max-w-6xl px-4 py-8">
+        {!signedIn ? (
+          <>
+            <p className="mx-auto mb-4 max-w-md text-center text-sm text-zinc-600 dark:text-zinc-400">
+              Sign in to open this dashboard.
+            </p>
+            <LoginForm
+              instances={config.allowedInstances}
+              defaultInstance={
+                linkInstance !== null && config.allowedInstances.includes(linkInstance)
+                  ? linkInstance
+                  : config.defaultInstance
+              }
+            />
+          </>
+        ) : problem !== null || !entry || entry.branch === null ? (
+          <div className="mx-auto max-w-md space-y-3 text-center text-sm">
+            <p className="text-zinc-700 dark:text-zinc-300">{problem}</p>
+            <Link href="/" className="font-medium text-indigo-600 underline dark:text-indigo-400">
+              Choose projects
+            </Link>
+          </div>
+        ) : (
+          <Dashboard instance={session.instance} projectId={entry.id} branch={entry.branch} />
+        )}
+      </main>
+    </>
+  );
+}

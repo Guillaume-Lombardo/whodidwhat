@@ -34,3 +34,55 @@ export interface ProjectLookup {
 export interface ApiErrorBody {
   error: { code: string; message: string };
 }
+
+/** Status of the analysis of one branch at its current head (as seen by the viewer). */
+export type AnalysisStatus =
+  | {
+      state: 'ready';
+      sha: string;
+      publishedAt: number;
+      commits: number;
+      durationMs: number | null;
+    }
+  | {
+      state: 'queued' | 'running';
+      sha: string;
+      phase: string;
+      done: number;
+      total: number;
+      startedAt: number | null;
+    }
+  | { state: 'failed'; sha: string; code: string; message: string }
+  | { state: 'interrupted'; sha: string }
+  | { state: 'missing'; sha: string };
+
+/** Per-project answer of the status route: the access check comes first. */
+export interface ProjectAnalysisStatus {
+  id: number;
+  branch: string;
+  status: AnalysisStatus | { state: 'denied'; reason: string; message: string };
+}
+
+export interface DashboardData {
+  analysis: {
+    projectId: number;
+    branch: string;
+    sha: string;
+    publishedAt: number;
+    durationMs: number | null;
+    commits: number;
+  };
+  identities: { id: number; name: string; email: string }[];
+  languages: string[];
+  /**
+   * Per first-parent commit (index = commit idx): x-axis time (epoch s), short sha, author
+   * identity, merge flag (1 = merge).
+   */
+  commits: { time: number[]; sha: string[]; author: number[]; merge: number[] };
+  /** [commitIdx, identityId, languageIdx, delta] of non-excluded lines. */
+  deltas: number[][];
+  /** [epoch day (UTC), identityId, languageIdx, added, removed] of non-excluded lines. */
+  churn: number[][];
+  /** Surviving lines in excluded files (vendored, generated, lockfiles), not charted. */
+  excludedLines: number;
+}

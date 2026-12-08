@@ -3,6 +3,9 @@
   "version": "0.1.0",
   "private": true,
   "type": "module",
+  "files": [
+    "dist"
+  ],
   "scripts": {
     "build": "tsc -p tsconfig.build.json",
     "start": "node dist/server.js",
@@ -10,6 +13,7 @@
     "test": "vitest run"
   },
   "dependencies": {
-    "@whodidwhat/core": "workspace:*"
+    "@whodidwhat/core": "workspace:*",
+    "drizzle-orm": "0.45.4"
   }
 }

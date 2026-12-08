@@ -1,8 +1,9 @@
 #!/usr/bin/env bash
 # Starts the compose stack and checks it at the root and under a sub-path (BASE_PATH):
 # both services healthy, sign-in page, one _next asset, health route, trailing-slash redirect,
-# Origin and allowlist checks on sign-in; and that the web image refuses to start without
-# SESSION_SECRET.
+# Origin and allowlist checks on sign-in, shared database created by the worker, worker API
+# closed without WORKER_INTERNAL_SECRET and unpublished; and that the web image refuses to start
+# without SESSION_SECRET and the worker image without WORKER_INTERNAL_SECRET.
 # Usage: scripts/smoke-compose.sh [--no-build]   (COMPOSE_PROJECT_NAME and WDW_WEB_PORT honoured)
 set -euo pipefail
 cd "$(dirname "$0")/.."
@@ -10,6 +11,8 @@ export COMPOSE_PROJECT_NAME="${COMPOSE_PROJECT_NAME:-whodidwhat-smoke}"
 # Throwaway configuration: no GitLab is contacted by the checks below.
 SESSION_SECRET="${SESSION_SECRET:-$(head -c 48 /dev/urandom | base64 | tr -d '\n')}"
 export SESSION_SECRET
+WORKER_INTERNAL_SECRET="${WORKER_INTERNAL_SECRET:-$(head -c 48 /dev/urandom | base64 | tr -d '\n')}"
+export WORKER_INTERNAL_SECRET
 export GITLAB_DEFAULT_URL="${GITLAB_DEFAULT_URL:-https://gitlab.example.com}"
 port="${WDW_WEB_PORT:-3000}"
 base_url="http://127.0.0.1:${port}"
@@ -49,6 +52,18 @@ check() {
   code="$(curl -s -o /dev/null -w '%{http_code}' "${base_url}${bp}/api/gitlab/groups")"
   [ "$code" = 401 ] || { echo "groups without session answered ${code}, expected 401"; exit 1; }
   echo "sign-in: Origin enforced, allowlist enforced, GitLab routes need a session"
+  code="$(curl -s -o /dev/null -w '%{http_code}' "${base_url}${bp}/api/analyses?p=1:main")"
+  [ "$code" = 401 ] || { echo "analyses without session answered ${code}, expected 401"; exit 1; }
+  docker compose exec -T worker test -s /data/whodidwhat.sqlite
+  docker compose exec -T web test -r /data/whodidwhat.sqlite
+  echo "analyses need a session; database created by the worker, readable by web"
+  # From inside the network: the worker API answers 401 without the shared secret.
+  code="$(docker compose exec -T web node -e "fetch('http://worker:8080/jobs',{method:'POST',headers:{'content-type':'application/json'},body:'{}'}).then(r=>console.log(r.status),()=>console.log('unreachable'))")"
+  [ "$code" = 401 ] || { echo "worker /jobs without secret answered ${code}, expected 401"; exit 1; }
+  code="$(docker compose exec -T web node -e "fetch('http://worker:8080/jobs',{method:'POST',headers:{authorization:'Bearer wrong-secret-wrong-secret-wrong-secret'}}).then(r=>console.log(r.status),()=>console.log('unreachable'))")"
+  [ "$code" = 401 ] || { echo "worker /jobs with a wrong secret answered ${code}, expected 401"; exit 1; }
+  [ -z "$(docker compose port worker 8080 2>/dev/null)" ] || { echo "worker port is published"; exit 1; }
+  echo "worker API: secret required, port not published"
   if [ -n "$bp" ]; then
     code="$(curl -s -o /dev/null -w '%{http_code}' "${base_url}/")"
     [ "$code" = 404 ] || { echo "root answered ${code}, expected 404"; exit 1; }
@@ -71,6 +86,20 @@ set -e
   exit 1
 }
 echo "refused (exit ${status}): $(grep -m1 SESSION_SECRET <<<"$out")"
+
+echo "== worker refuses to start without WORKER_INTERNAL_SECRET"
+set +e
+nosecret="${COMPOSE_PROJECT_NAME}-no-worker-secret"
+out="$(timeout 60 docker run --rm --name "$nosecret" -e GITLAB_DEFAULT_URL=https://gitlab.example.com \
+  whodidwhat-worker:local 2>&1)"
+status=$?
+docker rm -f "$nosecret" >/dev/null 2>&1
+set -e
+[ "$status" -ne 0 ] && grep -q 'WORKER_INTERNAL_SECRET' <<<"$out" || {
+  echo "expected a refusal, got exit ${status}: ${out}"
+  exit 1
+}
+echo "refused (exit ${status}): $(grep -m1 WORKER_INTERNAL_SECRET <<<"$out")"
 
 check ""
 check "/whodidwhat"

@@ -8,11 +8,14 @@
     "start": "next start",
     "typecheck": "tsc -p tsconfig.json --noEmit",
     "test": "vitest run",
-    "test:e2e": "BASE_PATH=/whodidwhat next build && playwright test"
+    "test:e2e": "pnpm --filter @whodidwhat/core --filter @whodidwhat/worker build && BASE_PATH=/whodidwhat next build && playwright test"
   },
   "dependencies": {
     "@radix-ui/react-checkbox": "1.4.1",
     "@radix-ui/react-popover": "1.3.1",
+    "@whodidwhat/core": "workspace:*",
+    "drizzle-orm": "0.45.4",
+    "echarts": "6.1.0",
     "jose": "6.2.19",
     "next": "16.5.1",
     "react": "19.3.1",

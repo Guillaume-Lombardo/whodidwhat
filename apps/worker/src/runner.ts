@@ -1,0 +1,189 @@
+import { spawn } from 'node:child_process';
+import { createRequire } from 'node:module';
+import { createInterface } from 'node:readline';
+import type { AnalysisRecord } from '@whodidwhat/core';
+import type { AnalysisKey, Store } from './store.js';
+
+/**
+ * Runs the replay engine (`wdw-replay`, packages/core) in a child process on the cloned bare
+ * repository and streams its NDJSON records into the database. A child process keeps the
+ * worker's HTTP API responsive and lets a timeout kill the whole process group (git included).
+ * The child never sees the GitLab token: its environment holds PATH and TMPDIR only.
+ */
+
+const require = createRequire(import.meta.url);
+export const CLI_PATH = require.resolve('@whodidwhat/core/cli');
+
+export class AnalysisError extends Error {
+  constructor(
+    readonly code: 'analysis_failed' | 'timeout',
+    message: string,
+    readonly detail = '',
+  ) {
+    super(message);
+    this.name = 'AnalysisError';
+  }
+}
+
+export interface RunAnalysisOptions {
+  jobId: string;
+  gitDir: string;
+  /** Directory for the engine's temporary files. */
+  tmpDir: string;
+  key: AnalysisKey;
+  blameJobs: number;
+  signal: AbortSignal;
+  store: Store;
+  /** Progress rows are written at most this often. */
+  progressIntervalMs?: number;
+}
+
+/** Analyses `key.sha` and publishes it atomically; returns the analysis id. */
+export async function runAnalysis(opts: RunAnalysisOptions): Promise<number> {
+  const { store, key } = opts;
+  const started = Date.now();
+  const child = spawn(
+    process.execPath,
+    [
+      CLI_PATH,
+      opts.gitDir,
+      '--branch',
+      key.branch,
+      '--sha',
+      key.sha,
+      '--jobs',
+      String(opts.blameJobs),
+    ],
+    {
+      env: { PATH: process.env.PATH ?? '/usr/bin:/bin', TMPDIR: opts.tmpDir },
+      stdio: ['ignore', 'pipe', 'pipe'],
+      detached: true,
+    },
+  );
+  const kill = () => {
+    try {
+      if (child.pid !== undefined) process.kill(-child.pid, 'SIGKILL');
+    } catch {
+      child.kill('SIGKILL');
+    }
+  };
+  opts.signal.addEventListener('abort', kill, { once: true });
+  let stderr = '';
+  child.stderr.on('data', (c: Buffer) => {
+    if (stderr.length < 8192) stderr += c.toString('utf8');
+  });
+  const exited = new Promise<number | null>((resolve, reject) => {
+    child.once('error', reject);
+    child.once('close', (code) => resolve(code));
+  });
+  exited.catch(() => undefined);
+
+  let analysisId: number | null = null;
+  let total = 0;
+  let lastProgress = 0;
+  let stats = false;
+  const interval = opts.progressIntervalMs ?? 500;
+  try {
+    const writer = () => {
+      if (analysisId === null) throw new Error('record before the analysis header');
+      return writerRef;
+    };
+    let writerRef!: ReturnType<Store['writer']>;
+    const lines = createInterface({ input: child.stdout, crlfDelay: Infinity });
+    for await (const line of lines) {
+      if (line === '') continue;
+      const record = JSON.parse(line) as AnalysisRecord;
+      switch (record.type) {
+        case 'analysis':
+          if (
+            record.sha !== key.sha ||
+            record.algoVersion !== key.algoVersion ||
+            record.rulesHash !== key.rulesHash
+          ) {
+            throw new Error('the engine analysed another commit or version than requested');
+          }
+          total = record.firstParentCommits;
+          analysisId = store.beginAnalysis(key, {
+            gitVersion: record.gitVersion,
+            firstParentCommits: total,
+          });
+          writerRef = store.writer(analysisId);
+          store.progress(opts.jobId, 'replaying', 0, total);
+          break;
+        case 'identity':
+          writer().identity(record.id, record.name, record.email);
+          break;
+        case 'commit': {
+          writer().commit({
+            idx: record.idx,
+            sha: record.sha,
+            authorDate: record.authorDate,
+            committerDate: record.committerDate,
+            axisDate: record.axisDate,
+            identityId: record.identityId,
+            isMerge: record.isMerge,
+          });
+          const now = Date.now();
+          const last = record.idx + 1 === total;
+          if (last || now - lastProgress >= interval) {
+            lastProgress = now;
+            store.progress(opts.jobId, last ? 'churn' : 'replaying', record.idx + 1, total);
+          }
+          break;
+        }
+        case 'ownership_delta':
+          writer().delta({
+            commitIdx: record.commitIdx,
+            identityId: record.identityId,
+            language: record.language,
+            excluded: record.excluded,
+            delta: record.delta,
+          });
+          break;
+        case 'churn_day':
+          writer().churnDay({
+            dayUtc: record.dayUtc,
+            identityId: record.identityId,
+            language: record.language,
+            excluded: record.excluded,
+            added: record.added,
+            removed: record.removed,
+          });
+          break;
+        case 'stats':
+          stats = true;
+          break;
+        default:
+          break;
+      }
+    }
+    const code = await exited;
+    if (opts.signal.aborted)
+      throw new AnalysisError('timeout', 'The analysis took longer than the time limit.');
+    if (code !== 0 || !stats || analysisId === null) {
+      throw new AnalysisError(
+        'analysis_failed',
+        'The analysis of the repository failed.',
+        `engine exit ${String(code)}: ${stderr.slice(-2000)}`,
+      );
+    }
+    store.progress(opts.jobId, 'publishing', total, total);
+    writer().flush();
+    store.publish(opts.jobId, analysisId, Date.now() - started);
+    return analysisId;
+  } catch (err) {
+    kill();
+    await exited.catch(() => undefined);
+    if (analysisId !== null) store.discardAnalysis(analysisId);
+    if (err instanceof AnalysisError) throw err;
+    if (opts.signal.aborted)
+      throw new AnalysisError('timeout', 'The analysis took longer than the time limit.');
+    throw new AnalysisError(
+      'analysis_failed',
+      'The analysis of the repository failed.',
+      `${(err as Error).message}; engine stderr: ${stderr.slice(-2000)}`,
+    );
+  } finally {
+    opts.signal.removeEventListener('abort', kill);
+  }
+}
