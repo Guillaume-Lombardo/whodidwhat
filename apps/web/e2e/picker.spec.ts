@@ -1,5 +1,5 @@
 import { expect, test } from '@playwright/test';
-import { BASE, GOOD_TOKEN, selectionParams, signIn } from './helpers';
+import { BASE, selectionParams, signIn } from './helpers';
 
 test.describe('project picker', () => {
   test('checking a group selects all its projects, in the URL', async ({ page }) => {
@@ -116,12 +116,23 @@ test.describe('project picker', () => {
   });
 
   test('a link made on another instance is not opened', async ({ page }) => {
-    await signIn(page, GOOD_TOKEN, '?i=https%3A%2F%2Fgitlab.other.example&p=101:main');
+    // Signed out, the sign-in form preselects the link's instance when it is allowed.
+    const link = '?i=http%3A%2F%2F127.0.0.1%3A4010%2Fmoved&p=101:main';
+    await page.goto(`${BASE}${link}`);
+    await expect(page.getByLabel('GitLab instance')).toHaveValue('http://127.0.0.1:4010/moved');
+    // Signed in elsewhere, an allowed instance is named so the viewer knows where to sign in.
+    await signIn(page);
+    await page.goto(`${BASE}${link}`);
     await expect(
-      page.getByText('This link selects projects on https://gitlab.other.example', {
-        exact: false,
-      }),
+      page.getByText('This link selects projects on http://127.0.0.1:4010/moved', { exact: false }),
     ).toBeVisible();
+    await expect(page.getByText('No project selected yet.')).toBeVisible();
+    // Any other value is never echoed.
+    await page.goto(`${BASE}?i=evil.example%20sign%20in%20here&p=101:main`);
+    await expect(
+      page.getByText('This link selects projects on a GitLab instance this server does not allow.'),
+    ).toBeVisible();
+    await expect(page.getByText('evil.example')).toHaveCount(0);
     await expect(page.getByText('No project selected yet.')).toBeVisible();
   });
 });

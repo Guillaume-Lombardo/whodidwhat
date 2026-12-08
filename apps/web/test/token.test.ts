@@ -81,6 +81,7 @@ describe('inspectToken', () => {
   });
 
   it('falls back to probing when the self endpoint is unavailable (fine-grained tokens)', async () => {
+    // platform/web, where the user is only Guest (refused whatever the token), is not probed.
     const info = await inspect('glpat-fine-grained-ok');
     expect(info.rights).toEqual({
       source: 'probe',

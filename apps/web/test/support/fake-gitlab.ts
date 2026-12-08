@@ -62,6 +62,8 @@ interface Project {
   archived?: boolean;
   member?: boolean;
   visibility?: 'public' | 'internal' | 'private';
+  /** The user's role (default 30, Developer); below 20 (Reporter) a private repository is refused. */
+  access?: number;
   /** Project visible, repository refused (403), e.g. repository access restricted to members. */
   repoForbidden?: boolean;
 }
@@ -98,6 +100,7 @@ const PROJECTS: Project[] = [
     namespace: 'platform',
     default_branch: 'main',
     branches: ['main', 'next'],
+    access: 10, // Guest: its repository is refused whatever the token's scopes
   },
   {
     id: 111,
@@ -214,6 +217,7 @@ function projectJson(p: Project, base: string) {
     http_url_to_repo: `https://evil.example.com/${path}.git`,
     archived: p.archived === true,
     visibility: p.visibility ?? 'private',
+    permissions: { project_access: { access_level: p.access ?? 30 }, group_access: null },
   };
 }
 
@@ -299,7 +303,12 @@ function handle(
         ? token.code === true
         : token.scopes.some((s) => ['api', 'read_repository', 'write_repository'].includes(s));
     // Public repositories answer anonymous-like requests whatever the token's rights.
-    if (!code && !(token.publicCode === true && project.visibility === 'public')) {
+    const isPublic = project.visibility === 'public';
+    if ((project.access ?? 30) < 20 && !isPublic) {
+      res.writeHead(403);
+      return res.end('HTTP Basic: Access denied');
+    }
+    if (!code && !(token.publicCode === true && isPublic)) {
       res.writeHead(403);
       return res.end('HTTP Basic: Access denied');
     }

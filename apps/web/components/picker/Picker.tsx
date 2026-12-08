@@ -40,7 +40,10 @@ export function Picker({
   /** The session's instance, written into shared links. */
   instance: string;
   initialSelection: SelectionEntry[];
-  /** Set when the opened link was made on another instance (its selection is then ignored). */
+  /**
+   * Set when the opened link was made on another instance (its selection is then ignored): that
+   * instance, or '' when it is not an allowed one (never displayed).
+   */
   foreignInstance: string | null;
   maxSelection: number;
 }) {
@@ -96,13 +99,16 @@ export function Picker({
         }
         setProjects((prev) => new Map([...prev, ...found]));
         setLookup(states);
-        // A bare `p=<id>` becomes `<id>:<default branch>` so the link pins the branch.
-        commit(
-          selectionRef.current.map((e) => {
-            const branch = found.get(e.id)?.defaultBranch;
-            return e.branch === null && branch ? { ...e, branch } : e;
-          }),
-        );
+        // A bare `p=<id>` becomes `<id>:<default branch>` so the link pins the branch, as long
+        // as the link stays shareable.
+        const pinned = [...selectionRef.current];
+        pinned.forEach((e, index) => {
+          const branch = found.get(e.id)?.defaultBranch;
+          if (e.branch !== null || !branch) return;
+          const next = pinned.with(index, { ...e, branch });
+          if (fitsInUrl(next, instance)) pinned[index] = { ...e, branch };
+        });
+        commit(pinned);
       })
       .catch((err: unknown) => {
         setLookup(new Map<number, LookupState>(initialSelection.map((e) => [e.id, 'error'])));
@@ -172,10 +178,11 @@ export function Picker({
             Check a group to select all its projects, or pick projects one by one.
           </p>
         </div>
-        {foreignInstance && (
+        {foreignInstance !== null && (
           <Alert tone="warning">
-            This link selects projects on {foreignInstance}, but you are signed in to {instance}.
-            Sign out and sign in to {foreignInstance} to open it.
+            {foreignInstance === ''
+              ? 'This link selects projects on a GitLab instance this server does not allow.'
+              : `This link selects projects on ${foreignInstance}, but you are signed in to ${instance}. Sign out and sign in to ${foreignInstance} to open it.`}
           </Alert>
         )}
         {sessionEnded && (

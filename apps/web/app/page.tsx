@@ -26,12 +26,15 @@ export default async function Home({
     MAX_SELECTION,
   );
   // Project ids are local to an instance: a link names the instance it was made on.
-  const rawInstance = params[INSTANCE_PARAM];
-  const linkInstance = typeof rawInstance === 'string' ? normalizeOrRaw(rawInstance) : null;
+  // The first `i`, like URLSearchParams.get in the lookup route.
+  const rawInstance = [params[INSTANCE_PARAM]].flat()[0];
+  const linkInstance = rawInstance === undefined ? null : normalizeOrNull(rawInstance);
   const linkAllowed = linkInstance !== null && config.allowedInstances.includes(linkInstance);
   const foreignInstance =
-    signedIn && shared.length > 0 && linkInstance !== null && linkInstance !== session.instance
-      ? linkInstance
+    signedIn && shared.length > 0 && rawInstance !== undefined && linkInstance !== session.instance
+      ? linkAllowed
+        ? linkInstance
+        : '' // not an allowed instance: never echoed
       : null;
   const selection = foreignInstance === null ? shared : [];
 
@@ -65,12 +68,12 @@ export default async function Home({
   );
 }
 
-/** A link's instance, normalized when possible (shown as is otherwise, never fetched). */
-function normalizeOrRaw(value: string): string {
+/** A link's instance, normalized; null when it is not a valid instance URL. */
+function normalizeOrNull(value: string): string | null {
   try {
     return normalizeInstanceUrl(value, true);
   } catch (err) {
-    if (err instanceof InstanceError) return value.slice(0, 200);
+    if (err instanceof InstanceError) return null;
     throw err;
   }
 }

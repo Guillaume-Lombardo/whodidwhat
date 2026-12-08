@@ -4,10 +4,9 @@ import { ThemeToggle } from './ThemeToggle';
 
 function rightsLabel(session: PublicSession): string {
   const { rights } = session;
-  if (rights.source === 'token_self') return rights.scopes.join(', ');
-  return rights.readRepository === null
-    ? 'API read access (code download not verified)'
-    : 'API read access, code download';
+  const unverified = rights.readRepository === null ? ' (code download not verified)' : '';
+  if (rights.source === 'token_self') return `${rights.scopes.join(', ')}${unverified}`;
+  return unverified ? `API read access${unverified}` : 'API read access, code download';
 }
 
 export function Header({ session }: { session: PublicSession | null }) {
