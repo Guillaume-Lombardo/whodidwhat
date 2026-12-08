@@ -4,6 +4,7 @@ import * as Popover from '@radix-ui/react-popover';
 import Link from 'next/link';
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import type { AggregateData, AggregateSeries, BucketChoice, Facet, GroupBy } from '@/lib/aggregate';
+import { teamKey, UNASSIGNED_KEY } from '@/lib/people';
 import { selectionSearch } from '@/lib/selection';
 import type { AggregateProject, AggregateView, ProjectLookup } from '@/lib/types';
 import { needsLaunch, useBulkLaunch } from '../analysis/bulk';
@@ -33,6 +34,7 @@ import {
   whole,
 } from './common';
 import { type ChartOption, EChart } from './EChart';
+import { TeamSelect } from './TeamSelect';
 import { type ChartTheme, slotColor, useChartTheme } from './theme';
 
 type Load =
@@ -75,6 +77,8 @@ export function GroupDashboard({
 }) {
   const selection = selectionSearch('', entries, instance);
   const [by, setBy] = useState<GroupBy>('person');
+  const [teamLevel, setTeamLevel] = useState('');
+  const [teamFilter, setTeamFilter] = useState('');
   const [top, setTop] = useState<number>(8);
   const [bucket, setBucket] = useState<BucketChoice>('auto');
   const [filters, setFilters] = useState<Filters>(NO_FILTERS);
@@ -103,6 +107,8 @@ export function GroupDashboard({
     params.set('by', by);
     params.set('top', String(top));
     params.set('bucket', bucket);
+    if (by === 'team' && teamLevel) params.set('teamLevel', JSON.stringify(teamLevel));
+    if (teamFilter) params.set('team', JSON.stringify(teamFilter));
     if (period) {
       params.set('from', isoDay(period[0]));
       params.set('to', isoDay(period[1]));
@@ -110,14 +116,24 @@ export function GroupDashboard({
     for (const [name, values] of Object.entries(filters) as [keyof Filters, string[]][])
       for (const v of values) params.append(name, v);
     return `?${params.toString()}`;
-  }, [selection, by, top, bucket, period, filters]);
+  }, [selection, by, top, bucket, period, filters, teamLevel, teamFilter]);
 
   useEffect(() => {
     let cancelled = false;
     setRefreshing(true);
     apiFetch<AggregateView>(`/api/analyses/aggregate${query}`)
       .then((view) => {
-        if (!cancelled) setLoad({ state: 'loaded', view });
+        if (cancelled) return;
+        const data = view.data;
+        if (
+          data &&
+          teamFilter &&
+          teamFilter !== UNASSIGNED_KEY &&
+          !data.teams.some((t) => teamKey(t.name) === teamFilter)
+        )
+          setTeamFilter('');
+        if (data?.groupBy === 'team') setTeamLevel(data.teamLevel);
+        setLoad({ state: 'loaded', view });
       })
       .catch((err: unknown) => {
         if (cancelled) return;
@@ -137,7 +153,7 @@ export function GroupDashboard({
     return () => {
       cancelled = true;
     };
-  }, [query, round]);
+  }, [query, round, teamFilter]);
 
   // Live statuses of the selection: progress of the missing projects, and a new read of the
   // aggregate whenever one more becomes ready.
@@ -252,9 +268,13 @@ export function GroupDashboard({
       )}
       {view?.data && (
         <Charts
-          key={view.data.groupBy}
+          key={JSON.stringify([view.data.groupBy, view.data.teamLevel, view.data.teamFilter])}
           data={view.data}
           by={by}
+          teamLevel={teamLevel}
+          teamFilter={teamFilter}
+          onTeamLevel={setTeamLevel}
+          onTeamFilter={setTeamFilter}
           top={top}
           bucket={bucket}
           filters={filters}
@@ -422,6 +442,10 @@ interface ShownSeries extends AggregateSeries {
 function Charts({
   data,
   by,
+  teamLevel,
+  teamFilter,
+  onTeamLevel,
+  onTeamFilter,
   top,
   bucket,
   filters,
@@ -434,6 +458,10 @@ function Charts({
 }: {
   data: AggregateData;
   by: GroupBy;
+  teamLevel: string;
+  teamFilter: string;
+  onTeamLevel: (team: string) => void;
+  onTeamFilter: (team: string) => void;
   top: number;
   bucket: BucketChoice;
   filters: Filters;
@@ -532,7 +560,8 @@ function Charts({
     rows.reduce((a, r) => a + r.lines, 0) +
     Object.entries(data.moreRowLines).reduce((a, [k, v]) => (hidden.has(k) ? a : a + v), 0);
   const [, title, column] = GROUP_LABELS[data.groupBy];
-  const filtered = filters.lang.length + filters.project.length + filters.group.length > 0;
+  const filtered =
+    !!teamFilter || filters.lang.length + filters.project.length + filters.group.length > 0;
 
   return (
     <div className="space-y-5">
@@ -546,6 +575,9 @@ function Charts({
             onBy(v);
           }}
         />
+        {by === 'team' && (
+          <TeamSelect teams={data.teams} mode="level" value={teamLevel} onChange={onTeamLevel} />
+        )}
         <Segmented
           label="Show"
           value={String(top)}
@@ -584,11 +616,15 @@ function Charts({
           selected={filters.group}
           onChange={(group) => onFilters({ ...filters, group })}
         />
+        <TeamSelect teams={data.teams} mode="filter" value={teamFilter} onChange={onTeamFilter} />
         {filtered && (
           <Button
             variant="ghost"
             className="px-2 py-1 text-xs"
-            onClick={() => onFilters(NO_FILTERS)}
+            onClick={() => {
+              onFilters(NO_FILTERS);
+              onTeamFilter('');
+            }}
           >
             Clear filters
           </Button>

@@ -7,7 +7,7 @@ import { readPeople } from '@/lib/people-store';
 export const dynamic = 'force-dynamic';
 
 /**
- * `GET`: the viewer's people & teams as a JSON file (`whodidwhat-people` version 1). It holds git
+ * `GET`: the viewer's people & teams as a JSON file (`whodidwhat-people` version 2). It holds git
  * names and emails, which are personal data: the browser only downloads it on an explicit click.
  */
 export async function GET(request: Request): Promise<Response> {

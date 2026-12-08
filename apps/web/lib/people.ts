@@ -4,14 +4,7 @@
  * by the API routes (validation, changes, import, read-time grouping) and by the browser
  * (suggestions, display). Applied at read time only: analyses and their caches never change.
  *
- * The stored document is also the import/export format (`whodidwhat-people`, version 1):
- *
- * ```json
- * { "format": "whodidwhat-people", "version": 1,
- *   "teams": [{ "name": "Backend" }],
- *   "people": [{ "name": "Alice Martin", "teams": ["Backend"],
- *                "identities": [{ "name": "alice", "email": "alice@example.com" }] }] }
- * ```
+ * The stored document is also the import/export format (see README).
  *
  * - An identity is matched by its exact name and its email without case (as git compares
  *   emails); it belongs to at most one person.
@@ -22,7 +15,7 @@
  */
 
 export const PEOPLE_FORMAT = 'whodidwhat-people';
-export const PEOPLE_VERSION = 1;
+export const PEOPLE_VERSION = 2;
 
 export interface IdentityRef {
   name: string;
@@ -36,16 +29,22 @@ export interface PersonDoc {
   identities: IdentityRef[];
 }
 
+export interface TeamDoc {
+  name: string;
+  /** Canonical team name, or null for a top-level team. */
+  parent: string | null;
+}
+
 export interface PeopleDoc {
   format: typeof PEOPLE_FORMAT;
   version: typeof PEOPLE_VERSION;
-  teams: { name: string }[];
+  teams: TeamDoc[];
   people: PersonDoc[];
 }
 
 export const PEOPLE_LIMITS = {
-  /** Serialized document (stored and imported), in bytes. */
-  bytes: 1_000_000,
+  /** Includes room for the parent field on each of 500 existing v1 teams. */
+  bytes: 1_007_000,
   people: 5000,
   teams: 500,
   identities: 20_000,
@@ -53,6 +52,7 @@ export const PEOPLE_LIMITS = {
   teamsPerPerson: 20,
   personName: 200,
   teamName: 100,
+  teamDepth: 5,
   identityName: 256,
   email: 320,
 } as const;
@@ -148,19 +148,32 @@ export function parsePeopleDoc(value: unknown): PeopleDoc {
     ['exportedAt', 'instance'],
   );
   if (value.format !== PEOPLE_FORMAT) throw invalid('format', `must be "${PEOPLE_FORMAT}"`);
-  if (value.version !== PEOPLE_VERSION)
-    throw invalid('version', `must be ${String(PEOPLE_VERSION)} (the only version supported)`);
-  const teams: { name: string }[] = [];
+  if (value.version !== 1 && value.version !== PEOPLE_VERSION)
+    throw invalid('version', 'must be 1 or 2');
+  const legacy = value.version === 1;
+  const teams: TeamDoc[] = [];
   const teamNames = new Map<string, string>();
   list(value.teams, 'teams', PEOPLE_LIMITS.teams).forEach((t, i) => {
     const path = `teams[${String(i)}]`;
     if (!isPlainObject(t)) throw invalid(path, 'must be an object');
-    checkKeys(t, path, ['name']);
+    checkKeys(t, path, legacy ? ['name'] : ['name', 'parent']);
     const name = displayName(t.name, `${path}.name`, PEOPLE_LIMITS.teamName);
     if (teamNames.has(foldName(name))) throw invalid(`${path}.name`, `duplicate team "${name}"`);
     teamNames.set(foldName(name), name);
-    teams.push({ name });
+    const parent =
+      legacy || t.parent === null
+        ? null
+        : displayName(t.parent, `${path}.parent`, PEOPLE_LIMITS.teamName);
+    teams.push({ name, parent });
   });
+  teams.forEach((team, i) => {
+    if (team.parent === null) return;
+    const canonical = teamNames.get(foldName(team.parent));
+    if (canonical === undefined)
+      throw invalid(`teams[${String(i)}].parent`, `unknown parent "${team.parent}"`);
+    team.parent = canonical;
+  });
+  validateTeamTree(teams);
   const people: PersonDoc[] = [];
   const personNames = new Set<string>();
   const owners = new Map<string, string>();
@@ -201,13 +214,32 @@ export function parsePeopleDoc(value: unknown): PeopleDoc {
   return { format: PEOPLE_FORMAT, version: PEOPLE_VERSION, teams, people };
 }
 
+/** Validate the entire forest so moving a subtree checks the depth of its descendants too. */
+function validateTeamTree(teams: readonly TeamDoc[]): void {
+  const parents = new Map(teams.map((t) => [t.name, t.parent]));
+  for (const team of teams) {
+    const seen = new Set([team.name]);
+    let parent = team.parent;
+    while (parent !== null) {
+      if (seen.has(parent)) throw invalid('teams', `parent cycle involving "${parent}"`);
+      seen.add(parent);
+      parent = parents.get(parent) ?? null;
+    }
+    if (seen.size > PEOPLE_LIMITS.teamDepth)
+      throw invalid(
+        'teams',
+        `"${team.name}" exceeds the maximum team depth of ${String(PEOPLE_LIMITS.teamDepth)}`,
+      );
+  }
+}
+
 /** Serializes a document, refusing one over the size limit. */
 export function serializePeopleDoc(doc: PeopleDoc): string {
   const json = JSON.stringify(doc);
   if (new TextEncoder().encode(json).byteLength > PEOPLE_LIMITS.bytes)
     throw new PeopleError(
       'too_large',
-      `The configuration would exceed ${String(PEOPLE_LIMITS.bytes / 1_000_000)} MB.`,
+      `The configuration would exceed ${String(PEOPLE_LIMITS.bytes)} bytes.`,
     );
   return json;
 }
@@ -229,7 +261,8 @@ export type PeopleOp =
   | { op: 'mainTeam'; person: string; team: string }
   | { op: 'renamePerson'; person: string; name: string }
   | { op: 'renameTeam'; team: string; name: string }
-  | { op: 'createTeam'; name: string }
+  | { op: 'createTeam'; name: string; parent?: string | null }
+  | { op: 'moveTeam'; team: string; parent: string | null }
   | { op: 'detach'; identities: IdentityRef[] }
   | { op: 'deletePeople'; people: string[] }
   | { op: 'deleteTeam'; team: string };
@@ -241,7 +274,8 @@ const OP_FIELDS: Record<PeopleOp['op'], [string[], string[]]> = {
   mainTeam: [['person', 'team'], []],
   renamePerson: [['person', 'name'], []],
   renameTeam: [['team', 'name'], []],
-  createTeam: [['name'], []],
+  createTeam: [['name'], ['parent']],
+  moveTeam: [['team', 'parent'], []],
   detach: [['identities'], []],
   deletePeople: [['people'], []],
   deleteTeam: [['team'], []],
@@ -275,6 +309,8 @@ export function parsePeopleOp(value: unknown): PeopleOp {
         out[k] = v;
       } else if (k === 'person') out[k] = displayName(v, k, PEOPLE_LIMITS.personName);
       else if (k === 'team') out[k] = displayName(v, k, PEOPLE_LIMITS.teamName);
+      else if (k === 'parent')
+        out[k] = v === null ? null : displayName(v, k, PEOPLE_LIMITS.teamName);
       else if (k === 'name')
         out[k] =
           op === 'renameTeam' || op === 'createTeam'
@@ -299,10 +335,10 @@ function personIndex(names: ReadonlyMap<string, number>, name: string): number {
   return i;
 }
 
-function teamName(doc: PeopleDoc, name: string): string {
+function findTeam(doc: PeopleDoc, name: string): TeamDoc {
   const team = doc.teams.find((t) => foldName(t.name) === foldName(name));
   if (!team) throw new PeopleError('not_found', `No team named "${name}".`);
-  return team.name;
+  return team;
 }
 
 function ownerIndex(doc: PeopleDoc): Map<string, number> {
@@ -377,7 +413,7 @@ function targets(
 function addTeam(doc: PeopleDoc, name: string): string {
   const existing = doc.teams.find((t) => foldName(t.name) === foldName(name));
   if (existing) return existing.name;
-  doc.teams.push({ name });
+  doc.teams.push({ name, parent: null });
   return name;
 }
 
@@ -449,7 +485,7 @@ export function applyPeopleOp(current: PeopleDoc, op: PeopleOp): PeopleDoc {
       break;
     }
     case 'unassign': {
-      const team = teamName(doc, op.team);
+      const team = findTeam(doc, op.team).name;
       const names = nameIndex(doc);
       for (const name of op.people) {
         const p = doc.people[personIndex(names, name)];
@@ -458,7 +494,7 @@ export function applyPeopleOp(current: PeopleDoc, op: PeopleOp): PeopleDoc {
       break;
     }
     case 'mainTeam': {
-      const team = teamName(doc, op.team);
+      const team = findTeam(doc, op.team).name;
       const p = doc.people[personIndex(nameIndex(doc), op.person)];
       if (!p?.teams.includes(team))
         throw new PeopleError('bad_request', `"${op.person}" is not in team "${team}".`);
@@ -474,17 +510,27 @@ export function applyPeopleOp(current: PeopleDoc, op: PeopleOp): PeopleDoc {
       break;
     }
     case 'renameTeam': {
-      const old = teamName(doc, op.team);
+      const old = findTeam(doc, op.team).name;
       if (doc.teams.some((t) => t.name !== old && foldName(t.name) === foldName(op.name)))
         throw new PeopleError('name_taken', `Another team is already named "${op.name}".`);
-      for (const t of doc.teams) if (t.name === old) t.name = op.name;
+      for (const t of doc.teams) {
+        if (t.name === old) t.name = op.name;
+        if (t.parent === old) t.parent = op.name;
+      }
       for (const p of doc.people) p.teams = p.teams.map((t) => (t === old ? op.name : t));
       break;
     }
     case 'createTeam': {
       if (doc.teams.some((t) => foldName(t.name) === foldName(op.name)))
         throw new PeopleError('name_taken', `A team is already named "${op.name}".`);
-      doc.teams.push({ name: op.name });
+      const parent = op.parent == null ? null : findTeam(doc, op.parent).name;
+      doc.teams.push({ name: op.name, parent });
+      validateTeamChange(doc.teams);
+      break;
+    }
+    case 'moveTeam': {
+      findTeam(doc, op.team).parent = op.parent === null ? null : findTeam(doc, op.parent).name;
+      validateTeamChange(doc.teams);
       break;
     }
     case 'detach': {
@@ -501,13 +547,23 @@ export function applyPeopleOp(current: PeopleDoc, op: PeopleOp): PeopleDoc {
       break;
     }
     case 'deleteTeam': {
-      const team = teamName(doc, op.team);
-      doc.teams = doc.teams.filter((t) => t.name !== team);
-      for (const p of doc.people) p.teams = p.teams.filter((t) => t !== team);
+      const team = findTeam(doc, op.team);
+      doc.teams = doc.teams.filter((t) => t !== team);
+      for (const t of doc.teams) if (t.parent === team.name) t.parent = team.parent;
+      for (const p of doc.people) p.teams = p.teams.filter((t) => t !== team.name);
       break;
     }
   }
   return checkDoc(doc);
+}
+
+function validateTeamChange(teams: readonly TeamDoc[]): void {
+  try {
+    validateTeamTree(teams);
+  } catch (err) {
+    if (err instanceof PeopleError) throw new PeopleError('bad_request', err.message);
+    throw err;
+  }
 }
 
 /** Re-validates a changed document (limits, uniqueness). */
@@ -547,6 +603,8 @@ export interface ImportReport {
   conflicts: ImportConflict[];
   /** Conflicts beyond those listed. */
   moreConflicts: number;
+  parentConflicts: { team: string; keptParent: string | null; ignoredParent: string | null }[];
+  moreParentConflicts: number;
 }
 
 const MAX_REPORTED_CONFLICTS = 100;
@@ -571,6 +629,8 @@ export function importPeopleDoc(
     peopleSkipped: 0,
     conflicts: [],
     moreConflicts: 0,
+    parentConflicts: [],
+    moreParentConflicts: 0,
   };
   if (mode === 'replace') {
     const doc = checkDoc(incoming);
@@ -580,20 +640,33 @@ export function importPeopleDoc(
     return { doc, report };
   }
   const doc = structuredClone(current);
-  const teamNames = new Map(doc.teams.map((t) => [foldName(t.name), t.name]));
+  const existingTeams = new Map(doc.teams.map((t) => [foldName(t.name), t]));
+  const teamNames = new Map(incoming.teams.map((t) => [foldName(t.name), t.name]));
+  for (const [key, t] of existingTeams) teamNames.set(key, t.name);
+  const canonicalTeam = (name: string) => teamNames.get(foldName(name)) ?? name;
   for (const t of incoming.teams) {
-    if (!teamNames.has(foldName(t.name))) {
-      teamNames.set(foldName(t.name), t.name);
-      doc.teams.push({ name: t.name });
+    const parent = t.parent === null ? null : canonicalTeam(t.parent);
+    const existing = existingTeams.get(foldName(t.name));
+    if (!existing) {
+      doc.teams.push({ name: t.name, parent });
       report.teamsAdded++;
+    } else if (existing.parent !== parent) {
+      if (report.parentConflicts.length < MAX_REPORTED_CONFLICTS)
+        report.parentConflicts.push({
+          team: existing.name,
+          keptParent: existing.parent,
+          ignoredParent: parent,
+        });
+      else report.moreParentConflicts++;
     }
   }
+  // Existing parents win, so attaching new teams can exceed the depth of either input forest.
+  validateTeamTree(doc.teams);
   if (doc.teams.length > PEOPLE_LIMITS.teams)
     throw new PeopleError(
       'too_large',
       `The import would make ${String(doc.teams.length)} teams; at most ${String(PEOPLE_LIMITS.teams)}.`,
     );
-  const canonicalTeam = (name: string) => teamNames.get(foldName(name)) ?? name;
   // Indexes built once and kept up to date (an import holds thousands of people).
   const owners = ownerIndex(doc);
   const names = nameIndex(doc);
@@ -803,6 +876,9 @@ export const UNASSIGNED_TEAM = 'Unassigned';
 /** Team key of people without a team and of identities in no person. */
 export const UNASSIGNED_KEY = 'u';
 
+/** Stable key shared by a team, its memberships and dashboard controls. */
+export const teamKey = (name: string) => `t\n${foldName(name)}`;
+
 export interface ResolvedIdentity {
   /** `p\n<folded person name>`, or `i\n<identity key>` for an identity in no person. */
   personKey: string;
@@ -836,7 +912,7 @@ export function peopleResolver(doc: PeopleDoc): (id: IdentityRef) => ResolvedIde
         p.identities.length === 1
           ? (p.identities[0]?.email ?? null)
           : `${String(p.identities.length)} identities`,
-      teamKey: team === undefined ? UNASSIGNED_KEY : `t\n${foldName(team)}`,
+      teamKey: team === undefined ? UNASSIGNED_KEY : teamKey(team),
       teamName: team ?? UNASSIGNED_TEAM,
     };
   };
@@ -845,7 +921,8 @@ export function peopleResolver(doc: PeopleDoc): (id: IdentityRef) => ResolvedIde
 export interface IdentityGroups {
   /** People (identities in no person are their own), index = person key of `person`. */
   people: { name: string; detail: string | null }[];
-  teams: { name: string }[];
+  teams: { key: string; name: string }[];
+  hierarchy: TeamDoc[];
   /** Per identity of the analysis (same order): index into `people` and into `teams`. */
   person: number[];
   team: number[];
@@ -857,7 +934,7 @@ export function groupIdentities(
   doc: PeopleDoc,
 ): IdentityGroups {
   const resolve = peopleResolver(doc);
-  const out: IdentityGroups = { people: [], teams: [], person: [], team: [] };
+  const out: IdentityGroups = { people: [], teams: [], hierarchy: doc.teams, person: [], team: [] };
   const personIdx = new Map<string, number>();
   const teamIdx = new Map<string, number>();
   for (const id of identities) {
@@ -872,7 +949,7 @@ export function groupIdentities(
     if (t === undefined) {
       t = out.teams.length;
       teamIdx.set(r.teamKey, t);
-      out.teams.push({ name: r.teamName });
+      out.teams.push({ key: r.teamKey, name: r.teamName });
     }
     out.person.push(p);
     out.team.push(t);

@@ -10,6 +10,7 @@ import {
   type Dimension,
   entitiesOf,
   OTHERS,
+  scopeDashboardTeams,
   stackedSeries,
   summaryRows,
 } from '@/lib/dashboard-model';
@@ -41,6 +42,7 @@ import {
   whole,
 } from './common';
 import { type ChartOption, EChart } from './EChart';
+import { TeamSelect } from './TeamSelect';
 import { type ChartTheme, slotColor, useChartTheme } from './theme';
 
 interface View {
@@ -281,9 +283,12 @@ interface ShownSeries {
 }
 
 /** Charts and summary table of a published analysis, sharing dimension, legend and period. */
-function Charts({ data }: { data: DashboardData }) {
+function Charts({ data: raw }: { data: DashboardData }) {
   const theme = useChartTheme();
   const [dim, setDim] = useState<Dimension>('person');
+  const [level, setLevel] = useState('');
+  const [teamFilter, setTeamFilter] = useState('');
+  const data = useMemo(() => scopeDashboardTeams(raw, level, teamFilter), [raw, level, teamFilter]);
   const [topN, setTopN] = useState<number>(8);
   const [axis, setAxis] = useState<Axis>('time');
   // Entity keys hidden through the legend; kept when N changes, cleared with the dimension.
@@ -418,6 +423,20 @@ function Charts({ data }: { data: DashboardData }) {
           options={(Object.keys(DIM_LABELS) as Dimension[]).map((d) => [d, DIM_LABELS[d][0]])}
           onChange={choose(setDim)}
         />
+        {dim === 'team' && (
+          <TeamSelect
+            teams={raw.groups.hierarchy}
+            mode="level"
+            value={level}
+            onChange={choose(setLevel)}
+          />
+        )}
+        <TeamSelect
+          teams={raw.groups.hierarchy}
+          mode="filter"
+          value={teamFilter}
+          onChange={choose(setTeamFilter)}
+        />
         <Segmented
           label="Show"
           value={String(topN)}
@@ -450,7 +469,13 @@ function Charts({ data }: { data: DashboardData }) {
           />
           <span data-testid="period">
             {dateFmt.format(start)} – {dateFmt.format(end)}
-            {range && ` · ${whole.format(range[1] - range[0] + 1)} commits`}
+            {range &&
+              ` · ${whole.format(
+                teamFilter
+                  ? data.commits.author.slice(range[0], range[1] + 1).filter((id) => id !== -1)
+                      .length
+                  : range[1] - range[0] + 1,
+              )} commits`}
           </span>
           {period && (
             <Button
@@ -494,7 +519,9 @@ function Charts({ data }: { data: DashboardData }) {
         </div>
         {totalLines === 0 && data.deltas.length === 0 ? (
           <p className="py-16 text-center text-sm text-zinc-500">
-            No surviving lines outside excluded files.
+            {teamFilter
+              ? 'No surviving lines match this team filter.'
+              : 'No surviving lines outside excluded files.'}
           </p>
         ) : (
           <EChart

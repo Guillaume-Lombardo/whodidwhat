@@ -57,7 +57,11 @@ for (const scheme of ['light', 'dark'] as const) {
     await page.goto(`${BASE}/dashboard?p=101:main&p=111:develop`);
     await expect(page.getByTestId('coverage')).toBeVisible({ timeout: 30_000 });
     await page.getByRole('radio', { name: 'Teams' }).click();
-    await expect(page.getByTestId('summary')).toBeVisible();
+    await expect(
+      page.getByTestId('summary').getByText('Engineering', { exact: true }),
+    ).toBeVisible();
+    await page.getByRole('combobox', { name: 'Team level' }).selectOption({ label: 'Engineering' });
+    await expect(page.getByTestId('summary').getByText('Frontend', { exact: true })).toBeVisible();
     await page.screenshot({ path: join(out, `team-dashboard-${scheme}.png`), fullPage: true });
   });
 }

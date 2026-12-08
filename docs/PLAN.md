@@ -202,17 +202,22 @@ documented and versioned rules, not enterprise-critical. Repos < 10k commits eac
   (documented).
 - Model: git identity (name + lower-cased email, after the mailmap) → person (0..1) → teams
   (0..n). The first team of a person is their **main team**: the team view counts the person
-  there only, so team areas add up to the same total as every other grouping. Identities in no
-  person are shown as they are; people and identities in no team count as "Unassigned".
+  there only. Teams form a forest of up to five levels; the team view rolls main teams
+  up to the visible level and keeps every other branch in the total. Expanding a parent shows
+  a direct bucket for its own lines. Team filters include descendants of the selected team.
+  Identities in no person are shown as they are; people and identities in no team count as
+  "Unassigned".
 - One JSON document per (normalized instance, user id) in `people_configs`, with a revision
   (a change made from a stale page is refused with 409 and the page reloads) and the previous
   document (one-step undo). *Delete all* (`DELETE /api/people`) removes the whole row, undo copy
   included. The same document is the import/export format
-  (`whodidwhat-people`, version 1, strict validation, limits and schema in the README). Import
-  modes: merge (teams and people added by name; an identity already in another person stays
-  there and is reported as a conflict) or replace.
+  (`whodidwhat-people`, version 2 with a nullable parent name per team; version 1 imports as a
+  flat list). See the README for strict validation and limits. Merge adds teams and people by
+  name and reports conflicting parents or identity owners, keeping the existing ones. Replace
+  uses the imported tree.
 - UI: multi-select merge identities into a person / assign to team; rename, detach, delete;
-  search; one-click suggestions (same normalized name, or same email local part, accents and
+  a team tree with create, move and delete (children are promoted and direct memberships are
+  removed); search; one-click suggestions (same normalized name, or same email local part, accents and
   case ignored); one-step undo. No drag and drop.
 - Identities listed: those of the analyses the viewer can read (each analysed branch of the
   instance, at most the 200 most recent, passes the viewer's access check).

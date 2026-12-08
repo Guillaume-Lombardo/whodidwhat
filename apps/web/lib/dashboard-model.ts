@@ -1,3 +1,4 @@
+import { teamHierarchy, teamMatches, teamRollup } from './team-hierarchy';
 import type { DashboardData } from './types';
 
 /**
@@ -11,6 +12,51 @@ import type { DashboardData } from './types';
  * mailmapped identities of the analysis, `language`.
  */
 export type Dimension = 'person' | 'team' | 'identity' | 'language';
+
+/** Project the original team indexes to the selected level and filter all chart inputs alike. */
+export function scopeDashboardTeams(
+  data: DashboardData,
+  level: string,
+  filter: string,
+): DashboardData {
+  const { groups } = data;
+  const hierarchy = teamHierarchy(groups.hierarchy);
+  const rollup = teamRollup(hierarchy, level);
+  const teams: typeof groups.teams = [];
+  const indexes = new Map<string, number>();
+  const slots = groups.teams.map((team) => {
+    const bucket = rollup.get(team.key) ?? team;
+    const i = indexes.get(bucket.key);
+    if (i !== undefined) return i;
+    const slot = teams.push(bucket) - 1;
+    indexes.set(bucket.key, slot);
+    return slot;
+  });
+  const result = {
+    ...data,
+    groups: { ...groups, teams, team: groups.team.map((i) => slots[i] ?? -2) },
+  };
+  if (filter === '') return result;
+  const allowed = new Set(
+    data.identities.flatMap(({ id }, i) => {
+      const team = groups.teams[groups.team[i] ?? -1];
+      return team && teamMatches(hierarchy, team.key, filter) ? [id] : [];
+    }),
+  );
+  const matches = (id: number | undefined) => allowed.has(id ?? -1);
+  return {
+    ...result,
+    identities: data.identities.filter(({ id }) => matches(id)),
+    groups: {
+      ...result.groups,
+      person: groups.person.filter((_, i) => matches(data.identities[i]?.id)),
+      team: result.groups.team.filter((_, i) => matches(data.identities[i]?.id)),
+    },
+    deltas: data.deltas.filter((row) => matches(row[1])),
+    churn: data.churn.filter((row) => matches(row[1])),
+    commits: { ...data.commits, author: data.commits.author.map((id) => (matches(id) ? id : -1)) },
+  };
+}
 
 /** Entity key of an ownership or churn row under `dim` (-2 when unknown). */
 export function keyOf(
@@ -59,7 +105,10 @@ export function entitiesOf(data: DashboardData, dim: Dimension): Entity[] {
         : dim === 'team'
           ? data.groups.teams.map((t, key) => ({ key, name: t.name, detail: null }))
           : data.languages.map((name, key) => ({ key, name, detail: null }));
+  const active = dim === 'person' ? data.groups.person : dim === 'team' ? data.groups.team : null;
+  const present = active && new Set(active);
   return base
+    .filter((e) => !present || present.has(e.key))
     .map((e) => ({ ...e, lines: lines.get(e.key) ?? 0 }))
     .sort((a, b) => b.lines - a.lines || a.name.localeCompare(b.name))
     .map((e, rank) => ({ ...e, color: rank < MAX_SLOTS ? rank : null }));

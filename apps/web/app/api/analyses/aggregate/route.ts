@@ -11,7 +11,7 @@ import {
 } from '@/lib/aggregate';
 import { checkInstanceParam, checkProjects, database } from '@/lib/analysis-api';
 import { currentAnalysis, readyStatus } from '@/lib/analyses';
-import { peopleResolver } from '@/lib/people';
+import { PEOPLE_LIMITS, peopleResolver } from '@/lib/people';
 import { readPeople } from '@/lib/people-store';
 import { MAX_SELECTION } from '@/lib/gitlab/api';
 import { INSTANCE_PARAM, parseSelection, SELECTION_PARAM } from '@/lib/selection';
@@ -38,9 +38,25 @@ function setParam(url: URL, name: string): Set<string> | undefined {
   return new Set(values);
 }
 
+/** JSON quoting preserves even team keys containing an unpaired UTF-16 surrogate. */
+function teamParam(q: URLSearchParams, name: string): string {
+  const value = q.get(name);
+  if (value === null) return '';
+  const error = new BadRequest(`Invalid ${name}.`);
+  if (value.length > 6 * PEOPLE_LIMITS.teamName + 16) throw error;
+  let key: unknown;
+  try {
+    key = JSON.parse(value);
+  } catch {
+    throw error;
+  }
+  if (typeof key !== 'string') throw error;
+  return key;
+}
+
 /**
  * `GET ?i=<instance>&p=<id>:<branch>&p=...&by=person|team|identity|language|project|group&top=1..8
- * &bucket=auto|day|week|month&from=YYYY-MM-DD&to=YYYY-MM-DD&lang=..&project=<id>&group=<path>`:
+ * &bucket=auto|day|week|month&from=YYYY-MM-DD&to=YYYY-MM-DD&lang=..&project=<id>&group=<path>&team=<key>&teamLevel=<key>`:
  * the aggregated dashboard of the selection. Every project passes the access check with the
  * viewer's token first (bounded concurrency, one deadline for all); a refused project is left out
  * of the data and reported in `projects`, never counted silently. People and teams are the
@@ -59,7 +75,10 @@ export function GET(request: Request): Promise<Response> {
     const from = dayParam(q.get('from'), 'from');
     const to = dayParam(q.get('to'), 'to');
     const projectValues = setParam(url, 'project');
+    const team = teamParam(q, 'team');
+    const teamLevel = teamParam(q, 'teamLevel');
     const filters = {
+      team,
       languages: setParam(url, 'lang'),
       groups: setParam(url, 'group'),
       projects: projectValues && new Set([...projectValues].map((v) => positiveInt(v, 'project'))),
@@ -103,19 +122,18 @@ export function GET(request: Request): Promise<Response> {
             status: readyStatus(analysis),
           };
         });
-        const data =
-          cubes.length === 0
-            ? null
-            : aggregate(cubes, {
-                groupBy: by,
-                bucket,
-                top,
-                period: from === null && to === null ? null : [from ?? -Infinity, to ?? Infinity],
-                filters,
-                people: peopleResolver(
-                  readPeople(db, { instance: session.instance, userId: session.user.id }).doc,
-                ),
-              });
+        if (cubes.length === 0) return { projects, data: null };
+        const doc = readPeople(db, { instance: session.instance, userId: session.user.id }).doc;
+        const data = aggregate(cubes, {
+          groupBy: by,
+          bucket,
+          top,
+          period: from === null && to === null ? null : [from ?? -Infinity, to ?? Infinity],
+          filters,
+          people: peopleResolver(doc),
+          teams: doc.teams,
+          teamLevel,
+        });
         return { projects, data };
       },
       { behavior: 'deferred' },

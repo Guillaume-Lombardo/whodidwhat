@@ -6,10 +6,11 @@ import {
   entitiesOf,
   MAX_SLOTS,
   OTHERS,
+  scopeDashboardTeams,
   stackedSeries,
   summaryRows,
 } from '../lib/dashboard-model';
-import { emptyPeopleDoc, groupIdentities, type PeopleDoc } from '../lib/people';
+import { emptyPeopleDoc, groupIdentities, type PeopleDoc, teamKey } from '../lib/people';
 import type { DashboardData } from '../lib/types';
 
 const DAY = 86_400_000;
@@ -174,7 +175,10 @@ describe('dashboard model', () => {
 describe('people and teams (read time)', () => {
   const doc = (): PeopleDoc => ({
     ...emptyPeopleDoc(),
-    teams: [{ name: 'Core' }, { name: 'Web' }],
+    teams: [
+      { name: 'Core', parent: null },
+      { name: 'Web', parent: null },
+    ],
     people: [
       {
         name: 'Duo',
@@ -208,6 +212,65 @@ describe('people and teams (read time)', () => {
       ['Web', 190],
       ['Core', 80],
     ]);
+  });
+
+  it('rolls up each level without losing rows and filters to a subtree in every grouping', () => {
+    const config = doc();
+    config.teams[1] = { name: 'Web', parent: 'Core' };
+    config.teams.push({ name: 'UI', parent: 'Web' });
+    config.people[2] = {
+      name: 'Three',
+      teams: ['UI'],
+      identities: [{ name: 'Person 3', email: 'p3@example.com' }],
+    };
+    const raw = sample(config);
+    const expected = [
+      {
+        level: '',
+        rows: [
+          ['Core', 340],
+          ['Unassigned', 210],
+        ],
+      },
+      {
+        level: teamKey('Core'),
+        rows: [
+          ['Web', 260],
+          ['Unassigned', 210],
+          ['Core (direct)', 80],
+        ],
+      },
+      {
+        level: teamKey('Web'),
+        rows: [
+          ['Unassigned', 210],
+          ['Web (direct)', 190],
+          ['Core (direct)', 80],
+          ['UI', 70],
+        ],
+      },
+    ];
+    for (const { level, rows } of expected) {
+      const data = scopeDashboardTeams(raw, level, '');
+      const entities = entitiesOf(data, 'team');
+      expect(entities.map(({ name, lines }) => [name, lines])).toEqual(rows);
+      const series = stackedSeries(data, 'team', entities, 8);
+      expect(
+        series[0]?.values.map((_, i) => series.reduce((sum, s) => sum + (s.values[i] ?? 0), 0)),
+      ).toEqual([100, 190, 270, 340, 400, 450, 490, 520, 540, 550]);
+      const summary = summaryRows(data, 'team', entities, 0, end(data));
+      expect(summary.reduce((sum, r) => sum + r.added, 0)).toBe(550);
+      expect(summary.reduce((sum, r) => sum + (r.commits ?? 0), 0)).toBe(10);
+    }
+    const filtered = scopeDashboardTeams(raw, teamKey('Core'), teamKey('Web'));
+    for (const dim of ['person', 'team', 'identity', 'language'] as const) {
+      const rows = summaryRows(filtered, dim, entitiesOf(filtered, dim), 0, end(filtered));
+      expect(rows.reduce((sum, row) => sum + row.lines, 0)).toBe(260);
+      expect(rows.reduce((sum, row) => sum + row.added, 0)).toBe(260);
+      expect(rows.reduce((sum, row) => sum + (row.commits ?? 0), 0)).toBe(
+        dim === 'language' ? 0 : 3,
+      );
+    }
   });
 
   it('keeps every total unchanged whatever the grouping', () => {

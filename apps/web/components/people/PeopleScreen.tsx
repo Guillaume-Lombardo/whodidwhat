@@ -14,7 +14,9 @@ import {
   peopleSuggestions,
   type PersonDoc,
   type Suggestion,
+  type TeamDoc,
 } from '@/lib/people';
+import { teamHierarchy, teamPathLabel } from '@/lib/team-hierarchy';
 import type { PeopleState, PeopleView, SeenIdentity } from '@/lib/people-api';
 import { whole } from '../dashboard/common';
 import { ApiError, apiFetch, isSessionEnded } from '../fetch-json';
@@ -240,7 +242,9 @@ export function PeopleScreen() {
     );
   const v = load.view;
   const teams = v.doc.teams;
-  const members = (team: string) => v.doc.people.filter((p) => p.teams.includes(team)).length;
+  const memberCounts = new Map<string, number>();
+  for (const p of v.doc.people)
+    for (const team of p.teams) memberCounts.set(team, (memberCounts.get(team) ?? 0) + 1);
   const looseSelected = chosen.filter((e) => e.kind === 'identity').length;
   const peopleSelected = chosen.length - looseSelected;
 
@@ -311,10 +315,12 @@ export function PeopleScreen() {
       )}
 
       <Teams
+        key={v.revision}
         teams={teams}
-        members={members}
+        members={(team) => memberCounts.get(team) ?? 0}
         busy={busy}
-        onCreate={(name) => void send({ op: 'createTeam', name })}
+        onCreate={(name, parent) => void send({ op: 'createTeam', name, parent })}
+        onMove={(team, parent) => void send({ op: 'moveTeam', team, parent })}
         onRename={(team, name) => void send({ op: 'renameTeam', team, name })}
         onDelete={(team) =>
           void send({ op: 'deleteTeam', team }, <>Team &ldquo;{team}&rdquo; deleted.</>)
@@ -597,6 +603,8 @@ function InlineForm({
   onSubmit,
   onCancel,
   bare = false,
+  children,
+  maxLength = 200,
 }: {
   label: string;
   initial: string;
@@ -604,6 +612,8 @@ function InlineForm({
   onSubmit: (value: string) => void;
   onCancel: () => void;
   bare?: boolean;
+  children?: ReactNode;
+  maxLength?: number;
 }) {
   const [value, setValue] = useState(initial);
   const go = (e: FormEvent) => {
@@ -624,10 +634,11 @@ function InlineForm({
         autoFocus
         aria-label={label}
         value={value}
-        maxLength={200}
+        maxLength={maxLength}
         onChange={(e) => setValue(e.target.value)}
         className="w-64 rounded-md border border-zinc-300 bg-white px-2.5 py-1 text-sm dark:border-zinc-700 dark:bg-zinc-950"
       />
+      {children}
       <Button type="submit" variant="primary" disabled={!value.trim()}>
         {submit}
       </Button>
@@ -748,81 +759,169 @@ function Teams({
   members,
   busy,
   onCreate,
+  onMove,
   onRename,
   onDelete,
 }: {
-  teams: { name: string }[];
+  teams: TeamDoc[];
   members: (team: string) => number;
   busy: boolean;
-  onCreate: (name: string) => void;
+  onCreate: (name: string, parent: string | null) => void;
+  onMove: (team: string, parent: string | null) => void;
   onRename: (team: string, name: string) => void;
   onDelete: (team: string) => void;
 }) {
-  const [adding, setAdding] = useState(false);
-  const [renaming, setRenaming] = useState<string | null>(null);
+  const [editing, setEditing] = useState<{
+    kind: 'create' | 'rename' | 'move';
+    team: string | null;
+  } | null>(null);
+  const [parent, setParent] = useState<string | null>(null);
+  const options = [...teamHierarchy(teams).values()];
+  const childrenOf = new Map<string | null, TeamDoc[]>();
+  for (const team of teams) {
+    const children = childrenOf.get(team.parent) ?? [];
+    children.push(team);
+    childrenOf.set(team.parent, children);
+  }
+
+  const create = (under: string | null) => {
+    setParent(under);
+    setEditing({ kind: 'create', team: under });
+  };
+  const cancel = () => setEditing(null);
+  const parentField = (label: string, team?: string) => (
+    <select
+      aria-label={label}
+      className="max-w-64 rounded-md border border-zinc-300 bg-white px-2 py-1 text-sm dark:border-zinc-700 dark:bg-zinc-950"
+      value={parent ?? ''}
+      onChange={(e) => setParent(e.target.value || null)}
+    >
+      <option value="">Top level</option>
+      {options
+        .filter((t) => t.name !== team)
+        .map((t) => (
+          <option key={t.key} value={t.name}>
+            {teamPathLabel(t.path)}
+          </option>
+        ))}
+    </select>
+  );
+  const renderTeams = (under: string | null): ReactNode =>
+    (childrenOf.get(under) ?? []).map((t) => {
+      const current = editing?.team === t.name ? editing.kind : null;
+      const n = members(t.name);
+      return (
+        <li key={t.name}>
+          <div className="flex flex-wrap items-center gap-2 rounded-lg border border-zinc-200 px-2.5 py-1 text-sm dark:border-zinc-700">
+            <span className="font-medium">{t.name}</span>
+            <span className="mr-auto text-xs text-zinc-500">{count(n, 'person', 'people')}</span>
+            <Button
+              variant="ghost"
+              disabled={busy}
+              aria-label={`Add sub-team to ${t.name}`}
+              onClick={() => create(t.name)}
+            >
+              Add sub-team
+            </Button>
+            <Button
+              variant="ghost"
+              disabled={busy}
+              aria-label={`Move team ${t.name}`}
+              onClick={() => {
+                setParent(t.parent);
+                setEditing({ kind: 'move', team: t.name });
+              }}
+            >
+              Move
+            </Button>
+            <Button
+              variant="ghost"
+              disabled={busy}
+              aria-label={`Rename team ${t.name}`}
+              onClick={() => setEditing({ kind: 'rename', team: t.name })}
+            >
+              Rename
+            </Button>
+            <button
+              className="text-xs text-red-600 hover:underline dark:text-red-400"
+              disabled={busy}
+              aria-label={`Delete team ${t.name}`}
+              onClick={() => {
+                cancel();
+                onDelete(t.name);
+              }}
+            >
+              Delete
+            </button>
+          </div>
+          {current === 'rename' && (
+            <InlineForm
+              bare
+              label={`New name for team ${t.name}`}
+              initial={t.name}
+              maxLength={PEOPLE_LIMITS.teamName}
+              submit="Save name"
+              onCancel={cancel}
+              onSubmit={(name) => {
+                cancel();
+                onRename(t.name, name);
+              }}
+            />
+          )}
+          {current === 'move' && (
+            <form
+              className="flex flex-wrap items-center gap-2 py-1"
+              onSubmit={(e) => {
+                e.preventDefault();
+                cancel();
+                onMove(t.name, parent);
+              }}
+            >
+              {parentField(`New parent for ${t.name}`, t.name)}
+              <Button type="submit" variant="primary" disabled={busy || parent === t.parent}>
+                Move team
+              </Button>
+              <Button variant="ghost" onClick={cancel}>
+                Cancel
+              </Button>
+            </form>
+          )}
+          {childrenOf.has(t.name) && (
+            <ul className="ml-3 mt-1 space-y-1 border-l border-zinc-200 pl-3 sm:ml-5 dark:border-zinc-700">
+              {renderTeams(t.name)}
+            </ul>
+          )}
+        </li>
+      );
+    });
   return (
     <Card>
       <div className="flex items-center justify-between gap-3 border-b border-zinc-200 px-4 py-3 dark:border-zinc-800">
         <h2 className="text-sm font-semibold">Teams</h2>
-        <Button variant="ghost" disabled={busy} onClick={() => setAdding(true)}>
+        {teams.length > 0 && (
+          <span className="mr-auto text-xs text-zinc-500">Direct memberships</span>
+        )}
+        <Button variant="ghost" disabled={busy} onClick={() => create(null)}>
           New team
         </Button>
       </div>
-      {adding && (
+      {editing?.kind === 'create' && (
         <InlineForm
           label="Team name"
           initial=""
+          maxLength={PEOPLE_LIMITS.teamName}
           submit="Create"
-          onCancel={() => setAdding(false)}
+          onCancel={cancel}
           onSubmit={(name) => {
-            setAdding(false);
-            onCreate(name);
+            cancel();
+            onCreate(name, parent);
           }}
-        />
+        >
+          {parentField('Parent team')}
+        </InlineForm>
       )}
-      <ul className="flex flex-wrap gap-2 px-4 py-3" data-testid="teams">
-        {teams.map((t) =>
-          renaming === t.name ? (
-            <li key={t.name}>
-              <InlineForm
-                bare
-                label={`New name for team ${t.name}`}
-                initial={t.name}
-                submit="Rename"
-                onCancel={() => setRenaming(null)}
-                onSubmit={(name) => {
-                  setRenaming(null);
-                  onRename(t.name, name);
-                }}
-              />
-            </li>
-          ) : (
-            <li
-              key={t.name}
-              className="flex items-center gap-2 rounded-lg border border-zinc-200 px-2.5 py-1 text-sm dark:border-zinc-700"
-            >
-              <span className="font-medium">{t.name}</span>
-              <span className="text-xs text-zinc-500">
-                {members(t.name)} {members(t.name) === 1 ? 'person' : 'people'}
-              </span>
-              <button
-                className="text-xs text-indigo-600 hover:underline dark:text-indigo-400"
-                disabled={busy}
-                onClick={() => setRenaming(t.name)}
-              >
-                Rename
-              </button>
-              <button
-                className="text-xs text-red-600 hover:underline dark:text-red-400"
-                disabled={busy}
-                aria-label={`Delete team ${t.name}`}
-                onClick={() => onDelete(t.name)}
-              >
-                Delete
-              </button>
-            </li>
-          ),
-        )}
+      <ul className="space-y-1 px-4 py-3" data-testid="teams">
+        {renderTeams(null)}
         {teams.length === 0 && (
           <li className="text-sm text-zinc-500">
             No teams yet. Select people or identities below and choose &ldquo;Assign to
@@ -875,7 +974,7 @@ function ImportForm({
     e.preventDefault();
     if (!file) return;
     if (file.size > MAX_IMPORT_BYTES) {
-      onError(new ApiError(413, 'too_large', 'The file is larger than 1 MB.'));
+      onError(new ApiError(413, 'too_large', 'The file exceeds the import size limit.'));
       return;
     }
     setBusy(true);
@@ -930,6 +1029,7 @@ function ImportForm({
 
 function ImportSummary({ report, changed }: { report: ImportReport; changed: boolean }) {
   const conflicts = report.conflicts.length + report.moreConflicts;
+  const parentConflicts = report.parentConflicts.length + report.moreParentConflicts;
   return (
     <span data-testid="import-report">
       {report.mode === 'replace' ? 'Replaced' : 'Imported'}: {report.teamsAdded} teams added,{' '}
@@ -945,6 +1045,20 @@ function ImportSummary({ report, changed }: { report: ImportReport; changed: boo
             .map((c) => `${c.identity.email} (kept in ${c.keptIn}, not ${c.ignoredFrom})`)
             .join('; ')}
           {conflicts > 5 && '…'}
+        </>
+      )}
+      {parentConflicts > 0 && (
+        <>
+          {' '}
+          Kept existing parents for {count(parentConflicts, 'team', 'teams')}.{' '}
+          {report.parentConflicts
+            .slice(0, 5)
+            .map(
+              (c) =>
+                `${c.team} (kept ${c.keptParent ?? 'top level'}, imported ${c.ignoredParent ?? 'top level'})`,
+            )
+            .join('; ')}
+          {parentConflicts > 5 && '…'}
         </>
       )}
       {report.peopleSkipped > 0 &&

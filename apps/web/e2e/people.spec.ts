@@ -98,8 +98,41 @@ test.describe('people & teams', () => {
       buffer: Buffer.from('{"format":"whodidwhat-people","version":9,"teams":[],"people":[]}'),
     });
     await page.getByRole('button', { name: 'Import', exact: true }).click();
-    await expect(page.getByText('version: must be 1 (the only version supported)')).toBeVisible();
+    await expect(page.getByText('version: must be 1 or 2')).toBeVisible();
     await page.getByRole('button', { name: 'Cancel' }).click();
+
+    await page.getByRole('button', { name: 'New team' }).click();
+    await page.getByRole('textbox', { name: 'Team name' }).fill('Engineering');
+    await page.getByRole('button', { name: 'Create', exact: true }).click();
+    await page.getByRole('button', { name: 'Add sub-team to Engineering' }).click();
+    await page.getByRole('button', { name: 'Undo last change' }).click();
+    await expect(page.getByRole('combobox', { name: 'Parent team' })).toHaveCount(0);
+    await page.getByRole('button', { name: 'New team' }).click();
+    await page.getByRole('textbox', { name: 'Team name' }).fill('Engineering');
+    await page.getByRole('button', { name: 'Create', exact: true }).click();
+    await page.getByRole('button', { name: 'Add sub-team to Engineering' }).click();
+    await expect(page.getByRole('combobox', { name: 'Parent team' })).toHaveValue('Engineering');
+    await page.getByRole('textbox', { name: 'Team name' }).fill('Frontend');
+    await page.getByRole('button', { name: 'Create', exact: true }).click();
+    const engineering = teams.locator(':scope > li').filter({ hasText: 'Engineering' });
+    await expect(engineering.getByText('Frontend', { exact: true })).toBeVisible();
+
+    await page.getByRole('button', { name: 'Move team Core', exact: true }).click();
+    await page.getByRole('combobox', { name: 'New parent for Core' }).selectOption('Engineering');
+    await page.getByRole('button', { name: 'Move team', exact: true }).click();
+    await expect(engineering.getByText('Core', { exact: true })).toBeVisible();
+
+    await page.getByRole('button', { name: 'Move team Engineering', exact: true }).click();
+    await page.getByRole('combobox', { name: 'New parent for Engineering' }).selectOption('Core');
+    await page.getByRole('button', { name: 'Move team', exact: true }).click();
+    await expect(page.getByRole('alert').filter({ hasText: 'parent cycle' })).toBeVisible();
+    await expect(engineering.getByText('Core', { exact: true })).toBeVisible();
+
+    await page.getByRole('checkbox', { name: 'Select person Alice M.' }).click();
+    await page.getByRole('button', { name: 'Assign to team…' }).click();
+    await page.getByRole('combobox', { name: /^Team/ }).fill('Frontend');
+    await page.getByRole('button', { name: 'Assign', exact: true }).click();
+    await expect(list.getByText('Frontend · main')).toBeVisible();
 
     // Combined dashboard: by person (aliases applied) and by team.
     await page.goto(COMBINED);
@@ -108,16 +141,46 @@ test.describe('people & teams', () => {
     await expect(table.getByText('Alice MARTIN', { exact: true })).toHaveCount(0);
     const total = await table.locator('tfoot td').nth(1).textContent();
     await page.getByRole('radio', { name: 'Teams' }).click();
+    await expect(table.getByText('Engineering', { exact: true })).toBeVisible();
+    await page.getByRole('combobox', { name: 'Team level' }).selectOption({ label: 'Engineering' });
     await expect(table.getByText('Core', { exact: true })).toBeVisible();
+    await expect(table.getByText('Frontend', { exact: true })).toBeVisible();
     await expect(table.getByText('Unassigned', { exact: true })).toBeVisible();
     await expect(table.locator('tfoot td').nth(1)).toHaveText(total ?? '');
+    await page
+      .getByRole('combobox', { name: 'Filter by team' })
+      .selectOption({ label: 'Engineering' });
+    await expect(table.getByText('Unassigned', { exact: true })).toHaveCount(0);
+    await expect(table.getByText('Frontend', { exact: true })).toBeVisible();
     await page.getByRole('radio', { name: 'Identities' }).click();
     await expect(table.getByText('Alice MARTIN', { exact: true })).toBeVisible();
+
+    // A changed configuration can remove the selected team while the dashboard is open.
+    await page.getByRole('radio', { name: 'Teams' }).click();
+    await expect(table.getByText('Frontend', { exact: true })).toBeVisible();
+    const rename = async (team: string, name: string) => {
+      const current = await page.request.get(`${BASE}/api/people`);
+      const { owner, revision } = (await current.json()) as { owner: string; revision: number };
+      const response = await page.request.post(`${BASE}/api/people`, {
+        headers: { origin: new URL(page.url()).origin },
+        data: { owner, revision, op: 'renameTeam', team, name },
+      });
+      expect(response.ok()).toBe(true);
+    };
+    await rename('Engineering', 'Platform');
+    await page.getByRole('radio', { name: 'Week', exact: true }).click();
+    await expect(page.getByRole('combobox', { name: 'Filter by team' })).toHaveValue('');
+    await expect(page.getByRole('combobox', { name: 'Team level' })).toHaveValue('');
+    await expect(table.getByText('Platform', { exact: true })).toBeVisible();
+    await expect(table.locator('tfoot td').nth(1)).toHaveText(total ?? '');
+    await rename('Platform', 'Engineering');
 
     // Single-project dashboard too.
     await page.goto(`${BASE}/dashboard?p=111:develop`);
     await page.getByRole('radio', { name: 'Teams' }).click();
-    await expect(page.getByTestId('summary').getByText('Core', { exact: true })).toBeVisible();
+    await expect(table.getByText('Engineering', { exact: true })).toBeVisible();
+    await page.getByRole('combobox', { name: 'Team level' }).selectOption({ label: 'Engineering' });
+    await expect(table.getByText('Frontend', { exact: true })).toBeVisible();
   });
 });
 
