@@ -12,6 +12,7 @@
     "format": "prettier --write .",
     "typecheck": "pnpm -r run typecheck",
     "test": "pnpm -r run test",
+    "test:e2e": "pnpm --filter @whodidwhat/web test:e2e",
     "test:engine:image": "docker build --target engine-test -t whodidwhat-engine-test -f apps/worker/Dockerfile . && docker run --rm whodidwhat-engine-test"
   },
   "devDependencies": {

@@ -84,14 +84,24 @@ documented and versioned rules, not enterprise-critical. Repos < 10k commits eac
   after 15 min; a read miss refreshes the branch head once. Everything analysis-related purged after 7 days.
 
 ## 3. Security
-- **Instance allowlist** `GITLAB_ALLOWED_HOSTS` (default: host of `GITLAB_DEFAULT_URL`); HTTPS only
-  (http only with an explicit dev flag); no HTTP redirects followed; git
+- **Instance allowlist** `GITLAB_ALLOWED_HOSTS` (hosts or base URLs; default: `GITLAB_DEFAULT_URL`);
+  an instance is a normalized base URL (scheme, host, port, optional sub-path), matched exactly;
+  HTTPS only (http only with `WDW_ALLOW_HTTP_GITLAB=true`, tests and local development); no HTTP redirects followed
+  (the API client uses `redirect: 'manual'` and reports a redirect as an error); git
   `http.followRedirects=false`, `GIT_ALLOW_PROTOCOL=https`. **Clone URL built from the allowed
   host + project path, never taken from API responses (`http_url_to_repo`).**
-- **Token:** AEAD-encrypted httpOnly cookie, `Secure`, `SameSite=Lax`, short TTL; Origin check on
-  mutations; never logged. Scopes from `GET /personal_access_tokens/self` (graceful fallback);
+- **Token:** AEAD-encrypted httpOnly cookie (JWE `dir` + A256GCM, key = HKDF of the mandatory
+  `SESSION_SECRET`, ≥ 32 characters, start refused otherwise), `Secure` (dropped only by the local
+  development flag `WDW_INSECURE_COOKIE`), `SameSite=Lax`, 8 h TTL; Origin check on mutations (`Origin` host = `X-Forwarded-Host` /
+  `Host`, scheme = `X-Forwarded-Proto` when present, `Sec-Fetch-Site` same-origin when sent);
+  never logged. Scopes from `GET /personal_access_tokens/self` (graceful fallback);
   required `read_api` + `read_repository` (fine-grained PAT equivalents incl. code download),
   verified in lot 2.
+- **Sign-in throttling:** in-memory limit on `POST /api/session` (10/min per client, 30/min overall;
+  client = `X-Forwarded-For` entry behind `WDW_TRUSTED_PROXY_HOPS` trusted proxies, one shared
+  budget otherwise); git code-download probe on at most 3 repositories, sent as the token's user,
+  answers cached 5 min by HMAC(token); 20 s overall deadline per sign-in and per GitLab-backed
+  route. Deployments whitelist the server IP in GitLab's Rack::Attack `git_basic_auth`.
 - **Web → worker:** compose-internal network, `WORKER_INTERNAL_SECRET`; token in request body, in
   memory for the clone only, wiped after.
 - **Clone hygiene:** `git clone --bare --single-branch --branch <b> --no-tags`, no LFS, no submodules;
@@ -118,7 +128,9 @@ documented and versioned rules, not enterprise-critical. Repos < 10k commits eac
   not at build: the web image is built with a placeholder `basePath` that the entrypoint rewrites
   (strict validation: empty or `/segment(/segment)*` in `[A-Za-z0-9._-]`, no trailing slash), so one
   published image serves any sub-path. Pages, assets, API routes, healthcheck and redirects live
-  under it. The session cookie (lot 2) gets `Path=<BASE_PATH>/`; Origin checks and redirects take
+  under it. The session cookie (lot 2) gets `Path=<BASE_PATH>` (`/` at the root): RFC 6265 path
+  matching scopes it to `<BASE_PATH>` and `<BASE_PATH>/…` only (never `<BASE_PATH>x`), and a
+  trailing slash would keep it from the home page, served at `<BASE_PATH>` without one; Origin checks and redirects take
   `BASE_PATH` into account. The worker is internal and unaffected.
 
 ## 5. Aliases & teams
@@ -130,7 +142,9 @@ documented and versioned rules, not enterprise-critical. Repos < 10k commits eac
 ## 6. UX
 1. Login: instance (from allowlist) + token; detected scopes shown.
 2. Selection: searchable group/project tree (server-side search, pagination); group check selects its
-   projects; per project status; branch selector (default branch preselected).
+   projects; per project status; branch selector (default branch preselected). The selection lives
+   in the URL (`?p=<project id>:<branch>`, at most 200 projects) to be shared; each viewer re-reads
+   it with their own token.
 3. Dashboard: stacked area of surviving lines over time; group by person / team / language /
    project; cross filters; period zoom; summary table; churn chart below (time mode).
 4. Aliases & teams screen.

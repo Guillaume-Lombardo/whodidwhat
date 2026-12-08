@@ -1,11 +1,20 @@
+@import 'tailwindcss';
+
+/* Theme: explicit choice on <html data-theme>, set before paint by the inline script in layout. */
+@custom-variant dark (&:where([data-theme='dark'], [data-theme='dark'] *));
+
 :root {
-  color-scheme: light dark;
-  font-family: system-ui, sans-serif;
+  color-scheme: light;
+}
+:root[data-theme='dark'] {
+  color-scheme: dark;
 }
 
-body {
-  margin: 0;
-  padding: 2rem 1rem;
-  max-width: 48rem;
-  margin-inline: auto;
+@layer base {
+  body {
+    @apply min-h-dvh bg-zinc-50 text-zinc-900 antialiased dark:bg-zinc-950 dark:text-zinc-100;
+  }
+  :focus-visible {
+    @apply outline-2 outline-offset-2 outline-indigo-500;
+  }
 }

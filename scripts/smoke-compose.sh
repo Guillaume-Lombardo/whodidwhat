@@ -1,10 +1,16 @@
 #!/usr/bin/env bash
 # Starts the compose stack and checks it at the root and under a sub-path (BASE_PATH):
-# both services healthy, home page, one _next asset, health route and trailing-slash redirect.
+# both services healthy, sign-in page, one _next asset, health route, trailing-slash redirect,
+# Origin and allowlist checks on sign-in; and that the web image refuses to start without
+# SESSION_SECRET.
 # Usage: scripts/smoke-compose.sh [--no-build]   (COMPOSE_PROJECT_NAME and WDW_WEB_PORT honoured)
 set -euo pipefail
 cd "$(dirname "$0")/.."
 export COMPOSE_PROJECT_NAME="${COMPOSE_PROJECT_NAME:-whodidwhat-smoke}"
+# Throwaway configuration: no GitLab is contacted by the checks below.
+SESSION_SECRET="${SESSION_SECRET:-$(head -c 48 /dev/urandom | base64 | tr -d '\n')}"
+export SESSION_SECRET
+export GITLAB_DEFAULT_URL="${GITLAB_DEFAULT_URL:-https://gitlab.example.com}"
 port="${WDW_WEB_PORT:-3000}"
 base_url="http://127.0.0.1:${port}"
 
@@ -23,7 +29,7 @@ check() {
     [ "$state" = healthy ]
   done
   html="$(curl -fsSL "${base_url}${bp}/")"
-  grep -q '<h1>whodidwhat</h1>' <<<"$html"
+  grep -q 'Sign in with a GitLab token' <<<"$html"
   assets="$(grep -oE "\"${bp}/_next/static/[^\"]+\.(js|css)\"" <<<"$html" | tr -d '"' | sort -u)"
   [ -n "$assets" ] || { echo "no ${bp}/_next asset in the page"; exit 1; }
   for asset in $assets; do curl -fsS -o /dev/null "${base_url}${asset}"; done
@@ -33,6 +39,16 @@ check() {
   echo "same uid for worker and web: ${uids%%:*}"
   curl -fsS "${base_url}${bp}/api/health" | grep -q '"status":"ok"'
   echo "health ok"
+  api="${base_url}${bp}/api/session"
+  code="$(curl -s -o /dev/null -w '%{http_code}' -X POST -H 'Content-Type: application/json' \
+    --data '{"token":"glpat-smoke-test-000"}' "$api")"
+  [ "$code" = 403 ] || { echo "sign-in without Origin answered ${code}, expected 403"; exit 1; }
+  body="$(curl -s -X POST -H 'Content-Type: application/json' -H "Origin: ${base_url}" \
+    --data '{"instance":"https://evil.example.com","token":"glpat-smoke-test-000"}' "$api")"
+  grep -q '"instance_not_allowed"' <<<"$body" || { echo "unexpected sign-in answer: ${body}"; exit 1; }
+  code="$(curl -s -o /dev/null -w '%{http_code}' "${base_url}${bp}/api/gitlab/groups")"
+  [ "$code" = 401 ] || { echo "groups without session answered ${code}, expected 401"; exit 1; }
+  echo "sign-in: Origin enforced, allowlist enforced, GitLab routes need a session"
   if [ -n "$bp" ]; then
     code="$(curl -s -o /dev/null -w '%{http_code}' "${base_url}/")"
     [ "$code" = 404 ] || { echo "root answered ${code}, expected 404"; exit 1; }
@@ -41,6 +57,20 @@ check() {
     echo "root 404 and ${bp}/ redirects to ${bp}"
   fi
 }
+
+echo "== web refuses to start without SESSION_SECRET"
+set +e
+nosecret="${COMPOSE_PROJECT_NAME}-no-secret"
+out="$(timeout 60 docker run --rm --name "$nosecret" -e GITLAB_DEFAULT_URL=https://gitlab.example.com \
+  whodidwhat-web:local 2>&1)"
+status=$?
+docker rm -f "$nosecret" >/dev/null 2>&1
+set -e
+[ "$status" -ne 0 ] && grep -q 'SESSION_SECRET' <<<"$out" || {
+  echo "expected a refusal, got exit ${status}: ${out}"
+  exit 1
+}
+echo "refused (exit ${status}): $(grep -m1 SESSION_SECRET <<<"$out")"
 
 check ""
 check "/whodidwhat"
