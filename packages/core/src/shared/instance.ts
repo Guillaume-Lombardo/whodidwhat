@@ -29,7 +29,7 @@ export function normalizeInstanceUrl(input: string, allowHttp: boolean): string 
   try {
     url = new URL(SCHEME.test(raw) ? raw : `https://${raw}`);
   } catch {
-    throw new InstanceError('invalid_instance', `"${raw}" is not a valid GitLab instance URL.`);
+    throw new InstanceError('invalid_instance', 'The GitLab instance URL is not valid.');
   }
   if (url.protocol === 'http:') {
     if (!allowHttp) {

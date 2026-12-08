@@ -192,6 +192,7 @@ and expire after 7 days anyway). Each user can also export their own with *Expor
 ```sh
 docker compose exec -T worker node -e "new (require('node:sqlite').DatabaseSync)('/data/whodidwhat.sqlite',{readOnly:true}).exec(\"VACUUM INTO '/data/backup.sqlite'\")"
 docker compose cp worker:/data/backup.sqlite "./whodidwhat-$(date +%F).sqlite"
+chmod 600 "./whodidwhat-$(date +%F).sqlite"   # it holds names and email addresses
 docker compose exec -T worker rm /data/backup.sqlite
 ```
 
@@ -254,7 +255,8 @@ and `X-Content-Type-Options: nosniff`; add HSTS at the proxy if you want it.
 Examples, runnable as compose overlays: the proxy joins the compose network and reaches
 `web:3000`, the web port stays on the host's loopback, and the overlay sets
 `BASE_PATH=/whodidwhat` and `WDW_TRUSTED_PROXY_HOPS=1` unless `.env` sets them. HSTS lines are
-included, commented out. None of them gets access to the Docker socket.
+included, commented out: uncomment them once HTTPS works for the whole host (browsers then
+refuse plain http for it). None of them gets access to the Docker socket.
 
 | Proxy | Files | Run |
 |---|---|---|
