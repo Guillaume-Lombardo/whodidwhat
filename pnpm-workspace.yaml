@@ -1,0 +1,28 @@
+packages:
+  - packages/*
+  - apps/*
+minimumReleaseAgeExclude:
+  - '@next/env@16.5.1'
+  - '@next/swc-darwin-arm64@16.5.1'
+  - '@next/swc-darwin-x64@16.5.1'
+  - '@next/swc-linux-arm64-gnu@16.5.1'
+  - '@next/swc-linux-arm64-musl@16.5.1'
+  - '@next/swc-linux-x64-gnu@16.5.1'
+  - '@next/swc-linux-x64-musl@16.5.1'
+  - '@next/swc-win32-arm64-msvc@16.5.1'
+  - '@next/swc-win32-x64-msvc@16.5.1'
+  - '@typescript-eslint/eslint-plugin@8.75.0'
+  - '@typescript-eslint/parser@8.75.0'
+  - '@typescript-eslint/project-service@8.75.0'
+  - '@typescript-eslint/scope-manager@8.75.0'
+  - '@typescript-eslint/tsconfig-utils@8.75.0'
+  - '@typescript-eslint/type-utils@8.75.0'
+  - '@typescript-eslint/types@8.75.0'
+  - '@typescript-eslint/typescript-estree@8.75.0'
+  - '@typescript-eslint/utils@8.75.0'
+  - '@typescript-eslint/visitor-keys@8.75.0'
+  - next@16.5.1
+  - typescript-eslint@8.75.0
+onlyBuiltDependencies:
+  - esbuild
+  - sharp
