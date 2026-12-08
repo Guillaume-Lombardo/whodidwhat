@@ -46,6 +46,8 @@ const S3 = '3'.repeat(40);
 let fake: FakeGitLab;
 let worker: Server;
 const workerCalls: { path: string; body: Record<string, unknown>; auth: string | undefined }[] = [];
+/** Answer of the fake worker to `POST /jobs`. */
+let jobsReply = { status: 202, body: '{}' };
 let dir: string;
 let db: Db;
 let r: {
@@ -65,8 +67,9 @@ beforeAll(async () => {
   worker = createServer((req, res) => {
     void readBody(req).then((body) => {
       workerCalls.push({ path: req.url ?? '', body, auth: req.headers.authorization });
-      res.writeHead(req.url === '/jobs' ? 202 : 200, { 'content-type': 'application/json' });
-      res.end('{}');
+      const reply = req.url === '/jobs' ? jobsReply : { status: 200, body: '{}' };
+      res.writeHead(reply.status, { 'content-type': 'application/json' });
+      res.end(reply.body);
     });
   });
   await new Promise<void>((resolve) => worker.listen(0, '127.0.0.1', resolve));
@@ -100,6 +103,7 @@ beforeEach(() => {
   resetRateLimits();
   resetAccessCache();
   workerCalls.length = 0;
+  jobsReply = { status: 202, body: '{}' };
   db.$client.exec('delete from jobs; delete from analyses;');
   for (const id of [101, 111]) {
     setProjectAccess(GOOD, id, true);
@@ -416,5 +420,19 @@ describe('POST /api/analyses', () => {
     const res = await launch(cookie, { projectId: 101, branch: 'main' });
     expect(await res.json()).toMatchObject({ state: 'ready', sha: S1 });
     expect(workerCalls.filter((c) => c.path === '/jobs')).toEqual([]);
+  });
+
+  it('sends a queued head to the worker again (it joins per requester) and reports retry caps', async () => {
+    const cookie = await cookieFor(GOOD);
+    setBranchHead(101, 'main', S1);
+    job(101, 'main', S1, 'queued', 1); // maybe another user's job, with a token that may fail
+    expect((await launch(cookie, { projectId: 101, branch: 'main' })).status).toBe(200);
+    expect(workerCalls.find((c) => c.path === '/jobs')?.body).toMatchObject({ token: GOOD });
+    jobsReply = { status: 429, body: '{"error":"busy_retries"}' };
+    const res = await launch(cookie, { projectId: 101, branch: 'main' });
+    expect(res.status).toBe(429);
+    expect(await res.json()).toMatchObject({
+      error: { code: 'worker_busy', message: expect.stringContaining('retried') as string },
+    });
   });
 });

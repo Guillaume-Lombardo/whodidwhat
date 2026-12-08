@@ -8,13 +8,14 @@ import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 import { CloneError, type hardenedClone } from '../src/clone.js';
 import {
   CURRENT_RULES_HASH,
+  FAILURE_COOLDOWN_MS,
   JobQueue,
   type JobRequest,
   QueueFull,
   type QueueOptions,
 } from '../src/queue.js';
 import type { runAnalysis } from '../src/runner.js';
-import { Store, SUPERSEDED_TTL_MS } from '../src/store.js';
+import { JOB_RETENTION_MS, Store, SUPERSEDED_TTL_MS } from '../src/store.js';
 import { ALGO_VERSION } from '@whodidwhat/core/db';
 
 const SHA_A = 'a'.repeat(40);
@@ -90,7 +91,7 @@ describe('job queue', () => {
     await rm(dir, { recursive: true, force: true });
   });
 
-  it('deduplicates requests with the same key and clones once', async () => {
+  it('deduplicates requests with the same key and requester, and clones once', async () => {
     const release = gate();
     let clones = 0;
     const clone: typeof hardenedClone = async (req, opts) => {
@@ -102,20 +103,83 @@ describe('job queue', () => {
     const q = makeQueue({ clone });
     await q.start();
     const first = q.enqueue(request());
-    const second = q.enqueue(request({ token: 'glpat-another-users-token-02', username: 'bob' }));
-    expect(second).toMatchObject({ jobId: first.jobId, deduplicated: true });
+    expect(q.enqueue(request())).toMatchObject({ jobId: first.jobId, deduplicated: true });
+    // Another user never joins Alice's clone (her token may be refused where Bob's works)...
+    const bob = q.enqueue(request({ token: 'glpat-another-users-token-02', username: 'bob' }));
+    expect(bob).toMatchObject({ deduplicated: false });
+    expect(bob.jobId).not.toBe(first.jobId);
     const other = q.enqueue(request({ branch: 'dev', expectedSha: SHA_B }));
     expect(other.jobId).not.toBe(first.jobId);
     release.open();
     await q.whenIdle();
-    expect(clones).toBe(2);
+    expect(clones).toBe(3);
     expect(jobRow(first.jobId)).toMatchObject({ state: 'done', phase: 'done', sha: SHA_A });
-    expect(store.count('jobs')).toBe(2);
+    // ...but both clones of the same sha share one analysis.
+    expect(jobRow(bob.jobId)?.analysisId).toBe(jobRow(first.jobId)?.analysisId);
+    expect(store.count('jobs')).toBe(3);
     // Once published, the same request is answered from the stored analysis, without a clone.
     const again = q.enqueue(request());
     expect(again).toMatchObject({ state: 'done', deduplicated: false });
     expect(again.analysisId).toBe(jobRow(first.jobId)?.analysisId);
-    expect(clones).toBe(2);
+    expect(clones).toBe(3);
+  });
+
+  it('does not retry a permanent failure of the same head for a while, and caps retries per user', async () => {
+    let clones = 0;
+    let failure = new CloneError('repo_too_large');
+    const clone: typeof hardenedClone = () => {
+      clones++;
+      return Promise.reject(failure);
+    };
+    const q = makeQueue({ clone, maxRetriesPerUser: 2 });
+    await q.start();
+    const first = q.enqueue(request());
+    await q.whenIdle();
+    expect(jobRow(first.jobId)).toMatchObject({ state: 'failed', errorCode: 'repo_too_large' });
+    // Same head, any user: the failure is returned, nothing is cloned or recorded.
+    const again = q.enqueue(request({ username: 'bob', token: 'glpat-another-users-token-02' }));
+    expect(again).toMatchObject({ jobId: first.jobId, state: 'failed' });
+    expect(clones).toBe(1);
+    expect(store.count('jobs')).toBe(1);
+    // After the cooldown, a retry runs again.
+    db.update(jobs)
+      .set({ finishedAt: Date.now() - FAILURE_COOLDOWN_MS - 1 })
+      .where(eq(jobs.id, first.jobId))
+      .run();
+    // A failure a retry may fix (here, a refused token) is retried at once, up to the cap.
+    failure = new CloneError('clone_denied');
+    q.enqueue(request());
+    await q.whenIdle();
+    q.enqueue(request());
+    await q.whenIdle();
+    expect(clones).toBe(3);
+    expect(() => q.enqueue(request())).toThrow(
+      expect.objectContaining({ scope: 'retries' }) as Error,
+    );
+    // Bob has his own retry budget.
+    q.enqueue(request({ username: 'bob', token: 'glpat-another-users-token-02' }));
+    await q.whenIdle();
+    expect(clones).toBe(4);
+  });
+
+  it('expires a job that waits too long and forgets its token', async () => {
+    const release = gate();
+    const clone: typeof hardenedClone = async (req, opts) => {
+      await release.promise;
+      return { gitDir: join(opts.jobDir, 'repo.git'), sha: (req as JobRequest).expectedSha };
+    };
+    const q = makeQueue({ clone, concurrency: 1, maxQueueWaitMs: 30 });
+    await q.start();
+    q.enqueue(request());
+    const waiting = request({ expectedSha: SHA_B });
+    const { jobId } = q.enqueue(waiting);
+    await new Promise((r) => setTimeout(r, 60));
+    expect(jobRow(jobId)).toMatchObject({ state: 'failed', errorCode: 'expired' });
+    expect(waiting.token).toBe('');
+    // Expired, it is no longer active: the same request starts a new job.
+    expect(q.enqueue(request({ expectedSha: SHA_B })).jobId).not.toBe(jobId);
+    release.open();
+    await q.whenIdle();
   });
 
   it('caps the jobs waiting in all and active per user', async () => {
@@ -361,5 +425,24 @@ describe('store', () => {
     store.observeHead({ instance: INSTANCE, projectId: 7, branch: 'main', sha: SHA_A }, t0);
     store.observeHead({ instance: INSTANCE, projectId: 7, branch: 'main', sha: SHA_B }, t0 + 1);
     expect(db.select().from(analyses).where(eq(analyses.id, b)).get()?.supersededAt).toBeNull();
+  });
+
+  it('deletes jobs finished more than 7 days ago, never active ones', () => {
+    const t0 = 1_000_000_000;
+    const job = (id: string) => store.createJob({ id, ...key(SHA_A), expectedSha: SHA_A, now: t0 });
+    job('old-failed');
+    store.failJob('old-failed', 'clone_failed', 'x', t0);
+    job('recent-failed');
+    store.failJob('recent-failed', 'clone_failed', 'x', t0 + 1000);
+    job('queued');
+    expect(store.sweepJobs(t0 + JOB_RETENTION_MS + 1)).toBe(1);
+    expect(
+      db
+        .select({ id: jobs.id })
+        .from(jobs)
+        .all()
+        .map((r) => r.id)
+        .sort(),
+    ).toEqual(['queued', 'recent-failed']);
   });
 });

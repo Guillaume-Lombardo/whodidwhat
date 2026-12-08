@@ -101,8 +101,8 @@ export const POST = withOriginCheck((request: Request): Promise<Response> =>
     }
     const ref = { instance: session.instance, projectId, branch };
     const before = analysisStatus(db, ref, granted.headSha);
-    if (before.state === 'ready' || before.state === 'queued' || before.state === 'running')
-      return before;
+    // Queued or running jobs are joined by the worker, per requester (their token may fail).
+    if (before.state === 'ready') return before;
     // Clone URL built by the worker from the allowed instance and this path (never http_url_to_repo).
     const project = toProject(await client.get(`/projects/${String(projectId)}`));
     try {

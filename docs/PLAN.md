@@ -115,7 +115,8 @@ documented and versioned rules, not enterprise-critical. Repos < 10k commits eac
   after analysis and wiped at worker start; job timeout (`WDW_JOB_TIMEOUT_MINUTES`), clone size
   (`WDW_MAX_REPO_MB`) and free-space floor (`WDW_MIN_FREE_MB`) watched during the clone,
   concurrency 1–2 (`WDW_WORKER_CONCURRENCY`), at most 50 jobs waiting and 3 active per GitLab user
-  (429 beyond), container memory and PID limits in compose. A private CA is trusted with `WDW_GIT_CA_FILE`
+  (429 beyond), 15 min maximum wait in the queue (then `expired`, token dropped), permanent
+  failures of a head not retried for 15 min, 10 retries per user and hour, container memory and PID limits in compose. A private CA is trusted with `WDW_GIT_CA_FILE`
   (`GIT_SSL_CAINFO`), never by disabling verification.
 - **Access check on every read** of an analysis, status or progress:
   `GET /projects/:id/repository/branches/:branch` with the viewer's token. **Cached ~5 min keyed
@@ -132,8 +133,9 @@ documented and versioned rules, not enterprise-critical. Repos < 10k commits eac
   read-only; `busy_timeout` on both sides; rows written in short batched transactions while the
   analysis is `building`, published (`ready` + job `done`) in one transaction. **compose: same pinned UID/GID for both containers; web
   starts after worker is healthy (migrations done).**
-- Jobs: in-memory queue in the worker, status in SQLite, dedup by key; on worker start,
-  `queued`/`running` → `interrupted`.
+- Jobs: in-memory queue in the worker, status in SQLite, dedup by key and requester before the
+  clone, by analysed sha after it; on worker start, `queued`/`running` → `interrupted`; finished
+  jobs deleted after 7 days.
 - Charts: ECharts. One image per app + `compose.yaml` (Docker & Podman).
 - **No test hooks in production builds:** end-to-end tests serve a fake GitLab over HTTPS with a
   throwaway certificate and real repositories through `git http-backend`; the apps trust it

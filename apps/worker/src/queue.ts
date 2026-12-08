@@ -19,20 +19,38 @@ export interface JobRequest extends CloneRequest {
 
 export interface EnqueueResult {
   jobId: string;
-  /** `done`: an analysis of the expected sha already exists. */
-  state: 'queued' | 'running' | 'done';
+  /**
+   * `done`: an analysis of the expected sha already exists. `failed`: this head failed for a
+   * reason a retry cannot fix, less than FAILURE_COOLDOWN_MS ago; no new job.
+   */
+  state: 'queued' | 'running' | 'done' | 'failed';
   analysisId: number | null;
   /** Whether this request joined a job already queued or running. */
   deduplicated: boolean;
 }
 
-/** The queue refuses a new job: too many queued in all, or active for this user. */
+/** The queue refuses a new job: too many queued in all, active for this user, or retries. */
 export class QueueFull extends Error {
-  constructor(readonly scope: 'queue' | 'user') {
-    super(scope === 'queue' ? 'too many queued analyses' : 'too many analyses for this user');
+  constructor(readonly scope: 'queue' | 'user' | 'retries') {
+    super(`queue full (${scope})`);
     this.name = 'QueueFull';
   }
 }
+
+/** Failures that a retry of the same head cannot fix (whatever the requester's token). */
+const PERMANENT_FAILURES = new Set([
+  'invalid_request',
+  'protocol_refused',
+  'redirect',
+  'clone_not_found',
+  'branch_not_found',
+  'repo_too_large',
+  'timeout',
+  'analysis_failed',
+]);
+/** A permanent failure answers new requests for the same head this long. */
+export const FAILURE_COOLDOWN_MS = 15 * 60_000;
+const RETRY_WINDOW_MS = 3_600_000;
 
 export interface QueueOptions {
   store: Store;
@@ -50,6 +68,10 @@ export interface QueueOptions {
   /** Jobs waiting in all (default 50) and queued or running per GitLab user (default 3). */
   maxQueued?: number;
   maxActivePerUser?: number;
+  /** Retries of a failed or interrupted head per GitLab user and hour (default 10). */
+  maxRetriesPerUser?: number;
+  /** A job still waiting after this long expires and forgets its token (default 15 min). */
+  maxQueueWaitMs?: number;
   /** Tests: replaces the clone and the analysis. */
   clone?: typeof hardenedClone;
   analyse?: typeof runAnalysis;
@@ -64,6 +86,7 @@ interface Job {
   user: string;
   request: JobRequest | null;
   state: 'queued' | 'running';
+  expiry?: NodeJS.Timeout;
 }
 
 export const CURRENT_RULES_HASH = rulesHash();
@@ -74,6 +97,8 @@ export class JobQueue {
   /** Analyses being built, by analysis key: a second job on the same sha waits for the first. */
   private readonly building = new Map<string, Promise<number | null>>();
   private running = 0;
+  /** Times of the recent retries, per user. */
+  private readonly retries = new Map<string, number[]>();
   private readonly idle = new Set<() => void>();
   private closed = false;
 
@@ -88,11 +113,16 @@ export class JobQueue {
     return this.opts.store.recover();
   }
 
+  /**
+   * Requests are deduplicated per requester before the clone (another user's token may fail where
+   * theirs works); jobs of different users that clone the same sha still build one analysis.
+   */
   static dedupKey(
-    r: Pick<JobRequest, 'instance' | 'projectId' | 'branch' | 'expectedSha'>,
+    r: Pick<JobRequest, 'instance' | 'username' | 'projectId' | 'branch' | 'expectedSha'>,
   ): string {
     return JSON.stringify([
       r.instance,
+      r.username,
       r.projectId,
       r.branch,
       r.expectedSha,
@@ -123,17 +153,59 @@ export class JobQueue {
     if (active) {
       return { jobId: active.id, state: active.state, analysisId: null, deduplicated: true };
     }
+    const now = Date.now();
+    const last = store.lastJob(base);
+    const retry = last?.state === 'failed' || last?.state === 'interrupted';
+    if (
+      last &&
+      retry &&
+      PERMANENT_FAILURES.has(last.errorCode ?? '') &&
+      now - (last.finishedAt ?? 0) < FAILURE_COOLDOWN_MS
+    ) {
+      return { jobId: last.id, state: 'failed', analysisId: null, deduplicated: true };
+    }
     const user = JSON.stringify([request.instance, request.username]);
     let mine = 0;
     for (const j of this.byKey.values()) if (j.user === user) mine++;
     if (mine >= (this.opts.maxActivePerUser ?? 3)) throw new QueueFull('user');
+    const recent = (this.retries.get(user) ?? []).filter((t) => now - t < RETRY_WINDOW_MS);
+    if (recent.length > 0) this.retries.set(user, recent);
+    else this.retries.delete(user);
+    if (retry && recent.length >= (this.opts.maxRetriesPerUser ?? 10)) {
+      throw new QueueFull('retries');
+    }
     if (this.pending.length >= (this.opts.maxQueued ?? 50)) throw new QueueFull('queue');
     const job: Job = { id: randomUUID(), key, user, request, state: 'queued' };
     store.createJob({ id: job.id, ...base });
+    if (retry) this.retries.set(user, [...recent, now]);
     this.byKey.set(key, job);
     this.pending.push(job);
+    job.expiry = setTimeout(() => this.expire(job), this.opts.maxQueueWaitMs ?? 15 * 60_000);
+    job.expiry.unref();
     queueMicrotask(() => this.pump());
     return { jobId: job.id, state: 'queued', analysisId: null, deduplicated: false };
+  }
+
+  /** A job that waited too long: failed, and its token forgotten. */
+  private expire(job: Job): void {
+    if (job.state !== 'queued') return;
+    this.pending.splice(this.pending.indexOf(job), 1);
+    if (job.request) job.request.token = '';
+    job.request = null;
+    this.opts.store.failJob(
+      job.id,
+      'expired',
+      'The analysis waited too long in the queue. Start it again.',
+    );
+    this.release(job);
+  }
+
+  private release(job: Job): void {
+    this.byKey.delete(job.key);
+    if (this.byKey.size === 0) {
+      for (const resolve of this.idle) resolve();
+      this.idle.clear();
+    }
   }
 
   /** Jobs queued or running in this process. */
@@ -157,13 +229,10 @@ export class JobQueue {
       if (!job) break;
       this.running++;
       job.state = 'running';
+      clearTimeout(job.expiry);
       void this.execute(job).finally(() => {
         this.running--;
-        this.byKey.delete(job.key);
-        if (this.byKey.size === 0) {
-          for (const resolve of this.idle) resolve();
-          this.idle.clear();
-        }
+        this.release(job);
         this.pump();
       });
     }

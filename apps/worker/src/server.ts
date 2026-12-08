@@ -41,6 +41,7 @@ async function main(): Promise<void> {
   const sweep = setInterval(() => {
     try {
       store.sweep();
+      store.sweepJobs();
     } catch (err) {
       process.stderr.write(`worker: sweep failed: ${(err as Error).message}\n`);
     }

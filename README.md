@@ -95,7 +95,8 @@ whose `info/attributes` defines attributes: analyse a clean clone.
   restarted), *No access*.
 - **Analyze** sends the job to the worker with the viewer's token. The worker clones the branch
   (see Security below), reads the cloned sha, runs the replay engine on exactly that sha and
-  publishes the result atomically. The same branch at the same head is computed once, whoever asks.
+  publishes the result atomically. The same branch at the same head is analysed once, whoever
+  asks (each requester's job clones with their own token, then joins the shared analysis).
 - **Access check on every read** of a status, a progress or a dashboard:
   `GET /projects/:id/repository/branches/:branch` with the viewer's own token, cached 5 minutes
   per (HMAC of instance and token, project, branch) and dropped at sign-out; any failure denies.
@@ -131,7 +132,11 @@ whose `info/attributes` defines attributes: analyse a clean clone.
 - Limits: job duration (`WDW_JOB_TIMEOUT_MINUTES`), clone size (`WDW_MAX_REPO_MB`, watched while
   cloning), free space left on the data volume (`WDW_MIN_FREE_MB`), 1 or 2 analyses at a time,
   at most 50 jobs waiting and 3 queued or running per GitLab user (beyond: HTTP 429, "try again
-  later"). Compose caps the worker container's memory (`WDW_WORKER_MEM_LIMIT`, default `2g`) and
+  later"). A job still waiting after 15 minutes expires and forgets the token (signing out does
+  not cancel a waiting job: revoke the token in GitLab to cut it sooner). A head that failed for a
+  reason a retry cannot fix (repository too large, not found, branch gone, time limit, analysis
+  error) is not cloned again for 15 minutes, whoever asks; each user may retry failed or
+  interrupted analyses 10 times an hour. Finished jobs are deleted after 7 days. Compose caps the worker container's memory (`WDW_WORKER_MEM_LIMIT`, default `2g`) and
   processes (256).
   Each clone lives in its own directory under `/data/clones`, deleted after the analysis; the whole
   directory is wiped when the worker starts, and jobs left `queued` or `running` by a restart
@@ -206,7 +211,7 @@ Deployment notes:
   production; no `file://` clone and no authentication bypass exist in the code.
 - Worker tests run the hardened clone against the same HTTPS git server (token never in argv,
   logs or errors; http, `file://` and `ext::` refused; redirects not followed; size, free space
-  and time limits), the queue (deduplication, restart recovery, two jobs on one sha) and the
+  and time limits), the queue (deduplication, caps, retries, expiry, restart recovery, two jobs on one sha) and the
   internal API end to end (real clone, engine, publication).
 - Live GitLab tests (`apps/web/test/live-gitlab.test.ts`) run only locally, when
   `WDW_TEST_GITLAB_TOKEN` is set to a read-only token (`read_api`, `read_repository`) of

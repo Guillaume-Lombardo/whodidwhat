@@ -8,7 +8,7 @@ import {
   jobs,
   ownershipDelta,
 } from '@whodidwhat/core/db';
-import { and, eq, inArray, isNull, lt, ne, sql } from 'drizzle-orm';
+import { and, desc, eq, inArray, isNull, lt, ne, notInArray, sql } from 'drizzle-orm';
 
 /**
  * Every write of the worker (the only writer of the shared database). Transactions stay short:
@@ -27,6 +27,8 @@ export interface AnalysisKey {
 
 /** Superseded analyses are deleted this long after the branch head moved away (PLAN §2). */
 export const SUPERSEDED_TTL_MS = 15 * 60_000;
+/** Finished jobs (history and failure reasons) are deleted after this long. */
+export const JOB_RETENTION_MS = 7 * 24 * 3_600_000;
 
 const BATCH_ROWS = 2000;
 
@@ -109,6 +111,37 @@ export class Store {
         updatedAt: now,
       })
       .run();
+  }
+
+  /** Latest job requested for this branch head (any requester). */
+  lastJob(key: {
+    instance: string;
+    projectId: number;
+    branch: string;
+    expectedSha: string;
+    algoVersion: number;
+    rulesHash: string;
+  }) {
+    return this.db
+      .select({
+        id: jobs.id,
+        state: jobs.state,
+        errorCode: jobs.errorCode,
+        finishedAt: jobs.finishedAt,
+      })
+      .from(jobs)
+      .where(
+        and(
+          eq(jobs.instance, key.instance),
+          eq(jobs.projectId, key.projectId),
+          eq(jobs.branch, key.branch),
+          eq(jobs.expectedSha, key.expectedSha),
+          eq(jobs.algoVersion, key.algoVersion),
+          eq(jobs.rulesHash, key.rulesHash),
+        ),
+      )
+      .orderBy(desc(jobs.createdAt), desc(sql`rowid`))
+      .get();
   }
 
   startJob(id: string, now = Date.now()): void {
@@ -221,6 +254,19 @@ export class Store {
     return this.db
       .delete(analyses)
       .where(and(eq(analyses.state, 'ready'), lt(analyses.supersededAt, now - SUPERSEDED_TTL_MS)))
+      .run().changes;
+  }
+
+  /** Deletes jobs finished more than JOB_RETENTION_MS ago. */
+  sweepJobs(now = Date.now()): number {
+    return this.db
+      .delete(jobs)
+      .where(
+        and(
+          notInArray(jobs.state, ['queued', 'running']),
+          lt(jobs.finishedAt, now - JOB_RETENTION_MS),
+        ),
+      )
       .run().changes;
   }
 

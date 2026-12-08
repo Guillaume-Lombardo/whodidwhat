@@ -10,14 +10,16 @@ export class WorkerUnavailable extends Error {
   }
 }
 
-/** The worker's queue is full, in all or for this user (HTTP 429): try again later. */
+const BUSY_MESSAGES = {
+  user: 'You already have several analyses waiting or running. Start this one when they finish.',
+  retries: 'You retried failed analyses too often. Try again later.',
+  queue: 'Too many analyses are waiting. Try again in a few minutes.',
+};
+
+/** The worker refuses a new job (HTTP 429): queue full, for this user, or retries: try later. */
 export class WorkerBusy extends Error {
-  constructor(readonly scope: 'queue' | 'user') {
-    super(
-      scope === 'user'
-        ? 'You already have several analyses waiting or running. Start this one when they finish.'
-        : 'Too many analyses are waiting. Try again in a few minutes.',
-    );
+  constructor(readonly scope: keyof typeof BUSY_MESSAGES) {
+    super(BUSY_MESSAGES[scope]);
     this.name = 'WorkerBusy';
   }
 }
@@ -61,7 +63,9 @@ export async function enqueueAnalysis(worker: WorkerTarget, body: EnqueueBody): 
   const res = await post(worker, '/jobs', body, 10_000);
   if (res.status === 429) {
     const text = await res.text().catch(() => '');
-    throw new WorkerBusy(text.includes('busy_user') ? 'user' : 'queue');
+    throw new WorkerBusy(
+      text.includes('busy_user') ? 'user' : text.includes('busy_retries') ? 'retries' : 'queue',
+    );
   }
   await res.body?.cancel();
   if (res.status !== 202) {

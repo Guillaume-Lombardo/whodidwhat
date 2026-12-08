@@ -15,7 +15,8 @@ import type { Store } from './store.js';
  * Every route but /health requires `Authorization: Bearer <WORKER_INTERNAL_SECRET>`.
  *
  * - `POST /jobs` {instance, projectId, projectPath, branch, expectedSha, username, token}:
- *   queue (or join) an analysis. The token is held in memory until the clone ends.
+ *   queue (or join this requester's) analysis. The token is held in memory until the clone ends
+ *   or the job expires in the queue.
  * - `POST /heads` {instance, projectId, branch, sha}: the branch head the web app just saw;
  *   analyses of other shas are deleted 15 minutes later.
  */
