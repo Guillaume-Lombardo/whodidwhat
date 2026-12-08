@@ -36,8 +36,6 @@ export interface RunAnalysisOptions {
   store: Store;
   /** Progress rows are written at most this often. */
   progressIntervalMs?: number;
-  /** When the job started (before its clone), epoch ms. */
-  jobStartedAt?: number;
 }
 
 /** Analyses `key.sha` and publishes it atomically; returns the analysis id. */
@@ -105,12 +103,10 @@ export async function runAnalysis(opts: RunAnalysisOptions): Promise<number> {
             throw new Error('the engine analysed another commit or version than requested');
           }
           total = record.firstParentCommits;
-          analysisId = store.beginAnalysis(
-            key,
-            { gitVersion: record.gitVersion, firstParentCommits: total },
-            Date.now(),
-            opts.jobStartedAt,
-          );
+          analysisId = store.beginAnalysis(key, {
+            gitVersion: record.gitVersion,
+            firstParentCommits: total,
+          });
           writerRef = store.writer(analysisId);
           store.progress(opts.jobId, 'replaying', 0, total);
           break;

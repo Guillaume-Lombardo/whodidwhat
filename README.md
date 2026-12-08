@@ -101,7 +101,8 @@ whose `info/attributes` defines attributes: analyse a clean clone.
   per (HMAC of instance and token, project, branch) and dropped at sign-out; any failure denies.
   The analysis shown is the one of the head sha that call returns, never "the latest one": after a
   rebase or force-push the dashboard offers a new analysis instead of showing another commit's
-  data. Analyses of older heads are deleted 15 minutes after a newer head is seen.
+  data. Analyses of older heads are deleted 15 minutes after a newer head is seen (an analysis
+  published after its branch already moved waits for the next head report, or the 7-day purge).
 - **Dashboard** (`/dashboard?i=<instance>&p=<project id>:<branch>`): stacked areas of surviving
   lines by author (mailmapped identity) or language, top 3/5/8 plus "Others", on a time axis or a
   per-commit axis; drag or scroll to zoom on a period; click a legend entry to hide it. Below, the
@@ -109,7 +110,9 @@ whose `info/attributes` defines attributes: analyse a clean clone.
   only) and a summary table (lines owned at the end of the period, share, lines added and removed
   and commits in it) follow the same dimension, legend and period. Colours follow the entity, not
   its rank; light and dark themes have their own palettes. Lines in vendored, generated and lock
-  files are left out (their count is shown).
+  files are left out (their count is shown). Periods are UTC days; on the per-commit axis the
+  period is kept as a time range, so commits made in the same second as a period edge count
+  together (known limit).
 
 ### Security of the worker
 
