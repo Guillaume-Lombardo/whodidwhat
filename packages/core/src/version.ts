@@ -1,8 +1,8 @@
 /**
- * Version of the ownership algorithm. Bump it whenever the replay rules or any git command
- * (see `gitCommandSpec` in ./git/commands.ts) change: analyses are keyed by it.
+ * Version of the ownership algorithm. Bump it whenever the replay rules or the pinned git version
+ * change, or a command in `gitCommandSpec` (./git/commands.ts) changes: analyses are keyed by it.
  */
-export const ALGO_VERSION = 1;
+export const ALGO_VERSION = 2;
 
 /**
  * Fingerprint of the git command specification for each algorithm version. A test asserts that
@@ -11,7 +11,8 @@ export const ALGO_VERSION = 1;
  */
 export const ALGO_FINGERPRINTS: Readonly<Record<number, string>> = {
   1: '28ddfe30d179ce54',
+  2: '28ddfe30d179ce54',
 };
 
 /** git version pinned in the worker image; the oracle and engine tests run against it. */
-export const PINNED_GIT_VERSION = '2.47.3';
+export const PINNED_GIT_VERSION = '2.52.1';

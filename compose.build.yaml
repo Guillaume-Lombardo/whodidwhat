@@ -14,11 +14,11 @@ services:
       context: .
       dockerfile: apps/worker/Dockerfile
       args: *app-build-args
-    image: whodidwhat-worker:local
+    image: whodidwhat-worker:${WDW_LOCAL_IMAGE_TAG:-local}
 
   web:
     build:
       context: .
       dockerfile: apps/web/Dockerfile
       args: *app-build-args
-    image: whodidwhat-web:local
+    image: whodidwhat-web:${WDW_LOCAL_IMAGE_TAG:-local}

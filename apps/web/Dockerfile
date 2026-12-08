@@ -1,10 +1,13 @@
 # syntax=docker/dockerfile:1
 # Web image. Build from the repository root: docker build -f apps/web/Dockerfile .
-ARG NODE_IMAGE=node:24.23.0-trixie-slim
+ARG NODE_IMAGE=registry.access.redhat.com/ubi10/nodejs-24-minimal:10.3-1796662504@sha256:5b57e7c21c0bc05aa91c17c0029b38a95becde7b8db853e18e78dbfb21847102
 
 FROM ${NODE_IMAGE} AS deps
+USER 0
 ENV COREPACK_ENABLE_DOWNLOAD_PROMPT=0
-RUN corepack enable
+RUN npm install --global --prefix /usr/local corepack@0.36.0 \
+  && corepack enable \
+  && npm cache clean --force
 WORKDIR /repo
 COPY package.json pnpm-lock.yaml pnpm-workspace.yaml ./
 COPY packages/core/package.json packages/core/
@@ -24,10 +27,9 @@ RUN pnpm --filter @whodidwhat/core run build && pnpm --filter @whodidwhat/web ru
 FROM ${NODE_IMAGE} AS runtime
 ARG APP_UID=10001
 ARG APP_GID=10001
-RUN groupadd -g "${APP_GID}" wdw \
-  && useradd -u "${APP_UID}" -g wdw -M -d /nonexistent -s /usr/sbin/nologin wdw \
-  && mkdir -p /data \
-  && chown wdw:wdw /data
+USER 0
+RUN test "${APP_UID}" -gt 0 && test "${APP_GID}" -gt 0 \
+  && install -d -o "${APP_UID}" -g "${APP_GID}" /data
 WORKDIR /app
 COPY --from=build /repo/apps/web/.next/standalone ./
 COPY --from=build /repo/apps/web/.next/static ./apps/web/.next/static
@@ -44,7 +46,7 @@ LABEL org.opencontainers.image.title="whodidwhat-web" \
   org.opencontainers.image.description="whodidwhat web app: GitLab sign-in, picker, dashboards, people and teams" \
   org.opencontainers.image.version="${WDW_VERSION}" \
   org.opencontainers.image.revision="${WDW_REVISION}"
-USER wdw
+USER ${APP_UID}:${APP_GID}
 EXPOSE 3000
 HEALTHCHECK --interval=10s --timeout=5s --start-period=15s --retries=5 \
   CMD ["node", "-e", "fetch('http://127.0.0.1:3000'+(process.env.BASE_PATH||'')+'/api/health').then(r=>process.exit(r.ok?0:1),()=>process.exit(1))"]

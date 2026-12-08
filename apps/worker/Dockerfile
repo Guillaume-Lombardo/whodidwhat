@@ -1,19 +1,22 @@
 # syntax=docker/dockerfile:1
 # Worker image. Build from the repository root: docker build -f apps/worker/Dockerfile .
-ARG NODE_IMAGE=node:24.23.0-trixie-slim
+ARG NODE_IMAGE=registry.access.redhat.com/ubi10/nodejs-24-minimal:10.3-1796662504@sha256:5b57e7c21c0bc05aa91c17c0029b38a95becde7b8db853e18e78dbfb21847102
 
 FROM ${NODE_IMAGE} AS git-base
 # git is pinned: ownership must equal `git blame` of this exact version (PLAN §1). The engine
 # tests and the oracle run in this image (target engine-test), in CI and locally.
-ARG GIT_DEB_VERSION=1:2.47.3-0+deb13u1
-RUN apt-get update \
-  && apt-get install -y --no-install-recommends "git=${GIT_DEB_VERSION}" ca-certificates \
-  && rm -rf /var/lib/apt/lists/* \
-  && git --version
+USER 0
+ARG GIT_VERSION=2.52.1
+ARG GIT_RELEASE=1.el10_3
+RUN microdnf install -y --setopt=install_weak_deps=0 "git-core-${GIT_VERSION}-${GIT_RELEASE}" \
+  && microdnf clean all \
+  && test "$(git --version)" = "git version ${GIT_VERSION}"
 
 FROM git-base AS deps
 ENV COREPACK_ENABLE_DOWNLOAD_PROMPT=0
-RUN corepack enable
+RUN npm install --global --prefix /usr/local corepack@0.36.0 \
+  && corepack enable \
+  && npm cache clean --force
 WORKDIR /repo
 COPY package.json pnpm-lock.yaml pnpm-workspace.yaml ./
 COPY packages/core/package.json packages/core/
@@ -34,18 +37,16 @@ RUN pnpm --filter @whodidwhat/worker deploy --prod --legacy /out
 # Engine and oracle tests against the pinned git: docker build --target engine-test ...
 FROM build AS engine-test
 ENV WDW_REQUIRE_PINNED_GIT=1
-RUN chown -R node:node /repo
-USER node
+RUN chown -R 10001:10001 /repo
+USER 10001:10001
 WORKDIR /repo/packages/core
 CMD ["/repo/node_modules/.bin/vitest", "run"]
 
 FROM git-base AS runtime
 ARG APP_UID=10001
 ARG APP_GID=10001
-RUN groupadd -g "${APP_GID}" wdw \
-  && useradd -u "${APP_UID}" -g wdw -M -d /nonexistent -s /usr/sbin/nologin wdw \
-  && mkdir -p /data \
-  && chown wdw:wdw /data
+RUN test "${APP_UID}" -gt 0 && test "${APP_GID}" -gt 0 \
+  && install -d -o "${APP_UID}" -g "${APP_GID}" /data
 WORKDIR /app
 COPY --from=bundle /out ./
 RUN test -f node_modules/@whodidwhat/core/drizzle/0000_init.sql \
@@ -60,7 +61,7 @@ LABEL org.opencontainers.image.title="whodidwhat-worker" \
   org.opencontainers.image.description="whodidwhat worker: hardened clone and line-ownership analysis with a pinned git" \
   org.opencontainers.image.version="${WDW_VERSION}" \
   org.opencontainers.image.revision="${WDW_REVISION}"
-USER wdw
+USER ${APP_UID}:${APP_GID}
 EXPOSE 8080
 HEALTHCHECK --interval=10s --timeout=5s --start-period=10s --retries=5 \
   CMD ["node", "-e", "fetch('http://127.0.0.1:8080/health').then(r=>process.exit(r.ok?0:1),()=>process.exit(1))"]
