@@ -76,7 +76,11 @@ export function stackedSeries(
     color: null,
     values: new Array<number>(n).fill(0),
   };
-  let othersUsed = false;
+  // Others exists as soon as a folded entity owns lines or has churn (its legend entry controls
+  // both charts).
+  let othersUsed = data.churn.some(
+    (row) => !slotOf.has((dim === 'person' ? row[1] : row[2]) ?? -2),
+  );
   for (const row of data.deltas) {
     const [idx, identity, lang, delta] = row;
     if (idx === undefined || delta === undefined || idx < 0 || idx >= n) continue;
@@ -208,7 +212,12 @@ export function summaryRows(
   endMs: number,
 ): SummaryRow[] {
   const range = commitRange(data, startMs, endMs);
-  const lastIdx = range?.[1] ?? -1;
+  // Lines owned at the end of the period: after the last commit at or before it, even when the
+  // period itself holds no commit.
+  let lastIdx = -1;
+  data.commits.time.forEach((t, i) => {
+    if (t * 1000 <= endMs) lastIdx = i;
+  });
   const lines = new Map<number, number>();
   for (const [idx, identity, lang, delta] of data.deltas) {
     if (idx === undefined || idx > lastIdx) continue;

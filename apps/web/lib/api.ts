@@ -142,3 +142,26 @@ export function pageParam(url: URL): number {
 export function searchParam(url: URL): string {
   return (url.searchParams.get('search') ?? '').trim().slice(0, 100);
 }
+
+export class BodyTooLarge extends Error {}
+
+/** Reads at most `max` bytes of the body, whatever Content-Length claims (or omits). */
+export async function readLimitedText(request: Request, max: number): Promise<string> {
+  const declared = Number(request.headers.get('content-length') ?? '0');
+  if (declared > max) throw new BodyTooLarge();
+  if (!request.body) return '';
+  const reader = request.body.getReader();
+  const chunks: Uint8Array[] = [];
+  let size = 0;
+  for (;;) {
+    const { done, value } = await reader.read();
+    if (done) break;
+    size += value.byteLength;
+    if (size > max) {
+      await reader.cancel();
+      throw new BodyTooLarge();
+    }
+    chunks.push(value);
+  }
+  return Buffer.concat(chunks).toString('utf8');
+}

@@ -1,3 +1,5 @@
+import { mkdtemp } from 'node:fs/promises';
+import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { DB_FILE, openDatabase } from '@whodidwhat/core/db';
 import { migrateDatabase } from '@whodidwhat/core/db/migrate';
@@ -16,7 +18,8 @@ async function main(): Promise<void> {
   migrateDatabase(db);
   const store = new Store(db);
   const workDir = join(config.dataDir, 'clones');
-  const askpassPath = await installAskpass(join(config.dataDir, 'worker-bin'));
+  // Outside the shared volume: the web container (same UID) must not be able to replace it.
+  const askpassPath = await installAskpass(await mkdtemp(join(tmpdir(), 'wdw-askpass-')));
   const queue = new JobQueue({
     store,
     workDir,

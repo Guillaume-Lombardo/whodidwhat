@@ -6,7 +6,13 @@ import { migrateDatabase } from '@whodidwhat/core/db/migrate';
 import { eq } from 'drizzle-orm';
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 import { CloneError, type hardenedClone } from '../src/clone.js';
-import { CURRENT_RULES_HASH, JobQueue, type JobRequest, type QueueOptions } from '../src/queue.js';
+import {
+  CURRENT_RULES_HASH,
+  JobQueue,
+  type JobRequest,
+  QueueFull,
+  type QueueOptions,
+} from '../src/queue.js';
 import type { runAnalysis } from '../src/runner.js';
 import { Store, SUPERSEDED_TTL_MS } from '../src/store.js';
 import { ALGO_VERSION } from '@whodidwhat/core/db';
@@ -110,6 +116,33 @@ describe('job queue', () => {
     expect(again).toMatchObject({ state: 'done', deduplicated: false });
     expect(again.analysisId).toBe(jobRow(first.jobId)?.analysisId);
     expect(clones).toBe(2);
+  });
+
+  it('caps the jobs waiting in all and active per user', async () => {
+    const release = gate();
+    const clone: typeof hardenedClone = async (req, opts) => {
+      await release.promise;
+      return { gitDir: join(opts.jobDir, 'repo.git'), sha: (req as JobRequest).expectedSha };
+    };
+    const q = makeQueue({ clone, concurrency: 1, maxQueued: 2, maxActivePerUser: 2 });
+    await q.start();
+    const sha = (i: number) => String(i).repeat(40);
+    q.enqueue(request({ expectedSha: sha(1) }));
+    q.enqueue(request({ expectedSha: sha(2) }));
+    // Alice has two active jobs: a third is refused, a duplicate of one of them is not.
+    expect(() => q.enqueue(request({ expectedSha: sha(3) }))).toThrow(
+      expect.objectContaining({ scope: 'user' }) as Error,
+    );
+    expect(() => q.enqueue(request({ expectedSha: sha(3) }))).toThrow(QueueFull);
+    expect(q.enqueue(request({ expectedSha: sha(2) })).deduplicated).toBe(true);
+    await Promise.resolve(); // the first job starts: one job waits
+    q.enqueue(request({ expectedSha: sha(4), username: 'bob' }));
+    // Two jobs wait: the queue is full for everyone.
+    expect(() => q.enqueue(request({ expectedSha: sha(5), username: 'carol' }))).toThrow(
+      expect.objectContaining({ scope: 'queue' }) as Error,
+    );
+    release.open();
+    await q.whenIdle();
   });
 
   it('forgets the token as soon as the clone ends', async () => {
@@ -328,5 +361,11 @@ describe('store', () => {
     store.observeHead({ instance: INSTANCE, projectId: 7, branch: 'main', sha: SHA_A }, t0);
     store.observeHead({ instance: INSTANCE, projectId: 7, branch: 'main', sha: SHA_B }, t0 + 1);
     expect(db.select().from(analyses).where(eq(analyses.id, b)).get()?.supersededAt).toBeNull();
+    // A head reported before an older sha's analysis is even created: it still expires.
+    store.observeHead({ instance: INSTANCE, projectId: 7, branch: 'next', sha: SHA_B }, t0);
+    const late = publish(SHA_A, 'next');
+    expect(db.select().from(analyses).where(eq(analyses.id, late)).get()?.supersededAt).toBe(t0);
+    expect(publish(SHA_B, 'next')).toBeGreaterThan(late);
+    expect(store.sweep(t0 + SUPERSEDED_TTL_MS + 1)).toBe(1);
   });
 });

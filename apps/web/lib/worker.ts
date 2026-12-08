@@ -10,6 +10,18 @@ export class WorkerUnavailable extends Error {
   }
 }
 
+/** The worker's queue is full, in all or for this user (HTTP 429): try again later. */
+export class WorkerBusy extends Error {
+  constructor(readonly scope: 'queue' | 'user') {
+    super(
+      scope === 'user'
+        ? 'You already have several analyses waiting or running. Start this one when they finish.'
+        : 'Too many analyses are waiting. Try again in a few minutes.',
+    );
+    this.name = 'WorkerBusy';
+  }
+}
+
 export interface WorkerTarget {
   url: string;
   secret: string;
@@ -47,6 +59,10 @@ async function post(
 
 export async function enqueueAnalysis(worker: WorkerTarget, body: EnqueueBody): Promise<void> {
   const res = await post(worker, '/jobs', body, 10_000);
+  if (res.status === 429) {
+    const text = await res.text().catch(() => '');
+    throw new WorkerBusy(text.includes('busy_user') ? 'user' : 'queue');
+  }
   await res.body?.cancel();
   if (res.status !== 202) {
     throw new WorkerUnavailable(

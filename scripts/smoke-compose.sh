@@ -62,7 +62,9 @@ check() {
   [ "$code" = 401 ] || { echo "worker /jobs without secret answered ${code}, expected 401"; exit 1; }
   code="$(docker compose exec -T web node -e "fetch('http://worker:8080/jobs',{method:'POST',headers:{authorization:'Bearer wrong-secret-wrong-secret-wrong-secret'}}).then(r=>console.log(r.status),()=>console.log('unreachable'))")"
   [ "$code" = 401 ] || { echo "worker /jobs with a wrong secret answered ${code}, expected 401"; exit 1; }
-  [ -z "$(docker compose port worker 8080 2>/dev/null)" ] || { echo "worker port is published"; exit 1; }
+  # Compose prints nothing (older) or ":0" (v2.30+) for a port that is not published.
+  published="$(docker compose port worker 8080 2>/dev/null || true)"
+  case "$published" in "" | ":0") ;; *) echo "worker port is published at ${published}"; exit 1 ;; esac
   echo "worker API: secret required, port not published"
   if [ -n "$bp" ]; then
     code="$(curl -s -o /dev/null -w '%{http_code}' "${base_url}/")"

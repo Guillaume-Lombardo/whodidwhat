@@ -45,6 +45,12 @@ interface Entry {
 }
 
 const cache = new Map<string, Map<string, Entry>>();
+/**
+ * Latest check started per (viewer, project, branch): only that one may cache its answer, so a
+ * slow older check never re-grants after a newer denial or after sign-out.
+ */
+const latest = new Map<string, number>();
+let checks = 0;
 
 export function viewerKey(key: Uint8Array, instance: string, token: string): string {
   return createHmac('sha256', key).update(`${instance}\n${token}`).digest('base64url');
@@ -81,12 +87,21 @@ export async function checkBranchAccess(
     return { projectId, branch, headSha: hit.headSha, checkedAt: hit.checkedAt, cached: true };
   }
   entries?.delete(k);
+  const lk = `${viewer}\n${k}`;
+  const id = ++checks;
+  latest.set(lk, id);
+  const settle = () => {
+    const mine = latest.get(lk) === id;
+    if (mine) latest.delete(lk);
+    return mine;
+  };
   let body: unknown;
   try {
     body = await client.get(
       `/projects/${String(projectId)}/repository/branches/${encodeURIComponent(branch)}`,
     );
   } catch (err) {
+    settle();
     if (err instanceof GitLabError) {
       if (err.code === 'not_found') {
         throw new AccessDenied(
@@ -107,11 +122,12 @@ export async function checkBranchAccess(
     }
     throw new AccessDenied('unavailable', 'Access could not be checked.');
   }
+  const mine = settle();
   const sha = isObject(body) && isObject(body.commit) ? body.commit.id : undefined;
   if (!isObject(body) || body.name !== branch || typeof sha !== 'string' || !isFullSha(sha)) {
     throw new AccessDenied('unavailable', 'GitLab returned an unexpected branch format.');
   }
-  store(viewer, k, { headSha: sha, checkedAt: now });
+  if (mine) store(viewer, k, { headSha: sha, checkedAt: now });
   return { projectId, branch, headSha: sha, checkedAt: now, cached: false };
 }
 
@@ -135,9 +151,11 @@ function store(viewer: string, k: string, entry: Entry): void {
 /** Sign-out: forget every grant of this viewer. */
 export function forgetViewer(viewer: string): void {
   cache.delete(viewer);
+  for (const lk of latest.keys()) if (lk.startsWith(`${viewer}\n`)) latest.delete(lk);
 }
 
 /** Tests only. */
 export function resetAccessCache(): void {
   cache.clear();
+  latest.clear();
 }

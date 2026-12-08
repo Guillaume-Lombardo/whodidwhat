@@ -25,15 +25,18 @@ export default async function DashboardPage({
   const [entry] = parseSelection(raw, 1);
   const rawInstance = [params[INSTANCE_PARAM]].flat()[0];
   let linkInstance: string | null = null;
+  let badInstance = false;
   try {
     linkInstance = rawInstance === undefined ? null : normalizeInstanceUrl(rawInstance, true);
   } catch (err) {
     if (!(err instanceof InstanceError)) throw err;
+    badInstance = true;
   }
 
   let problem: string | null = null;
   if (!entry || entry.branch === null || raw.length !== 1)
     problem = 'This link does not name exactly one project and branch.';
+  else if (badInstance) problem = 'This link names an invalid GitLab instance.';
   else if (signedIn && linkInstance !== null && linkInstance !== session.instance)
     problem = config.allowedInstances.includes(linkInstance)
       ? `This dashboard belongs to ${linkInstance}, but you are signed in to ${session.instance}.`

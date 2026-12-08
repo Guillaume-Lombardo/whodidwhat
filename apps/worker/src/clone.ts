@@ -276,7 +276,8 @@ export async function hardenedClone(
   }
   const url = cloneUrl(request.instance, request.projectPath);
   const spawn = opts.spawn ?? nodeSpawn;
-  const secrets = [request.token];
+  // The `user:token` pair git sends as HTTP Basic (scrubbed in base64 too), then the token alone.
+  const secrets = [`${request.username}:${request.token}`, request.token];
   await mkdir(opts.jobDir, { recursive: true, mode: 0o700 });
   const home = join(opts.jobDir, 'home');
   await mkdir(home, { mode: 0o700 });
@@ -300,7 +301,7 @@ export async function hardenedClone(
         freeBytes(opts.volumeDir).catch(() => Infinity),
       ]);
       if (size > opts.maxRepoBytes) limit = 'repo_too_large';
-      else if (free < opts.minFreeBytes / 2) limit = 'disk_full';
+      else if (free < opts.minFreeBytes) limit = 'disk_full';
       if (limit !== null) killClone?.();
     })();
   }, opts.watchIntervalMs ?? 1000);
@@ -324,8 +325,11 @@ export async function hardenedClone(
     // The token is only needed by the clone: drop the environment that holds it.
     delete env.WDW_GIT_PASSWORD;
   }
-  if (limit === null && result.code === 0 && (await dirSize(gitDir)) > opts.maxRepoBytes) {
-    limit = 'repo_too_large';
+  if (limit === null && result.code === 0) {
+    // A fast clone can finish between two measurements: measure once more.
+    if ((await dirSize(gitDir)) > opts.maxRepoBytes) limit = 'repo_too_large';
+    else if ((await freeBytes(opts.volumeDir).catch(() => Infinity)) < opts.minFreeBytes)
+      limit = 'disk_full';
   }
   const failure: CloneErrorCode | null = opts.signal.aborted
     ? 'timeout'

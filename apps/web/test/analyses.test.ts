@@ -197,7 +197,7 @@ function job(
   projectId: number,
   branch: string,
   expectedSha: string,
-  state: 'queued' | 'running' | 'failed' | 'interrupted',
+  state: 'queued' | 'running' | 'failed' | 'interrupted' | 'done',
   createdAt = Date.now(),
 ) {
   db.insert(jobs)
@@ -340,6 +340,22 @@ describe('current analysis = the analysis of the head sha', () => {
     resetAccessCache();
     [s] = await statuses(cookie, '101:main');
     expect(s?.status).toEqual({ state: 'interrupted', sha: S1 });
+  });
+
+  it('re-checks a cached head at once when its job ended on another sha', async () => {
+    const cookie = await cookieFor(GOOD);
+    setBranchHead(101, 'main', S1);
+    job(101, 'main', S1, 'queued', 1);
+    let [s] = await statuses(cookie, '101:main'); // head S1 now cached
+    expect(s?.status.state).toBe('queued');
+    // The branch moved before the clone: the job cloned and published S2.
+    db.$client.exec("update jobs set state = 'done'");
+    setBranchHead(101, 'main', S2);
+    publish(101, 'main', S2, 3000, 20);
+    [s] = await statuses(cookie, '101:main');
+    expect(s?.status).toMatchObject({ state: 'ready', sha: S2 });
+    // The new head is reported to the worker (fire and forget): let it land in this test.
+    await vi.waitFor(() => expect(workerCalls.some((c) => c.body.sha === S2)).toBe(true));
   });
 
   it('tells the worker which head it saw, so older analyses expire', async () => {

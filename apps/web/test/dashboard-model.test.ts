@@ -77,6 +77,12 @@ describe('dashboard model', () => {
     // No Others series when every entity is shown.
     const langs = stackedSeries(data, 'language', entitiesOf(data, 'language'), 8);
     expect(langs.map((s) => s.key)).toEqual([0, 1]);
+    // A folded entity with churn but no surviving lines still gets an Others entry.
+    const churnOnly = sample();
+    churnOnly.deltas = churnOnly.deltas.filter((row) => row[1] === 0);
+    expect(stackedSeries(churnOnly, 'person', entitiesOf(churnOnly, 'person'), 3).at(-1)?.key).toBe(
+      OTHERS,
+    );
   });
 
   it('buckets churn by period length and keeps only the visible entities', () => {
@@ -137,6 +143,18 @@ describe('dashboard model', () => {
       [2, 80, 80, 1],
     ]);
     expect(rows[0]?.share).toBeCloseTo(100 / 270);
+    // A period between two commits keeps the lines owned at the commit before it.
+    const between = summaryRows(
+      data,
+      'person',
+      people,
+      day('2024-01-12') * DAY,
+      day('2024-01-13') * DAY,
+    );
+    expect(between.map((r) => [r.key, r.lines, r.commits])).toEqual([
+      [0, 100, 0],
+      [1, 90, 0],
+    ]);
     const langs = summaryRows(
       data,
       'language',

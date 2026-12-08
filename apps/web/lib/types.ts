@@ -54,7 +54,12 @@ export type AnalysisStatus =
     }
   | { state: 'failed'; sha: string; code: string; message: string }
   | { state: 'interrupted'; sha: string }
-  | { state: 'missing'; sha: string };
+  | {
+      state: 'missing';
+      sha: string;
+      /** A job for this head ended without its analysis: the branch moved while it ran. */
+      jobEnded?: boolean;
+    };
 
 /** Per-project answer of the status route: the access check comes first. */
 export interface ProjectAnalysisStatus {

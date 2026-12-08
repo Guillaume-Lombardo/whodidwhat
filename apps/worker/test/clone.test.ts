@@ -207,6 +207,23 @@ describe('hardened clone', () => {
     expect(text).not.toContain(Buffer.from(`${USER}:${wrong}`).toString('base64'));
   });
 
+  it('scrubs the HTTP Basic credentials if git echoes them', async () => {
+    const basic = Buffer.from(`${USER}:${TOKEN}`).toString('base64');
+    const echo = ((_cmd: string, _args: readonly string[], opts: object) =>
+      spawn(
+        'sh',
+        ['-c', `echo "> Authorization: Basic ${basic}" >&2; exit 128`],
+        opts,
+      )) as unknown as typeof spawn;
+    const err = await hardenedClone(
+      { instance, projectPath: 'team/app', branch: 'main', username: USER, token: TOKEN },
+      options({ spawn: echo }),
+    ).catch((e: unknown) => e);
+    expect(err).toBeInstanceOf(CloneError);
+    expect((err as CloneError).detail).toContain('Basic ***');
+    expect(JSON.stringify(err) + String((err as CloneError).detail)).not.toContain(basic);
+  });
+
   it('reports a missing repository and a missing branch', async () => {
     const missing = await hardenedClone(
       { instance, projectPath: 'team/missing', branch: 'main', username: USER, token: TOKEN },

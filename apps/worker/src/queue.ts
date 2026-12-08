@@ -26,6 +26,14 @@ export interface EnqueueResult {
   deduplicated: boolean;
 }
 
+/** The queue refuses a new job: too many queued in all, or active for this user. */
+export class QueueFull extends Error {
+  constructor(readonly scope: 'queue' | 'user') {
+    super(scope === 'queue' ? 'too many queued analyses' : 'too many analyses for this user');
+    this.name = 'QueueFull';
+  }
+}
+
 export interface QueueOptions {
   store: Store;
   /** Root of the clone directories (wiped at start, one sub-directory per running job). */
@@ -39,6 +47,9 @@ export interface QueueOptions {
   minFreeBytes: number;
   blameJobs: number;
   caFile?: string | undefined;
+  /** Jobs waiting in all (default 50) and queued or running per GitLab user (default 3). */
+  maxQueued?: number;
+  maxActivePerUser?: number;
   /** Tests: replaces the clone and the analysis. */
   clone?: typeof hardenedClone;
   analyse?: typeof runAnalysis;
@@ -49,6 +60,8 @@ export interface QueueOptions {
 interface Job {
   id: string;
   key: string;
+  /** Instance and username of the requester (kept after the token is dropped). */
+  user: string;
   request: JobRequest | null;
   state: 'queued' | 'running';
 }
@@ -110,7 +123,12 @@ export class JobQueue {
     if (active) {
       return { jobId: active.id, state: active.state, analysisId: null, deduplicated: true };
     }
-    const job: Job = { id: randomUUID(), key, request, state: 'queued' };
+    const user = JSON.stringify([request.instance, request.username]);
+    let mine = 0;
+    for (const j of this.byKey.values()) if (j.user === user) mine++;
+    if (mine >= (this.opts.maxActivePerUser ?? 3)) throw new QueueFull('user');
+    if (this.pending.length >= (this.opts.maxQueued ?? 50)) throw new QueueFull('queue');
+    const job: Job = { id: randomUUID(), key, user, request, state: 'queued' };
     store.createJob({ id: job.id, ...base });
     this.byKey.set(key, job);
     this.pending.push(job);

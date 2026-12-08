@@ -12,7 +12,7 @@ export type BranchStatus = ProjectAnalysisStatus['status'];
 
 export const POLL_ACTIVE_MS = 2000;
 const POLL_IDLE_MS = 30_000;
-const POLL_ERROR_MS = 10_000;
+export const POLL_RETRY_MS = 10_000;
 
 export type ActiveStatus = Extract<BranchStatus, { state: 'queued' | 'running' }>;
 
@@ -78,7 +78,7 @@ export function useAnalysisStatuses(
           return;
         }
         setError(err instanceof ApiError ? err.message : 'Statuses could not be read.');
-        timer = setTimeout(() => void load(), POLL_ERROR_MS);
+        timer = setTimeout(() => void load(), POLL_RETRY_MS);
       }
     };
     void load();

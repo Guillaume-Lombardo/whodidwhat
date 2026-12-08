@@ -122,10 +122,14 @@ whose `info/attributes` defines attributes: analyse a clean clone.
   the token's username), `credential.helper=`, `GIT_TERMINAL_PROMPT=0`, `GIT_ALLOW_PROTOCOL=https`,
   `protocol.allow=never` except https, `http.followRedirects=false`, `core.hooksPath=/dev/null`, no
   system or global git configuration, no LFS, no submodules, no bundle URIs. git's error output is
-  scrubbed of the token (raw, URL-encoded and base64 forms) before it is logged; users see a
-  short reason.
+  scrubbed of the token (raw, URL-encoded and base64 forms, and the `user:token` HTTP Basic
+  pair) before it is logged; users see a short reason. The `GIT_ASKPASS` script lives in the
+  worker's private temporary directory, not on the shared volume.
 - Limits: job duration (`WDW_JOB_TIMEOUT_MINUTES`), clone size (`WDW_MAX_REPO_MB`, watched while
-  cloning), free space left on the data volume (`WDW_MIN_FREE_MB`), 1 or 2 analyses at a time.
+  cloning), free space left on the data volume (`WDW_MIN_FREE_MB`), 1 or 2 analyses at a time,
+  at most 50 jobs waiting and 3 queued or running per GitLab user (beyond: HTTP 429, "try again
+  later"). Compose caps the worker container's memory (`WDW_WORKER_MEM_LIMIT`, default `2g`) and
+  processes (256).
   Each clone lives in its own directory under `/data/clones`, deleted after the analysis; the whole
   directory is wiped when the worker starts, and jobs left `queued` or `running` by a restart
   become `interrupted`.
@@ -158,6 +162,7 @@ whose `info/attributes` defines attributes: analyse a clean clone.
 | `WDW_MAX_REPO_MB` | no | Largest clone on disk, default `2048`. |
 | `WDW_MIN_FREE_MB` | no | Free space to keep on the data volume, default `1024`; a clone is refused or stopped below it. |
 | `WDW_BLAME_JOBS` | no | Concurrent `git blame` processes per analysis, default `4`. |
+| `WDW_WORKER_MEM_LIMIT` | no | Compose only: memory limit of the worker container, default `2g`. |
 | `WDW_GIT_CA_FILE` | no | PEM bundle trusted by git for a GitLab behind a private CA (mount it in the container). |
 | `WDW_ALLOW_UNPINNED_GIT` | no | `1` accepts a git version other than the image's pinned one (local development and tests only). |
 

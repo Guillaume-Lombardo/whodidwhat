@@ -1,4 +1,11 @@
-import { BadRequest, positiveInt, RequestError, withGitLab } from '@/lib/api';
+import {
+  BadRequest,
+  BodyTooLarge,
+  positiveInt,
+  readLimitedText,
+  RequestError,
+  withGitLab,
+} from '@/lib/api';
 import {
   access,
   AccessDenied,
@@ -18,7 +25,7 @@ import {
   SELECTION_PARAM,
 } from '@/lib/selection';
 import type { ProjectAnalysisStatus } from '@/lib/types';
-import { enqueueAnalysis, WorkerUnavailable } from '@/lib/worker';
+import { enqueueAnalysis, WorkerBusy, WorkerUnavailable } from '@/lib/worker';
 
 export const dynamic = 'force-dynamic';
 
@@ -57,8 +64,14 @@ const MAX_BODY = 2048;
 /** `POST {projectId, branch}`: starts (or joins) the analysis of the branch's current head. */
 export const POST = withOriginCheck((request: Request): Promise<Response> =>
   withGitLab(request, async (client, session) => {
-    const text = await request.text();
-    if (text.length > MAX_BODY) throw new BadRequest('Request too large.');
+    let text: string;
+    try {
+      text = await readLimitedText(request, MAX_BODY);
+    } catch (err) {
+      if (err instanceof BodyTooLarge)
+        throw new RequestError(413, 'bad_request', 'Request too large.');
+      throw err;
+    }
     let body: unknown;
     try {
       body = JSON.parse(text);
@@ -103,6 +116,7 @@ export const POST = withOriginCheck((request: Request): Promise<Response> =>
         token: session.token,
       });
     } catch (err) {
+      if (err instanceof WorkerBusy) throw new RequestError(429, 'worker_busy', err.message);
       if (err instanceof WorkerUnavailable)
         throw new RequestError(503, 'worker_unavailable', err.message);
       throw err;

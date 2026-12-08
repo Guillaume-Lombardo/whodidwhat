@@ -114,7 +114,8 @@ documented and versioned rules, not enterprise-critical. Repos < 10k commits eac
   template, no bundle URIs; stderr scrubbed (raw, URL-encoded, base64 forms); clone dir deleted
   after analysis and wiped at worker start; job timeout (`WDW_JOB_TIMEOUT_MINUTES`), clone size
   (`WDW_MAX_REPO_MB`) and free-space floor (`WDW_MIN_FREE_MB`) watched during the clone,
-  concurrency 1–2 (`WDW_WORKER_CONCURRENCY`). A private CA is trusted with `WDW_GIT_CA_FILE`
+  concurrency 1–2 (`WDW_WORKER_CONCURRENCY`), at most 50 jobs waiting and 3 active per GitLab user
+  (429 beyond), container memory and PID limits in compose. A private CA is trusted with `WDW_GIT_CA_FILE`
   (`GIT_SSL_CAINFO`), never by disabling verification.
 - **Access check on every read** of an analysis, status or progress:
   `GET /projects/:id/repository/branches/:branch` with the viewer's token. **Cached ~5 min keyed

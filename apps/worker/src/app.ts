@@ -7,7 +7,7 @@ import {
   normalizeInstanceUrl,
 } from '@whodidwhat/core/shared';
 import { checkHealth, type HealthConfig } from './health.js';
-import type { JobQueue } from './queue.js';
+import { type JobQueue, QueueFull } from './queue.js';
 import type { Store } from './store.js';
 
 /**
@@ -141,15 +141,21 @@ export function createApp(deps: AppDeps): Server {
     if (!/^[\x21-\x7e]{8,512}$/.test(token)) throw new HttpError(400, 'bad_request');
     const inst = instance(body.instance, deps.allowedInstances);
     if (!inst.startsWith('https://')) throw new HttpError(400, 'protocol_refused');
-    const result = deps.queue.enqueue({
-      instance: inst,
-      projectId: projectId(body.projectId),
-      projectPath,
-      branch: branch(body.branch),
-      expectedSha: sha(body.expectedSha),
-      username,
-      token,
-    });
+    let result;
+    try {
+      result = deps.queue.enqueue({
+        instance: inst,
+        projectId: projectId(body.projectId),
+        projectPath,
+        branch: branch(body.branch),
+        expectedSha: sha(body.expectedSha),
+        username,
+        token,
+      });
+    } catch (err) {
+      if (err instanceof QueueFull) throw new HttpError(429, `busy_${err.scope}`);
+      throw err;
+    }
     send(res, 202, result);
   };
   return createServer((req, res) => {

@@ -31,6 +31,9 @@ services:
       WDW_GIT_CA_FILE: ${WDW_GIT_CA_FILE:-}
     volumes:
       - data:/data
+    # A hostile repository (pack inflation, pathological blame) stays within these bounds.
+    mem_limit: ${WDW_WORKER_MEM_LIMIT:-2g}
+    pids_limit: 256
     healthcheck:
       test:
         - CMD

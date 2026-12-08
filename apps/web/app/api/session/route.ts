@@ -1,8 +1,10 @@
 import {
+  BodyTooLarge,
   configErrorResponse,
   cookieOptions,
   errorResponse,
   jsonResponse,
+  readLimitedText,
   sessionFromRequest,
 } from '@/lib/api';
 import { forgetViewer, viewerKey } from '@/lib/access';
@@ -44,31 +46,8 @@ export async function GET(request: Request): Promise<Response> {
   return jsonResponse(toPublicSession(session));
 }
 
-class BodyTooLarge extends Error {}
-
-/** Reads at most MAX_BODY_BYTES, whatever Content-Length claims (or omits). */
-async function readText(request: Request): Promise<string> {
-  const declared = Number(request.headers.get('content-length') ?? '0');
-  if (declared > MAX_BODY_BYTES) throw new BodyTooLarge();
-  if (!request.body) return '';
-  const reader = request.body.getReader();
-  const chunks: Uint8Array[] = [];
-  let size = 0;
-  for (;;) {
-    const { done, value } = await reader.read();
-    if (done) break;
-    size += value.byteLength;
-    if (size > MAX_BODY_BYTES) {
-      await reader.cancel();
-      throw new BodyTooLarge();
-    }
-    chunks.push(value);
-  }
-  return Buffer.concat(chunks).toString('utf8');
-}
-
 async function readBody(request: Request): Promise<{ instance?: unknown; token?: unknown } | null> {
-  const text = await readText(request);
+  const text = await readLimitedText(request, MAX_BODY_BYTES);
   try {
     const body: unknown = JSON.parse(text);
     return typeof body === 'object' && body !== null ? body : null;

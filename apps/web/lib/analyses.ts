@@ -45,8 +45,15 @@ export function currentAnalysis(db: Db, ref: BranchRef, headSha: string) {
     .get();
 }
 
-/** Status of the branch at `headSha`: published analysis, else the latest job for that head. */
+/**
+ * Status of the branch at `headSha`: published analysis, else the latest job for that head.
+ * Read in one transaction, so a publication between the two queries is never missed.
+ */
 export function analysisStatus(db: Db, ref: BranchRef, headSha: string): AnalysisStatus {
+  return db.transaction(() => readStatus(db, ref, headSha), { behavior: 'deferred' });
+}
+
+function readStatus(db: Db, ref: BranchRef, headSha: string): AnalysisStatus {
   const ready = currentAnalysis(db, ref, headSha);
   if (ready) {
     return {
@@ -95,7 +102,7 @@ export function analysisStatus(db: Db, ref: BranchRef, headSha: string): Analysi
       return { state: 'interrupted', sha: headSha };
     default:
       // Done, but its analysis is not this head's (the branch moved while it ran) or was removed.
-      return { state: 'missing', sha: headSha };
+      return { state: 'missing', sha: headSha, jobEnded: true };
   }
 }
 

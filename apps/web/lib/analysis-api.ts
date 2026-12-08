@@ -74,8 +74,8 @@ export async function access(
 }
 
 /**
- * Status of one branch for this viewer. A miss on a head cached for a while re-checks the
- * branch once (it may have moved).
+ * Status of one branch for this viewer. A miss on a cached head re-checks the branch once (it may
+ * have moved) when the head is a while old or a job for it already ended.
  */
 export async function statusFor(
   client: GitLabClient,
@@ -90,7 +90,7 @@ export async function statusFor(
   if (
     status.state === 'missing' &&
     granted.cached &&
-    Date.now() - granted.checkedAt > HEAD_REFRESH_AFTER_MS
+    (status.jobEnded === true || Date.now() - granted.checkedAt > HEAD_REFRESH_AFTER_MS)
   ) {
     granted = await access(client, session, projectId, branch, true);
     status = analysisStatus(db, ref, granted.headSha);

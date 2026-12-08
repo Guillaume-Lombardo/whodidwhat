@@ -19,6 +19,7 @@ import {
   isActive,
   launchAnalysis,
   POLL_ACTIVE_MS,
+  POLL_RETRY_MS,
   Progress,
   StatusBadge,
   statusMessage,
@@ -64,15 +65,19 @@ export function Dashboard({
   useEffect(() => {
     let cancelled = false;
     let timer: ReturnType<typeof setTimeout> | undefined;
+    let active = false;
     const read = async () => {
       try {
         const view = await apiFetch<View>(`/api/analyses/data${query}`);
         if (cancelled) return;
         setLoad({ state: 'loaded', view });
-        if (isActive(view.status)) timer = setTimeout(() => void read(), POLL_ACTIVE_MS);
+        active = isActive(view.status);
+        if (active) timer = setTimeout(() => void read(), POLL_ACTIVE_MS);
       } catch (err) {
         if (cancelled) return;
         if (isSessionEnded(err)) setLoad({ state: 'session_ended' });
+        // A transient failure while an analysis runs: keep its progress and read again later.
+        else if (active) timer = setTimeout(() => void read(), POLL_RETRY_MS);
         else
           setLoad({
             state: 'error',
@@ -266,7 +271,10 @@ const TOP_CHOICES = [3, 5, 8] as const;
 
 interface ShownSeries {
   key: number;
+  /** Internal ECharts series name (git names are untrusted and may collide). */
+  id: string;
   name: string;
+  detail: string | null;
   color: string;
   values: number[];
 }
@@ -277,7 +285,8 @@ function Charts({ data }: { data: DashboardData }) {
   const [dim, setDim] = useState<Dimension>('person');
   const [topN, setTopN] = useState<number>(8);
   const [axis, setAxis] = useState<Axis>('time');
-  const [hidden, setHidden] = useState<ReadonlySet<string>>(new Set());
+  // Entity keys hidden through the legend; kept when N changes, cleared with the dimension.
+  const [hidden, setHidden] = useState<ReadonlySet<number>>(new Set());
   const [showAll, setShowAll] = useState(false);
   const times = data.commits.time;
   const n = times.length;
@@ -295,29 +304,38 @@ function Charts({ data }: { data: DashboardData }) {
 
   const entities = useMemo(() => entitiesOf(data, dim), [data, dim]);
   const series = useMemo((): ShownSeries[] => {
-    const raw = stackedSeries(data, dim, entities, topN);
-    const seen = new Set<string>();
     const byKey = new Map(entities.map((e) => [e.key, e]));
-    return raw.map((s) => {
-      // Legend entries are matched by name: two people with the same name stay apart.
-      let name = s.name;
-      if (seen.has(name)) name = `${name} (${byKey.get(s.key)?.detail ?? String(s.key)})`;
-      while (seen.has(name)) name = `${name}′`;
-      seen.add(name);
-      return { key: s.key, name, color: slotColor(theme, s.color), values: s.values };
-    });
+    return stackedSeries(data, dim, entities, topN).map((s) => ({
+      key: s.key,
+      id: `s${String(s.key)}`,
+      name: s.name,
+      detail: byKey.get(s.key)?.detail ?? null,
+      color: slotColor(theme, s.color),
+      values: s.values,
+    }));
   }, [data, dim, entities, topN, theme]);
 
   const totalLines = useMemo(() => entities.reduce((a, e) => a + e.lines, 0), [entities]);
   const [start, end] = period ?? full;
 
   const choose =
-    <T,>(set: (v: T) => void) =>
+    <T,>(set: (v: T) => void, keepHidden = false) =>
     (v: T) => {
       set(v);
-      setHidden(new Set());
+      if (!keepHidden) setHidden(new Set());
       setShowAll(false);
     };
+  const toggle = (key: number) =>
+    setHidden((h) => {
+      const next = new Set(h);
+      if (!next.delete(key)) next.add(key);
+      return next;
+    });
+  const choosePeriod = (next: [number, number] | null) => {
+    periodRef.current = next;
+    setPeriod(next);
+    setRebuild((r) => r + 1);
+  };
 
   const onZoom = useCallback(
     (event: unknown) => {
@@ -337,8 +355,9 @@ function Charts({ data }: { data: DashboardData }) {
         axis === 'time'
           ? [at(z.start), at(z.end)]
           : [
-              (times[Math.max(0, Math.floor(at(z.start)))] ?? 0) * 1000,
-              (times[Math.min(n - 1, Math.ceil(at(z.end)))] ?? 0) * 1000,
+              // Only the commits inside the window (rounded inwards).
+              (times[Math.min(n - 1, Math.ceil(at(z.start)))] ?? 0) * 1000,
+              (times[Math.max(0, Math.floor(at(z.end)))] ?? 0) * 1000,
             ];
       const isFull = z.start <= 0 && z.end >= 100;
       periodRef.current = isFull ? null : next;
@@ -347,14 +366,7 @@ function Charts({ data }: { data: DashboardData }) {
     },
     [axis, times, n],
   );
-  const onLegend = useCallback((event: unknown) => {
-    const selected = (event as { selected?: Record<string, boolean> }).selected ?? {};
-    setHidden(new Set(Object.keys(selected).filter((k) => selected[k] === false)));
-  }, []);
-  const handlers = useMemo(
-    () => ({ datazoom: onZoom, legendselectchanged: onLegend }),
-    [onZoom, onLegend],
-  );
+  const handlers = useMemo(() => ({ datazoom: onZoom }), [onZoom]);
 
   const areaOption = useMemo(
     () => areaChart(data, series, axis, theme, hidden, periodRef.current),
@@ -363,12 +375,7 @@ function Charts({ data }: { data: DashboardData }) {
   );
 
   const visible = useCallback(
-    (key: number) => {
-      const shown = series.find((s) => s.key === key);
-      if (shown) return !hidden.has(shown.name);
-      const others = series.find((s) => s.key === OTHERS);
-      return others ? !hidden.has(others.name) : true;
-    },
+    (key: number) => !hidden.has(series.some((s) => s.key === key) ? key : OTHERS),
     [series, hidden],
   );
   const bucket = bucketFor(start, end);
@@ -381,8 +388,8 @@ function Charts({ data }: { data: DashboardData }) {
     [bars, bucket, start, end, theme],
   );
   const rows = useMemo(
-    () => summaryRows(data, dim, entities, start, end),
-    [data, dim, entities, start, end],
+    () => summaryRows(data, dim, entities, start, end).filter((r) => visible(r.key)),
+    [data, dim, entities, start, end, visible],
   );
   const range = commitRange(data, start, end);
   const periodTotal = rows.reduce((a, r) => a + r.lines, 0);
@@ -412,7 +419,7 @@ function Charts({ data }: { data: DashboardData }) {
           label="Show"
           value={String(topN)}
           options={TOP_CHOICES.map((c) => [String(c), `Top ${String(c)}`] as [string, string])}
-          onChange={choose((v: string) => setTopN(Number(v)))}
+          onChange={choose((v: string) => setTopN(Number(v)), true)}
         />
         <Segmented
           label="Axis"
@@ -423,7 +430,21 @@ function Charts({ data }: { data: DashboardData }) {
           ]}
           onChange={(v) => setAxis(v)}
         />
-        <div className="ml-auto flex items-center gap-2 text-xs text-zinc-600 dark:text-zinc-400">
+        <div className="ml-auto flex flex-wrap items-center gap-2 text-xs text-zinc-600 dark:text-zinc-400">
+          <DateField
+            label="From"
+            value={start}
+            min={full[0]}
+            max={end}
+            onChange={(v) => choosePeriod([v, Math.max(v, end)])}
+          />
+          <DateField
+            label="To"
+            value={end}
+            min={start}
+            max={full[1]}
+            onChange={(v) => choosePeriod([Math.min(start, v), v + DAY_MS - 1])}
+          />
           <span data-testid="period">
             {dateFmt.format(start)} – {dateFmt.format(end)}
             {range && ` · ${whole.format(range[1] - range[0] + 1)} commits`}
@@ -432,11 +453,7 @@ function Charts({ data }: { data: DashboardData }) {
             <Button
               variant="ghost"
               className="px-2 py-1 text-xs"
-              onClick={() => {
-                periodRef.current = null;
-                setPeriod(null);
-                setRebuild((r) => r + 1);
-              }}
+              onClick={() => choosePeriod(null)}
             >
               Reset period
             </Button>
@@ -453,6 +470,27 @@ function Charts({ data }: { data: DashboardData }) {
             {whole.format(totalLines)} lines at the analysed head
           </span>
         </div>
+        <div role="group" aria-label="Series shown" className="mb-1 flex flex-wrap gap-1">
+          {series.map((s) => (
+            <button
+              key={s.id}
+              aria-pressed={!hidden.has(s.key)}
+              title={s.detail ?? undefined}
+              onClick={() => toggle(s.key)}
+              className={cx(
+                'flex max-w-56 items-center gap-1.5 rounded px-1.5 py-0.5 text-xs hover:bg-zinc-100 dark:hover:bg-zinc-800',
+                hidden.has(s.key) ? 'text-zinc-400 line-through dark:text-zinc-600' : '',
+              )}
+            >
+              <span
+                aria-hidden="true"
+                className="h-2 w-3 shrink-0 rounded-sm"
+                style={{ background: hidden.has(s.key) ? theme.grid : s.color }}
+              />
+              <span className="truncate">{s.name}</span>
+            </button>
+          ))}
+        </div>
         {totalLines === 0 && data.deltas.length === 0 ? (
           <p className="py-16 text-center text-sm text-zinc-500">
             No surviving lines outside excluded files.
@@ -466,8 +504,8 @@ function Charts({ data }: { data: DashboardData }) {
           />
         )}
         <p className="mt-2 text-xs text-zinc-500">
-          Drag the bar under the chart (or scroll on it) to choose a period. Click a legend entry to
-          hide it; the churn chart and the table follow.
+          Drag the bar under the chart (or scroll on it), or set the dates above, to choose a
+          period. Click a legend entry to hide it; the churn chart and the table follow.
           {data.excludedLines > 0 &&
             ` ${whole.format(data.excludedLines)} lines in vendored, generated or lock files are not counted.`}
         </p>
@@ -635,6 +673,40 @@ function Segmented<T extends string>({
   );
 }
 
+const isoDay = (ms: number) => new Date(ms).toISOString().slice(0, 10);
+
+/** A day picker for one end of the period (UTC days, like the charts' buckets). */
+function DateField({
+  label,
+  value,
+  min,
+  max,
+  onChange,
+}: {
+  label: string;
+  value: number;
+  min: number;
+  max: number;
+  onChange: (ms: number) => void;
+}) {
+  return (
+    <label className="flex items-center gap-1">
+      <span>{label}</span>
+      <input
+        type="date"
+        value={isoDay(value)}
+        min={isoDay(min)}
+        max={isoDay(max)}
+        onChange={(e) => {
+          const ms = Date.parse(`${e.target.value}T00:00:00Z`);
+          if (Number.isFinite(ms)) onChange(ms);
+        }}
+        className="rounded border border-zinc-200 bg-white px-1 py-0.5 text-xs dark:border-zinc-800 dark:bg-zinc-900"
+      />
+    </label>
+  );
+}
+
 function axisStyle(theme: ChartTheme) {
   return {
     axisLine: { lineStyle: { color: theme.grid } },
@@ -663,7 +735,7 @@ function areaChart(
   series: ShownSeries[],
   axis: Axis,
   theme: ChartTheme,
-  hidden: ReadonlySet<string>,
+  hidden: ReadonlySet<number>,
   period: [number, number] | null,
 ): ChartOption {
   const times = data.commits.time;
@@ -680,20 +752,11 @@ function areaChart(
   return {
     animation: false,
     color: series.map((s) => s.color),
-    grid: { left: 8, right: 16, top: 40, bottom: 56, containLabel: true },
+    grid: { left: 8, right: 16, top: 16, bottom: 56, containLabel: true },
+    // The legend is HTML (keyboard-operable) above the chart; this one only hides series.
     legend: {
-      type: 'scroll',
-      top: 0,
-      left: 0,
-      icon: 'roundRect',
-      itemWidth: 12,
-      itemHeight: 8,
-      textStyle: { color: theme.text },
-      inactiveColor: theme.grid,
-      pageTextStyle: { color: theme.muted },
-      pageIconColor: theme.muted,
-      pageIconInactiveColor: theme.grid,
-      selected: Object.fromEntries(series.map((s) => [s.name, !hidden.has(s.name)])),
+      show: false,
+      selected: Object.fromEntries(series.map((s) => [s.id, !hidden.has(s.key)])),
     },
     tooltip: {
       trigger: 'axis',
@@ -701,12 +764,11 @@ function areaChart(
       ...tooltipStyle(theme),
       formatter: (params: unknown) => {
         const list = params as {
-          seriesName: string;
+          seriesIndex: number;
           color: string;
-          dataIndex: number;
-          value: [number, number];
+          value: [number, number, number];
         }[];
-        const idx = list[0]?.dataIndex ?? 0;
+        const idx = list[0]?.value[2] ?? 0;
         const head = `<div style="margin-bottom:4px"><b>${escapeHtml(dateFmt.format((times[idx] ?? 0) * 1000))}</b> · <span style="font-family:monospace">${escapeHtml(data.commits.sha[idx] ?? '')}</span>${data.commits.merge[idx] ? ' · merge' : ''}</div>`;
         let total = 0;
         const lines = [...list]
@@ -714,7 +776,7 @@ function areaChart(
           .map((p) => {
             const v = p.value[1];
             total += v;
-            return `<div style="display:flex;justify-content:space-between;gap:16px"><span>${swatch(p.color)}${escapeHtml(p.seriesName)}</span><span style="font-variant-numeric:tabular-nums">${whole.format(v)}</span></div>`;
+            return `<div style="display:flex;justify-content:space-between;gap:16px"><span>${swatch(p.color)}${escapeHtml(series[p.seriesIndex]?.name ?? '')}</span><span style="font-variant-numeric:tabular-nums">${whole.format(v)}</span></div>`;
           })
           .join('');
         return `${head}${lines}<div style="display:flex;justify-content:space-between;gap:16px;margin-top:4px;border-top:1px solid ${theme.grid};padding-top:4px"><span>Total shown</span><span style="font-variant-numeric:tabular-nums">${whole.format(total)}</span></div>`;
@@ -765,7 +827,7 @@ function areaChart(
     ],
     series: series.map((s) => ({
       type: 'line',
-      name: s.name,
+      name: s.id,
       stack: 'lines',
       symbol: 'none',
       showSymbol: false,
@@ -775,7 +837,10 @@ function areaChart(
       itemStyle: { color: s.color },
       // The crosshair tooltip reads the values; no fading of the other series on hover.
       emphasis: { disabled: true },
-      data: s.values.map((v, i) => [x(i), v]),
+      // [x, lines, commit index]; on the time axis, commits sharing a timestamp show the last.
+      data: s.values
+        .map((v, i) => [x(i), v, i])
+        .filter(([, , i]) => !isTime || times[i ?? 0] !== times[(i ?? 0) + 1]),
     })),
   };
 }
@@ -787,7 +852,7 @@ function churnChart(
   end: number,
   theme: ChartTheme,
 ): ChartOption {
-  const min = Math.min(start, bars[0]?.time ?? start);
+  const at = (b: { time: number }) => Math.max(b.time, start);
   return {
     animation: false,
     grid: { left: 8, right: 16, top: 32, bottom: 8, containLabel: true },
@@ -816,7 +881,7 @@ function churnChart(
     },
     xAxis: {
       type: 'time',
-      min,
+      min: start,
       max: end,
       ...axisStyle(theme),
       splitLine: { show: false },
@@ -833,7 +898,7 @@ function churnChart(
         stack: 'churn',
         barMaxWidth: 14,
         itemStyle: { color: theme.added, borderRadius: [3, 3, 0, 0] },
-        data: bars.map((b) => [b.time, b.added]),
+        data: bars.map((b) => [at(b), b.added]),
       },
       {
         type: 'bar',
@@ -841,7 +906,7 @@ function churnChart(
         stack: 'churn',
         barMaxWidth: 14,
         itemStyle: { color: theme.removed, borderRadius: [0, 0, 3, 3] },
-        data: bars.map((b) => [b.time, -b.removed]),
+        data: bars.map((b) => [at(b), -b.removed]),
       },
     ],
   };
