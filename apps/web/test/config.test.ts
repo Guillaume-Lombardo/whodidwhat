@@ -93,6 +93,7 @@ describe('loadConfig', () => {
       'http://worker:8080/path',
       'http://user@worker',
       'http://worker:65536',
+      'http://worker:8080\\internal',
     ])
       expect(() =>
         loadConfig({ ...env, WORKER_INTERNAL_SECRET: 'w'.repeat(32), WORKER_URL: url }),

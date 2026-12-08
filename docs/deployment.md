@@ -61,7 +61,7 @@ secret has a default, so nothing starts until you set them.
 | `GITLAB_DEFAULT_URL` | web, worker | **required** | GitLab instance preselected at sign-in: `https://gitlab.example.com`, a bare host, or a base URL with a sub-path (`https://example.com/gitlab`). HTTPS only. |
 | `GITLAB_ALLOWED_HOSTS` | web, worker | `GITLAB_DEFAULT_URL` | Instances users may sign in to and the worker may clone from: hosts or base URLs separated by commas or spaces, matched exactly (scheme, host, port, path). When set it must contain `GITLAB_DEFAULT_URL`. A session on an instance removed from the list is ignored. |
 | `BASE_PATH` | web | empty (root) | Sub-path behind a reverse proxy, e.g. `/whodidwhat`: empty or `/segment(/segment)*` with `[A-Za-z0-9._-]`, no trailing slash. Read at container start (one image serves any path). |
-| `WDW_TRUSTED_PROXY_HOPS` | web | `0` | Number of reverse proxies in front of the web port that append the client address to `X-Forwarded-For` (`1` behind one proxy). Used only to tell clients apart for the sign-in rate limit; with `0` the header is ignored and all clients share one budget. When set, only the proxies may reach the web port, otherwise a client connecting directly chooses its own address. |
+| `WDW_TRUSTED_PROXY_HOPS` | web | `0` | Number of reverse proxies in front of the web port that append the client address to `X-Forwarded-For` (`1` behind one proxy). Used only to tell clients apart for the sign-in rate limit; with `0` the header is ignored and all clients share one budget. When set, only the proxies may reach the web port, otherwise a client connecting directly chooses its own address (processes on the host and containers of the compose network count as trusted: they can pick their own budget, not exhaust another client's). |
 | `WDW_WEB_BIND` | compose | `127.0.0.1` | Host interface of the published web port. `0.0.0.0` only for a reverse proxy on another host, with the port firewalled to that proxy: plain http does not keep users signed in anywhere but on `localhost`, and sends their token in clear. |
 | `WDW_WEB_PORT` | compose | `3000` | Host port of the web container. |
 | `WDW_IMAGE_TAG` | compose | `latest` | Image tag to run: a release (`1.2.0`, `1.2`, `1`), `latest` (last release), `main` or `sha-<short>` (see [Images](#images)). |
@@ -108,7 +108,7 @@ Registry, for `linux/amd64` and `linux/arm64`:
 
 | Image | Tags |
 |---|---|
-| `ghcr.io/guillaume-lombardo/whodidwhat-web` | `1.2.0`, `1.2`, `1`, `latest` for a release tag `v1.2.0` (pre-releases such as `v1.3.0-rc.1` get only their own tag); `main` and `sha-<short>` for every commit on `main` |
+| `ghcr.io/guillaume-lombardo/whodidwhat-web` | `1.2.0`, `1.2`, `1`, `latest` for a release tag `v1.2.0` (pre-releases such as `v1.3.0-rc.1` get only their own tag); `main` and `sha-<short>` for commits on `main` (when several land during one build, the ones in between may get no `sha-` tag) |
 | `ghcr.io/guillaume-lombardo/whodidwhat-worker` | the same |
 
 Run the same tag for both images. Pin a release (`WDW_IMAGE_TAG=1.2.0`) in production;
@@ -287,7 +287,9 @@ whodidwhat.example.com {
 ```
 
 **Traefik**: add [`deploy/traefik/whodidwhat.yaml`](../deploy/traefik/whodidwhat.yaml) to its
-file provider, with the service URL `http://127.0.0.1:3000` (no `StripPrefix` middleware). With
+file provider, with the service URL `http://127.0.0.1:3000`, and the names of your HTTPS entry
+point (`entryPoints`, `websecure` in the example) and certificate resolver (`tls.certResolver`,
+`le`); no `StripPrefix` middleware. With
 the Docker provider instead, the same rule goes in labels of the `web` service; prefer a socket
 proxy that only allows reading containers to mounting the Docker socket in an internet-facing
 container (`:ro` does not limit the API).
