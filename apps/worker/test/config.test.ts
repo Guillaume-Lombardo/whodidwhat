@@ -15,6 +15,7 @@ describe('loadWorkerConfig', () => {
       maxRepoBytes: 2048 * 1024 * 1024,
       minFreeBytes: 1024 * 1024 * 1024,
       blameJobs: 4,
+      retention: { analysisRetentionMs: 7 * 86_400_000, purgeIntervalMs: 3_600_000 },
       gitCaFile: undefined,
       allowUnpinnedGit: false,
     });
@@ -38,6 +39,38 @@ describe('loadWorkerConfig', () => {
     expect(() => loadWorkerConfig({ ...BASE, GITLAB_DEFAULT_URL: 'not a url' })).toThrow(
       WorkerConfigError,
     );
+  });
+
+  it.each([
+    ['1h', '10s', 3_600_000, 10_000],
+    [' 12h ', '20m', 43_200_000, 1_200_000],
+    ['30d', '2h', 2_592_000_000, 7_200_000],
+    ['365d', '1d', 31_536_000_000, 86_400_000],
+    ['never', '10s', null, 10_000],
+  ])('supports retention %s with interval %s', (retention, interval, age, cadence) => {
+    expect(
+      loadWorkerConfig({ ...BASE, WDW_ANALYSIS_RETENTION: retention, WDW_PURGE_INTERVAL: interval })
+        .retention,
+    ).toEqual({ analysisRetentionMs: age, purgeIntervalMs: cadence });
+  });
+
+  it.each([
+    ['WDW_ANALYSIS_RETENTION', '59m'],
+    ['WDW_ANALYSIS_RETENTION', '366d'],
+    ['WDW_ANALYSIS_RETENTION', '1.5h'],
+    ['WDW_ANALYSIS_RETENTION', '1h 30m'],
+    ['WDW_ANALYSIS_RETENTION', '1440'],
+    ['WDW_ANALYSIS_RETENTION', 'forever'],
+    ['WDW_PURGE_INTERVAL', '9s'],
+    ['WDW_PURGE_INTERVAL', '25h'],
+    ['WDW_PURGE_INTERVAL', '0m'],
+    ['WDW_PURGE_INTERVAL', '-1m'],
+    ['WDW_PURGE_INTERVAL', '9999999999999999999d'],
+    ['WDW_PURGE_INTERVAL', 'never'],
+  ])('rejects invalid %s=%s with a startup error', (name, value) => {
+    const load = () => loadWorkerConfig({ ...BASE, [name]: value });
+    expect(load).toThrow(WorkerConfigError);
+    expect(load).toThrow(new RegExp(`^${name} must be a duration`));
   });
 
   it('refuses numbers out of range, naming the variable', () => {

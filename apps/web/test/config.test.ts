@@ -28,6 +28,17 @@ describe('loadConfig', () => {
     expect(config.sessionKey).toHaveLength(32);
   });
 
+  it('validates the shared retention settings', () => {
+    const env = { SESSION_SECRET: SECRET, GITLAB_DEFAULT_URL: 'a.example' };
+    expect(
+      loadConfig({ ...env, WDW_ANALYSIS_RETENTION: 'never', WDW_PURGE_INTERVAL: '10s' }).retention,
+    ).toEqual({ analysisRetentionMs: null, purgeIntervalMs: 10_000 });
+    expect(() => loadConfig({ ...env, WDW_ANALYSIS_RETENTION: '0d' })).toThrow(
+      /WDW_ANALYSIS_RETENTION/,
+    );
+    expect(() => loadConfig({ ...env, WDW_PURGE_INTERVAL: 'never' })).toThrow(/WDW_PURGE_INTERVAL/);
+  });
+
   it('reads the allowlist and validates it', () => {
     const config = loadConfig({
       SESSION_SECRET: SECRET,

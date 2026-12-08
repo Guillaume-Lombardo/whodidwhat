@@ -72,6 +72,8 @@ secret has a default, so nothing starts until you set them.
 | `WDW_MAX_REPO_MB` | worker | `2048` | Largest clone on disk; the clone is stopped beyond it. |
 | `WDW_MIN_FREE_MB` | worker | `1024` | Free space to keep on the data volume; a clone is refused or stopped below it. |
 | `WDW_BLAME_JOBS` | worker | `4` | Concurrent `git blame` processes per analysis (1–16). |
+| `WDW_ANALYSIS_RETENTION` | web, worker | `7d` | Age limit for published analyses and finished jobs. Whole units (`s`, `m`, `h`, `d`), from `1h` to `365d`, or `never` to disable deletion by age. |
+| `WDW_PURGE_INTERVAL` | web, worker | `1h` | Time between purge passes after startup, from `10s` to `1d` in the same whole units. Also controls how often the web app evicts cached data for expired or deleted analyses. |
 | `WDW_WORKER_MEM_LIMIT` | compose | `2g` | Memory limit of the worker container (its process count is capped at 256). |
 | `WDW_GIT_CA_FILE` | worker | empty | PEM bundle trusted by git for a GitLab behind a private CA (path inside the container; mount the file). Verification is never disabled. |
 | `NODE_EXTRA_CA_CERTS` | web | empty | Same for the web app's API calls (standard Node.js variable; not in `compose.yaml`: add it with an override, see [private CA](#gitlab-behind-a-private-ca)). |
@@ -87,6 +89,15 @@ secret has a default, so nothing starts until you set them.
 | `WDW_UPSTREAM` | Caddy overlay | `web:3000` | Address of the web app as Caddy sees it. |
 | `WDW_NGINX_TLS_DIR` | nginx overlay | `./deploy/nginx/tls` | Directory holding `fullchain.pem` and `privkey.pem`. |
 | `WDW_ACME_EMAIL` | Traefik overlay | empty | Contact address for Let's Encrypt. |
+
+Compose passes the same retention settings to both services. After editing `.env`, run
+`docker compose up -d --wait` to apply the new values. For separate deployments, pass the same
+values to the web and worker processes when restarting both. The footer shows the active age
+limit. The worker deletes eligible rows at startup or at the next scheduled pass. The 15-minute
+expiry of superseded branch heads runs independently, including with `never`. The one-hour
+minimum retention preserves both the permanent-failure cooldown and the hourly retry limit.
+See [retention and personal data](accuracy-and-privacy.md#privacy-what-is-stored)
+before opting into indefinite retention.
 
 The proxy overlays also default `BASE_PATH` to `/whodidwhat` and `WDW_TRUSTED_PROXY_HOPS` to `1`
 (a value in `.env` wins: leave them empty there, or set exactly those).
@@ -184,8 +195,9 @@ The `data` volume holds `whodidwhat.sqlite` (plus `-wal` and `-shm` files while 
 `clones/` (temporary). Keep it on a **local disk**: SQLite in WAL mode needs shared memory and
 file locks that network file systems (NFS, SMB, some cloud volumes) do not provide.
 
-What is worth backing up: *People & teams* (the work of your users; analyses can be recomputed
-and expire after 7 days anyway). Each user can also export their own with *Export JSON*.
+What is worth backing up: *People & teams* (the work of your users). Analyses can be recomputed
+and follow the configured retention. Each user can also export their own configuration with
+*Export JSON*.
 
 **Backup** (online, consistent, while the stack runs):
 
@@ -223,8 +235,9 @@ docker compose up -d --wait
 - Sessions survive an upgrade (same `SESSION_SECRET`); running analyses are marked *Interrupted*
   and can be started again.
 - When a release changes `algoVersion` or `rulesHash` (shown in the footer), existing analyses
-  are no longer shown; branches are analysed again on demand and the old analyses expire within
-  7 days. *People & teams* are unaffected.
+  are no longer shown and branches are analysed again on demand. Old analyses expire according
+  to the configured retention. With `never`, analyses of the same head under earlier rules
+  can stay until a newer head is observed or the data is erased. *People & teams* are unaffected.
 - To go back, run the previous tag with the backup taken before upgrading.
 
 ## Reverse proxy and HTTPS

@@ -1,4 +1,5 @@
 import type { Db } from '@whodidwhat/core/db';
+import { getConfig } from './config';
 import { type Bucket, bucketFor, bucketStart } from './dashboard-model';
 import { emptyPeopleDoc, type IdentityRef, peopleResolver, type ResolvedIdentity } from './people';
 
@@ -336,8 +337,6 @@ export function readCube(
  * the database first: a purged analysis is never served from here.
  */
 const CACHE_BUDGET_BYTES = 96 * 1024 * 1024;
-/** Analyses are purged after 7 days: their cached form (names, emails) goes as well. */
-const CACHE_RETENTION_MS = 7 * 24 * 3_600_000;
 
 interface CachedAnalysis {
   id: number;
@@ -351,6 +350,7 @@ interface CachedAnalysis {
 
 const cache = new Map<number, { cube: ProjectCube; bytes: number; analysis: CachedAnalysis }>();
 let cachedBytes = 0;
+let cacheSweep: NodeJS.Timeout | undefined;
 
 function sizeOf(cube: ProjectCube): number {
   return (
@@ -377,17 +377,41 @@ const sameAnalysis = (a: CachedAnalysis, b: CachedAnalysis) =>
   a.createdAt === b.createdAt &&
   a.projectPath === b.projectPath;
 
-const expired = (a: CachedAnalysis, now: number) => a.createdAt < now - CACHE_RETENTION_MS;
-
-/** Drops the cubes of analyses the worker purges (names and e-mails leave memory too). */
-function evictExpired(now: number): void {
-  for (const [id, entry] of cache) if (expired(entry.analysis, now)) drop(id);
+/** Drops age-expired cubes, including their names and email addresses. */
+function evictExpired(cutoff: number): void {
+  for (const [id, entry] of cache) if (entry.analysis.createdAt < cutoff) drop(id);
 }
-// Also without requests: a purged analysis does not stay in memory.
-setInterval(() => evictExpired(Date.now()), 60 * 60_000).unref();
 
-export function cachedCube(db: Db, analysis: CachedAnalysis, now = Date.now()): ProjectCube {
-  evictExpired(now);
+/** Also forget superseded analyses that the worker has deleted, including with `never`. */
+function evictDeleted(db: Db): void {
+  if (cache.size === 0) return;
+  try {
+    // Bind one value so the query works even when the cache has more entries than SQLite's
+    // parameter limit.
+    const liveIds = db.$client
+      .prepare('select id from analyses where id in (select value from json_each(?))')
+      .pluck()
+      .all(JSON.stringify([...cache.keys()])) as number[];
+    const live = new Set(liveIds);
+    for (const id of cache.keys()) if (!live.has(id)) drop(id);
+  } catch {
+    // If the database is unavailable, the next successful read starts with an empty cache.
+    clearCubeCache();
+  }
+}
+
+export function cachedCube(
+  db: Db,
+  analysis: CachedAnalysis,
+  { analysisRetentionMs, purgeIntervalMs } = getConfig().retention,
+  now = Date.now(),
+): ProjectCube {
+  const cutoff = analysisRetentionMs === null ? -Infinity : now - analysisRetentionMs;
+  if (analysisRetentionMs !== null) evictExpired(cutoff);
+  cacheSweep ??= setInterval(() => {
+    if (analysisRetentionMs !== null) evictExpired(Date.now() - analysisRetentionMs);
+    evictDeleted(db);
+  }, purgeIntervalMs).unref();
   const hit = cache.get(analysis.id);
   // An id names one analysis for the life of a database file; a replaced file may reuse it.
   if (hit && sameAnalysis(hit.analysis, analysis)) {
@@ -398,7 +422,7 @@ export function cachedCube(db: Db, analysis: CachedAnalysis, now = Date.now()): 
   drop(analysis.id);
   const cube = readCube(db, analysis);
   const bytes = sizeOf(cube);
-  if (bytes <= CACHE_BUDGET_BYTES && !expired(analysis, now)) {
+  if (bytes <= CACHE_BUDGET_BYTES && analysis.createdAt >= cutoff) {
     const { id, instance, projectId, branch, sha, createdAt, projectPath } = analysis;
     cache.set(id, {
       cube,
@@ -414,10 +438,11 @@ export function cachedCube(db: Db, analysis: CachedAnalysis, now = Date.now()): 
   return cube;
 }
 
-/** Tests only. */
 export function clearCubeCache(): void {
   cache.clear();
   cachedBytes = 0;
+  clearInterval(cacheSweep);
+  cacheSweep = undefined;
 }
 
 /** Bucket index of each day on a timeline starting at `firstDay`. */

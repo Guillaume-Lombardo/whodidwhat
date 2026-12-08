@@ -1,7 +1,11 @@
+import { analysisRetentionLabel } from '@whodidwhat/core/shared';
+import { connection } from 'next/server';
+import { getConfig } from '@/lib/config';
 import { buildInfo } from '@/lib/version';
 
 /** Version line for support: image version and revision, algorithm version and rules hash. */
-export function Footer() {
+export async function Footer() {
+  await connection();
   const info = buildInfo();
   return (
     <footer
@@ -10,7 +14,8 @@ export function Footer() {
     >
       whodidwhat {info.version}
       {info.revision !== null && ` (${info.revision.slice(0, 12)})`} · algorithm v
-      {String(info.algoVersion)} · rules {info.rulesHash.slice(0, 12)}
+      {String(info.algoVersion)} · rules {info.rulesHash.slice(0, 12)} ·{' '}
+      {analysisRetentionLabel(getConfig().retention.analysisRetentionMs)}
     </footer>
   );
 }

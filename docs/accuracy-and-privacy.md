@@ -86,11 +86,24 @@ choice (local storage).
 
 | Data | Where | How long |
 |---|---|---|
-| Analyses: project id and path, branch and analysed commit; per commit of its history, the author's name and email (after mailmap), commit sha and dates; line counts per author, language and day | SQLite, tables written by the worker | **7 days** after the analysis, then deleted with all its rows (hourly purge). Older heads of a branch: 15 minutes after a newer head is seen. |
-| Analysis jobs (project, branch, state, progress, error reason; who asked is kept in the worker's memory only, for the per-user limits) | SQLite | 7 days after they finish |
+| Analyses: project id and path, branch and analysed commit; per commit of its history, the author's name and email (after mailmap), commit sha and dates; line counts per author, language and day | SQLite, tables written by the worker | `WDW_ANALYSIS_RETENTION` after creation once published (default `7d`, or `never` for no age limit), then deleted with all its rows on the next purge pass. Older heads of a branch: 15 minutes after a replacement head is seen. |
+| Analysis jobs (project, branch, state, progress, error reason; who asked is kept in the worker's memory only, for the per-user limits) | SQLite | Same configured retention, measured from job completion. |
 | *People & teams* of each viewer: people names, team names, and the git names and emails merged into them, per GitLab user and instance | SQLite, table `people_configs` (written by the web app) | **Until the user clicks *Delete all*** (it is not purged with the analyses). The previous version is kept for *Undo* until the next change or *Delete all*. |
 | Session (GitLab instance, user id, username, display name, avatar URL, token rights, and the token) | Encrypted cookie in the viewer's browser only (`HttpOnly`, `Secure`) | 8 hours, or until sign-out |
 | Logs | Container output (`docker compose logs`) | As configured for your container runtime |
+
+The footer shows the effective retention. The age-based purge runs on worker startup and then
+every `WDW_PURGE_INTERVAL` (default `1h`). The web app's derived analysis cache has the same age
+limit and a 96 MB memory budget. It drops data for analyses deleted by the worker on the next
+cache sweep, including with `never`. Each request looks up the analysis in SQLite before using
+a cached copy.
+
+With `never`, current analyses retain commit metadata and authors' names and emails
+indefinitely. Finished jobs also accumulate, so the database and its backups can keep growing.
+A new branch head observed by whodidwhat still starts the 15-minute cleanup of the older head.
+Temporary clones and unfinished analyses are cleaned up independently, and the worker still
+reclaims unused database pages. New clones are refused when free disk space drops below
+`WDW_MIN_FREE_MB`. A branch that is never checked again can keep its last analysis.
 
 **Never stored:**
 
@@ -113,6 +126,7 @@ same names and emails); it is only created on that explicit click. Administrator
 the whole database (see [deployment.md](deployment.md#data-volume-backup-and-restore)); the backup holds the
 same personal data and should be handled like it.
 
-**Erasing data:** a viewer erases their *People & teams* with *Delete all*. Analyses disappear
-by themselves after 7 days. An administrator can erase everything by removing the data volume
-(`docker compose down -v`).
+**Erasing data:** a viewer erases their *People & teams* with *Delete all*. To age out retained
+analyses, an administrator can set a finite retention in `.env` and apply it with
+`docker compose up -d --wait`. Removing the data volume (`docker compose down -v`) erases all data
+in that volume, including *People & teams*. Backups must be managed separately.

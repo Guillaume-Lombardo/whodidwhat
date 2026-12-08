@@ -3,6 +3,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { ALGO_VERSION, DB_FILE, openDatabase, rulesHash, type Db } from '@whodidwhat/core/db';
 import { migrateDatabase } from '@whodidwhat/core/db/migrate';
+import { loadRetentionConfig } from '@whodidwhat/core/shared';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import { aggregate, cachedCube, clearCubeCache, type ProjectCube } from '../lib/aggregate';
 
@@ -13,6 +14,7 @@ import { aggregate, cachedCube, clearCubeCache, type ProjectCube } from '../lib/
  * test/aggregate.bench.test.ts`): it writes ~200 MB to a temporary database.
  */
 const enabled = process.env.WDW_BENCH === '1';
+const retention = loadRetentionConfig({});
 const PROJECTS = 50;
 const COMMITS = 10_000;
 const LANGS = ['TypeScript', 'Go', 'Python', 'Java', 'CSS', 'Markdown', 'YAML', 'Shell'];
@@ -153,7 +155,9 @@ describe.skipIf(!enabled)('aggregation performance (50 projects × 10k commits)'
   it('reads the projects once, then aggregates quickly', () => {
     clearCubeCache();
     const load = (): ProjectCube[] =>
-      db.transaction(() => analysesRows.map((a) => cachedCube(db, a)), { behavior: 'deferred' });
+      db.transaction(() => analysesRows.map((a) => cachedCube(db, a, retention)), {
+        behavior: 'deferred',
+      });
     const cold = time(load);
     const warmLoad = time(load);
     const cubes = cold.value;

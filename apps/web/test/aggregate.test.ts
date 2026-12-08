@@ -3,7 +3,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { ALGO_VERSION, DB_FILE, openDatabase, rulesHash } from '@whodidwhat/core/db';
 import { migrateDatabase } from '@whodidwhat/core/db/migrate';
-import { describe, expect, it } from 'vitest';
+import { describe, expect, it, vi } from 'vitest';
 import {
   aggregate,
   type AggregateOptions,
@@ -383,21 +383,40 @@ describe('cube cache', () => {
         projectPath: 'g/p',
       };
       clearCubeCache();
-      const first = cachedCube(db, row, now);
-      expect(cachedCube(db, row, now)).toBe(first);
+      const retention = { analysisRetentionMs: 3_600_000, purgeIntervalMs: 10_000 };
+      const first = cachedCube(db, row, retention, now);
+      expect(cachedCube(db, row, retention, now)).toBe(first);
       // Same id, another analysis (a replaced database file): read again.
-      const other = cachedCube(db, { ...row, sha: 'b'.repeat(40) }, now);
+      const other = cachedCube(db, { ...row, sha: 'b'.repeat(40) }, retention, now);
       expect(other).not.toBe(first);
-      // Past the 7-day retention the cached form is dropped.
-      expect(cachedCube(db, { ...row, sha: 'b'.repeat(40) }, now)).toBe(other);
-      expect(cachedCube(db, { ...row, sha: 'b'.repeat(40) }, now + 8 * 86_400_000)).not.toBe(other);
+      // Past the configured retention the cached form is dropped.
+      expect(cachedCube(db, { ...row, sha: 'b'.repeat(40) }, retention, now)).toBe(other);
+      expect(
+        cachedCube(
+          db,
+          { ...row, sha: 'b'.repeat(40) },
+          retention,
+          now + retention.analysisRetentionMs + 1,
+        ),
+      ).not.toBe(other);
       // An analysis already past the retention is read but not kept.
-      const old = { ...row, createdAt: now - 8 * 86_400_000 };
-      const read = cachedCube(db, old, now);
-      // Seen from its own day it is not expired: a kept copy would be served here.
-      expect(cachedCube(db, old, old.createdAt)).not.toBe(read);
+      const old = { ...row, createdAt: now - retention.analysisRetentionMs - 1 };
+      const read = cachedCube(db, old, retention, now);
+      // Seen at its creation time it is not expired: a kept copy would be served here.
+      expect(cachedCube(db, old, retention, old.createdAt)).not.toBe(read);
+      clearCubeCache();
+      vi.useFakeTimers();
+      const never = { ...retention, analysisRetentionMs: null };
+      const kept = cachedCube(db, old, never, now);
+      vi.advanceTimersByTime(never.purgeIntervalMs);
+      expect(cachedCube(db, old, never, now + 30 * DAY_MS)).toBe(kept);
+
+      db.$client.prepare('delete from analyses where id = ?').run(id);
+      vi.advanceTimersByTime(never.purgeIntervalMs);
+      expect(cachedCube(db, old, never, now)).not.toBe(kept);
     } finally {
       clearCubeCache();
+      vi.useRealTimers();
       db.$client.close();
       await rm(dir, { recursive: true, force: true });
     }
