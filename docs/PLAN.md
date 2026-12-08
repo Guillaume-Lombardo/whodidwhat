@@ -175,7 +175,7 @@ documented and versioned rules, not enterprise-critical. Repos < 10k commits eac
   clone, by analysed sha after it; on worker start, `queued`/`running` → `interrupted`; finished
   jobs follow the configured retention from their finish time.
 - Charts: ECharts. One image per app + `compose.yaml` (Docker & Podman).
-- **Images:** `ghcr.io/guillaume-lombardo/whodidwhat-{web,worker}` (private, `linux/amd64` +
+- **Images:** `ghcr.io/guillaume-lombardo/whodidwhat-{web,worker}` (public, `linux/amd64` +
   `linux/arm64`), built by GitHub Actions on every PR (no push), published on push to `main`
   (`main`, `sha-<short>`) and on `v*` tags (semver tags, `latest` for releases), with OCI labels;
   only the publishing job has `packages: write`. `compose.yaml` runs the published images
