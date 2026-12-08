@@ -141,6 +141,28 @@ describe('job queue', () => {
     expect(again).toMatchObject({ jobId: first.jobId, state: 'failed' });
     expect(clones).toBe(1);
     expect(store.count('jobs')).toBe(1);
+    // A job created while the first still ran does not hide that failure.
+    const late = Date.now() + 1;
+    db.insert(jobs)
+      .values({
+        id: 'later-queued',
+        instance: INSTANCE,
+        projectId: 7,
+        branch: 'main',
+        expectedSha: SHA_A,
+        algoVersion: ALGO_VERSION,
+        rulesHash: CURRENT_RULES_HASH,
+        state: 'queued',
+        phase: 'queued',
+        createdAt: late,
+        updatedAt: late,
+      })
+      .run();
+    expect(q.enqueue(request({ username: 'carol' }))).toMatchObject({
+      jobId: first.jobId,
+      state: 'failed',
+    });
+    db.delete(jobs).where(eq(jobs.id, 'later-queued')).run();
     // After the cooldown, a retry runs again.
     db.update(jobs)
       .set({ finishedAt: Date.now() - FAILURE_COOLDOWN_MS - 1 })

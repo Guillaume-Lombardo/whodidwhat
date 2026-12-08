@@ -38,7 +38,7 @@ export class QueueFull extends Error {
 }
 
 /** Failures that a retry of the same head cannot fix (whatever the requester's token). */
-const PERMANENT_FAILURES = new Set([
+const PERMANENT_FAILURES = [
   'invalid_request',
   'protocol_refused',
   'redirect',
@@ -47,7 +47,7 @@ const PERMANENT_FAILURES = new Set([
   'repo_too_large',
   'timeout',
   'analysis_failed',
-]);
+];
 /** A permanent failure answers new requests for the same head this long. */
 export const FAILURE_COOLDOWN_MS = 15 * 60_000;
 const RETRY_WINDOW_MS = 3_600_000;
@@ -87,6 +87,8 @@ interface Job {
   request: JobRequest | null;
   state: 'queued' | 'running';
   expiry?: NodeJS.Timeout;
+  /** Epoch ms after which the job may no longer start. */
+  deadline: number;
 }
 
 export const CURRENT_RULES_HASH = rulesHash();
@@ -154,16 +156,15 @@ export class JobQueue {
       return { jobId: active.id, state: active.state, analysisId: null, deduplicated: true };
     }
     const now = Date.now();
+    const permanent = store.lastJob(base, {
+      codes: PERMANENT_FAILURES,
+      since: now - FAILURE_COOLDOWN_MS,
+    });
+    if (permanent) {
+      return { jobId: permanent.id, state: 'failed', analysisId: null, deduplicated: true };
+    }
     const last = store.lastJob(base);
     const retry = last?.state === 'failed' || last?.state === 'interrupted';
-    if (
-      last &&
-      retry &&
-      PERMANENT_FAILURES.has(last.errorCode ?? '') &&
-      now - (last.finishedAt ?? 0) < FAILURE_COOLDOWN_MS
-    ) {
-      return { jobId: last.id, state: 'failed', analysisId: null, deduplicated: true };
-    }
     const user = JSON.stringify([request.instance, request.username]);
     let mine = 0;
     for (const j of this.byKey.values()) if (j.user === user) mine++;
@@ -175,12 +176,20 @@ export class JobQueue {
       throw new QueueFull('retries');
     }
     if (this.pending.length >= (this.opts.maxQueued ?? 50)) throw new QueueFull('queue');
-    const job: Job = { id: randomUUID(), key, user, request, state: 'queued' };
+    const wait = this.opts.maxQueueWaitMs ?? 15 * 60_000;
+    const job: Job = {
+      id: randomUUID(),
+      key,
+      user,
+      request,
+      state: 'queued',
+      deadline: now + wait,
+    };
     store.createJob({ id: job.id, ...base });
     if (retry) this.retries.set(user, [...recent, now]);
     this.byKey.set(key, job);
     this.pending.push(job);
-    job.expiry = setTimeout(() => this.expire(job), this.opts.maxQueueWaitMs ?? 15 * 60_000);
+    job.expiry = setTimeout(() => this.expire(job), wait);
     job.expiry.unref();
     queueMicrotask(() => this.pump());
     return { jobId: job.id, state: 'queued', analysisId: null, deduplicated: false };
@@ -189,7 +198,9 @@ export class JobQueue {
   /** A job that waited too long: failed, and its token forgotten. */
   private expire(job: Job): void {
     if (job.state !== 'queued') return;
-    this.pending.splice(this.pending.indexOf(job), 1);
+    clearTimeout(job.expiry);
+    const i = this.pending.indexOf(job);
+    if (i >= 0) this.pending.splice(i, 1);
     if (job.request) job.request.token = '';
     job.request = null;
     this.opts.store.failJob(
@@ -227,6 +238,10 @@ export class JobQueue {
     while (this.running < this.opts.concurrency && this.pending.length > 0) {
       const job = this.pending.shift();
       if (!job) break;
+      if (Date.now() >= job.deadline) {
+        this.expire(job);
+        continue;
+      }
       this.running++;
       job.state = 'running';
       clearTimeout(job.expiry);

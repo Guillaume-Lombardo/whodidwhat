@@ -46,7 +46,8 @@ export function currentAnalysis(db: Db, ref: BranchRef, headSha: string) {
 }
 
 /**
- * Status of the branch at `headSha`: published analysis, else the latest job for that head.
+ * Status of the branch at `headSha`: published analysis, else a pending job for that head, else
+ * the latest one.
  * Read in one transaction, so a publication between the two queries is never missed.
  */
 export function analysisStatus(db: Db, ref: BranchRef, headSha: string): AnalysisStatus {
@@ -77,7 +78,13 @@ function readStatus(db: Db, ref: BranchRef, headSha: string): AnalysisStatus {
         or(eq(jobs.expectedSha, headSha), eq(jobs.sha, headSha)),
       ),
     )
-    .orderBy(desc(jobs.createdAt), desc(sql`rowid`))
+    // Jobs are per requester: one still queued or running wins over a newer one that already
+    // failed (maybe another user's token), so nobody is shown a failure while a job is pending.
+    .orderBy(
+      desc(sql`${jobs.state} in ('queued', 'running')`),
+      desc(jobs.createdAt),
+      desc(sql`rowid`),
+    )
     .get();
   if (!job) return { state: 'missing', sha: headSha };
   switch (job.state) {

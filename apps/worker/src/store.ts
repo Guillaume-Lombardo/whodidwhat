@@ -8,7 +8,7 @@ import {
   jobs,
   ownershipDelta,
 } from '@whodidwhat/core/db';
-import { and, desc, eq, inArray, isNull, lt, ne, notInArray, sql } from 'drizzle-orm';
+import { and, desc, eq, gte, inArray, isNull, lt, ne, notInArray, sql } from 'drizzle-orm';
 
 /**
  * Every write of the worker (the only writer of the shared database). Transactions stay short:
@@ -31,6 +31,15 @@ export const SUPERSEDED_TTL_MS = 15 * 60_000;
 export const JOB_RETENTION_MS = 7 * 24 * 3_600_000;
 
 const BATCH_ROWS = 2000;
+
+interface HeadKey {
+  instance: string;
+  projectId: number;
+  branch: string;
+  expectedSha: string;
+  algoVersion: number;
+  rulesHash: string;
+}
 
 export class Store {
   constructor(readonly db: Db) {}
@@ -113,22 +122,10 @@ export class Store {
       .run();
   }
 
-  /** Latest job requested for this branch head (any requester). */
-  lastJob(key: {
-    instance: string;
-    projectId: number;
-    branch: string;
-    expectedSha: string;
-    algoVersion: number;
-    rulesHash: string;
-  }) {
+  /** Latest job requested for this branch head (any requester), optionally a failure. */
+  lastJob(key: HeadKey, failure?: { codes: string[]; since: number }) {
     return this.db
-      .select({
-        id: jobs.id,
-        state: jobs.state,
-        errorCode: jobs.errorCode,
-        finishedAt: jobs.finishedAt,
-      })
+      .select({ id: jobs.id, state: jobs.state })
       .from(jobs)
       .where(
         and(
@@ -138,6 +135,12 @@ export class Store {
           eq(jobs.expectedSha, key.expectedSha),
           eq(jobs.algoVersion, key.algoVersion),
           eq(jobs.rulesHash, key.rulesHash),
+          failure &&
+            and(
+              eq(jobs.state, 'failed'),
+              inArray(jobs.errorCode, failure.codes),
+              gte(jobs.finishedAt, failure.since),
+            ),
         ),
       )
       .orderBy(desc(jobs.createdAt), desc(sql`rowid`))

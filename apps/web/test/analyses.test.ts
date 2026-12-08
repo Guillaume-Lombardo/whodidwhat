@@ -344,6 +344,12 @@ describe('current analysis = the analysis of the head sha', () => {
     resetAccessCache();
     [s] = await statuses(cookie, '101:main');
     expect(s?.status).toEqual({ state: 'interrupted', sha: S1 });
+    // Jobs are per requester: one still running wins over a newer failure of another one.
+    job(101, 'main', S1, 'running', 3);
+    job(101, 'main', S1, 'failed', 4);
+    resetAccessCache();
+    [s] = await statuses(cookie, '101:main');
+    expect(s?.status).toMatchObject({ state: 'running', sha: S1 });
   });
 
   it('re-checks a cached head at once when its job ended on another sha', async () => {
