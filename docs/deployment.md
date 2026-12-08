@@ -36,14 +36,16 @@ cp .env.example .env
 #   SESSION_SECRET=$(openssl rand -base64 48)
 #   WORKER_INTERNAL_SECRET=$(openssl rand -base64 48)
 #   GITLAB_DEFAULT_URL=https://gitlab.example.com
+# and, until the first release is published, WDW_IMAGE_TAG=main
 docker login ghcr.io            # the images are private: see Images
 docker compose up -d --wait     # or: podman compose up -d
 curl -fsS http://127.0.0.1:3000/api/health
 ```
 
-Then put it behind HTTPS (the session cookie is `Secure`): see
-[Reverse proxy and HTTPS](#reverse-proxy-and-https). Without a proxy, browse it on
-`http://localhost:3000` only (browsers treat `localhost` as secure).
+The web port is published on the host's loopback only (`WDW_WEB_BIND`). Put it behind HTTPS (the
+session cookie is `Secure`): see [Reverse proxy and HTTPS](#reverse-proxy-and-https). Without a
+proxy, browse it on `http://localhost:3000` from that host only (browsers treat `localhost` as
+secure).
 
 ## Configuration
 
@@ -60,7 +62,7 @@ secret has a default, so nothing starts until you set them.
 | `GITLAB_ALLOWED_HOSTS` | web, worker | `GITLAB_DEFAULT_URL` | Instances users may sign in to and the worker may clone from: hosts or base URLs separated by commas or spaces, matched exactly (scheme, host, port, path). When set it must contain `GITLAB_DEFAULT_URL`. A session on an instance removed from the list is ignored. |
 | `BASE_PATH` | web | empty (root) | Sub-path behind a reverse proxy, e.g. `/whodidwhat`: empty or `/segment(/segment)*` with `[A-Za-z0-9._-]`, no trailing slash. Read at container start (one image serves any path). |
 | `WDW_TRUSTED_PROXY_HOPS` | web | `0` | Number of reverse proxies in front of the web port that append the client address to `X-Forwarded-For` (`1` behind one proxy). Used only to tell clients apart for the sign-in rate limit; with `0` the header is ignored and all clients share one budget. When set, only the proxies may reach the web port, otherwise a client connecting directly chooses its own address. |
-| `WDW_WEB_BIND` | compose | `0.0.0.0` | Host interface of the published web port: `127.0.0.1` when the proxy runs on the same host. |
+| `WDW_WEB_BIND` | compose | `127.0.0.1` | Host interface of the published web port. `0.0.0.0` only for a reverse proxy on another host, with the port firewalled to that proxy: plain http does not keep users signed in anywhere but on `localhost`, and sends their token in clear. |
 | `WDW_WEB_PORT` | compose | `3000` | Host port of the web container. |
 | `WDW_IMAGE_TAG` | compose | `latest` | Image tag to run: a release (`1.2.0`, `1.2`, `1`), `latest` (last release), `main` or `sha-<short>` (see [Images](#images)). |
 | `WDW_IMAGE_PREFIX` | compose | `ghcr.io/guillaume-lombardo/whodidwhat` | Registry and name prefix of the images (`-web`, `-worker` are appended): change it for a mirror. |
@@ -80,6 +82,14 @@ secret has a default, so nothing starts until you set them.
 | `WORKER_PORT` | worker | `8080` | Worker's internal port. Leave as is with compose. |
 | `WDW_ALLOW_UNPINNED_GIT` | worker | unset | `1` accepts a git other than the image's pinned version. Development outside the image only (not passed by compose). |
 | `WDW_VERSION`, `WDW_REVISION` | images | set by the build | Version and commit shown in the footer and `/api/health`. Build arguments of the images, not settings. |
+| `WDW_PROXY_HTTP_PORT`, `WDW_PROXY_HTTPS_PORT` | proxy overlays | `80`, `443` | Host ports of the example proxy (`deploy/`). |
+| `WDW_SITE_ADDRESS` | Caddy overlay | `whodidwhat.example.com` | Site address Caddy serves and gets a certificate for. |
+| `WDW_UPSTREAM` | Caddy overlay | `web:3000` | Address of the web app as Caddy sees it. |
+| `WDW_NGINX_TLS_DIR` | nginx overlay | `./deploy/nginx/tls` | Directory holding `fullchain.pem` and `privkey.pem`. |
+| `WDW_ACME_EMAIL` | Traefik overlay | empty | Contact address for Let's Encrypt. |
+
+The proxy overlays also default `BASE_PATH` to `/whodidwhat` and `WDW_TRUSTED_PROXY_HOPS` to `1`
+(a value in `.env` wins: leave them empty there, or set exactly those).
 
 The secrets are `SESSION_SECRET`, `WORKER_INTERNAL_SECRET` and, if you write one in a
 `docker login` helper, your registry token. Keep `.env` readable by its owner only
@@ -88,7 +98,8 @@ The secrets are `SESSION_SECRET`, `WORKER_INTERNAL_SECRET` and, if you write one
 Limits that are not settings: sign-in 10 attempts per minute per client and 30 overall;
 *People & teams* changes (including undo, import and *Delete all*) 60 per minute per GitLab user
 and 600 overall; 50 queued analyses, 3 per GitLab user; 10 retries of failed analyses per user
-and hour. Beyond them the app answers `429` with `Retry-After`.
+and hour. Beyond them the app answers `429` (with `Retry-After` for sign-in and *People &
+teams*).
 
 ## Images
 
@@ -240,14 +251,16 @@ except on `localhost`), `HttpOnly`, `SameSite=Lax` and limited to `Path=<BASE_PA
 The app sends `X-Frame-Options: DENY`, `frame-ancestors 'none'`, `Referrer-Policy: same-origin`
 and `X-Content-Type-Options: nosniff`; add HSTS at the proxy if you want it.
 
-Examples, each with `BASE_PATH=/whodidwhat` and `WDW_TRUSTED_PROXY_HOPS=1`, runnable as compose
-overlays (the proxy joins the compose network and reaches `web:3000`):
+Examples, runnable as compose overlays: the proxy joins the compose network and reaches
+`web:3000`, the web port stays on the host's loopback, and the overlay sets
+`BASE_PATH=/whodidwhat` and `WDW_TRUSTED_PROXY_HOPS=1` unless `.env` sets them. HSTS lines are
+included, commented out. None of them gets access to the Docker socket.
 
 | Proxy | Files | Run |
 |---|---|---|
 | Caddy (automatic HTTPS) | [`deploy/caddy/Caddyfile`](../deploy/caddy/Caddyfile), [`compose.caddy.yaml`](../deploy/caddy/compose.caddy.yaml) | `WDW_SITE_ADDRESS=whodidwhat.example.com docker compose -f compose.yaml -f deploy/caddy/compose.caddy.yaml up -d` |
 | nginx | [`deploy/nginx/whodidwhat.conf`](../deploy/nginx/whodidwhat.conf), [`compose.nginx.yaml`](../deploy/nginx/compose.nginx.yaml) | certificate in `deploy/nginx/tls/`, then `docker compose -f compose.yaml -f deploy/nginx/compose.nginx.yaml up -d` |
-| Traefik v3 (Let's Encrypt) | [`deploy/traefik/compose.traefik.yaml`](../deploy/traefik/compose.traefik.yaml) | `WDW_SITE_HOST=whodidwhat.example.com WDW_ACME_EMAIL=you@example.com docker compose -f compose.yaml -f deploy/traefik/compose.traefik.yaml up -d` |
+| Traefik v3 (Let's Encrypt) | [`deploy/traefik/whodidwhat.yaml`](../deploy/traefik/whodidwhat.yaml) (route, file provider), [`compose.traefik.yaml`](../deploy/traefik/compose.traefik.yaml) | host name in `whodidwhat.yaml`, then `WDW_ACME_EMAIL=you@example.com docker compose -f compose.yaml -f deploy/traefik/compose.traefik.yaml up -d` |
 
 `WDW_PROXY_HTTP_PORT` / `WDW_PROXY_HTTPS_PORT` change the host ports (default 80 and 443). With a
 proxy already running on the host, use its part only:
@@ -273,13 +286,11 @@ whodidwhat.example.com {
 }
 ```
 
-**Traefik** (labels on the `web` service; no `StripPrefix` middleware):
-
-```yaml
-traefik.http.routers.whodidwhat.rule: Host(`whodidwhat.example.com`) && (Path(`/whodidwhat`) || PathPrefix(`/whodidwhat/`))
-traefik.http.routers.whodidwhat.tls.certresolver: le
-traefik.http.services.whodidwhat.loadbalancer.server.port: '3000'
-```
+**Traefik**: add [`deploy/traefik/whodidwhat.yaml`](../deploy/traefik/whodidwhat.yaml) to its
+file provider, with the service URL `http://127.0.0.1:3000` (no `StripPrefix` middleware). With
+the Docker provider instead, the same rule goes in labels of the `web` service; prefer a socket
+proxy that only allows reading containers to mounting the Docker socket in an internet-facing
+container (`:ro` does not limit the API).
 
 Behind a second proxy or a load balancer that terminates TLS before nginx, make sure the
 `X-Forwarded-Proto` that reaches the app says `https` (nginx: forward the incoming header instead

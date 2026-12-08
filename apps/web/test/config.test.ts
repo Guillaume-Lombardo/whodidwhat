@@ -88,7 +88,12 @@ describe('loadConfig', () => {
       secret: 'w'.repeat(32),
     });
     expect(loadConfig(env).worker).toBeNull();
-    for (const url of ['ftp://worker', 'http://worker:8080/path', 'http://user@worker'])
+    for (const url of [
+      'ftp://worker',
+      'http://worker:8080/path',
+      'http://user@worker',
+      'http://worker:65536',
+    ])
       expect(() =>
         loadConfig({ ...env, WORKER_INTERNAL_SECRET: 'w'.repeat(32), WORKER_URL: url }),
       ).toThrow(/WORKER_URL/);

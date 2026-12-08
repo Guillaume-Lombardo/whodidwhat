@@ -4,7 +4,7 @@ name: Images
 # - pull requests: build only (no registry login, nothing pushed);
 # - push to main: ghcr.io/guillaume-lombardo/whodidwhat-{web,worker}:main and :sha-<short>;
 # - tag v<semver>: :<version>, :<major>.<minor>, :<major> (from 1.0.0) and :latest (not for
-#   pre-releases such as v1.0.0-rc.1).
+#   pre-releases such as v1.0.0-rc.1); a v* tag that is not semver publishes nothing.
 on:
   pull_request:
   push:
@@ -54,7 +54,7 @@ jobs:
           labels: ${{ steps.meta.outputs.labels }}
           build-args: |
             WDW_VERSION=${{ steps.meta.outputs.version }}
-            WDW_REVISION=${{ github.event.pull_request.head.sha }}
+            WDW_REVISION=${{ github.sha }}
           # Reads the cache written by main; pull requests do not write it.
           cache-from: type=gha,scope=${{ matrix.image }}
 
@@ -83,16 +83,17 @@ jobs:
         uses: docker/metadata-action@v6
         with:
           images: ${{ env.IMAGE_PREFIX }}-${{ matrix.image }}
-          flavor: latest=false
+          # latest only for a release: a semver tag without pre-release part.
+          flavor: latest=auto
           tags: |
             type=ref,event=branch
             type=sha,prefix=sha-,format=short,enable=${{ github.ref_type == 'branch' }}
             type=semver,pattern={{version}}
             type=semver,pattern={{major}}.{{minor}}
             type=semver,pattern={{major}},enable=${{ !startsWith(github.ref, 'refs/tags/v0.') }}
-            type=raw,value=latest,enable=${{ github.ref_type == 'tag' && !contains(github.ref_name, '-') }}
           labels: org.opencontainers.image.title=whodidwhat-${{ matrix.image }}
       - uses: docker/build-push-action@v7
+        if: steps.meta.outputs.tags != ''
         with:
           context: .
           file: apps/${{ matrix.image }}/Dockerfile

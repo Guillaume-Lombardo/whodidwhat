@@ -1,7 +1,6 @@
 # nginx in front of whodidwhat, in the same compose project. Put the certificate and key in
 # deploy/nginx/tls/fullchain.pem and privkey.pem (or change the mount), set server_name in
 # deploy/nginx/whodidwhat.conf, then:
-#   BASE_PATH=/whodidwhat WDW_TRUSTED_PROXY_HOPS=1 WDW_WEB_BIND=127.0.0.1 \
 #   docker compose -f compose.yaml -f deploy/nginx/compose.nginx.yaml up -d
 services:
   nginx:
@@ -16,3 +15,9 @@ services:
       web:
         condition: service_healthy
     restart: unless-stopped
+
+  web:
+    environment:
+      # This proxy serves /whodidwhat and is the one hop in front of the app.
+      BASE_PATH: ${BASE_PATH:-/whodidwhat}
+      WDW_TRUSTED_PROXY_HOPS: ${WDW_TRUSTED_PROXY_HOPS:-1}

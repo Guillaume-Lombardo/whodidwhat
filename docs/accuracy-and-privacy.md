@@ -103,8 +103,8 @@ choice (local storage).
 - File contents, file names and commit messages are not stored.
 
 Who sees what: a dashboard or the *People & teams* list only ever shows data of branches the
-viewer's own GitLab token can read at that moment (checked with GitLab on every read, cached
-5 minutes). Analyses are shared between viewers who can read the same branch; *People & teams*
+viewer's own GitLab token can read (checked with GitLab on every read; a check is reused for
+5 minutes, so access removed in GitLab can still show data for up to 5 minutes). Analyses are shared between viewers who can read the same branch; *People & teams*
 are private to each GitLab user (every token of a group or project access token's bot user
 shares one).
 

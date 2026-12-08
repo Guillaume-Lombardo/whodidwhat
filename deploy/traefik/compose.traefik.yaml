@@ -1,16 +1,17 @@
-# Traefik in front of whodidwhat, in the same compose project (Let's Encrypt over TLS-ALPN):
-#   BASE_PATH=/whodidwhat WDW_TRUSTED_PROXY_HOPS=1 WDW_WEB_BIND=127.0.0.1 \
-#   WDW_SITE_HOST=whodidwhat.example.com WDW_ACME_EMAIL=admin@example.com \
+# Traefik in front of whodidwhat, in the same compose project (Let's Encrypt over TLS-ALPN). Set
+# the host name in deploy/traefik/whodidwhat.yaml, then:
+#   WDW_ACME_EMAIL=admin@example.com \
 #   docker compose -f compose.yaml -f deploy/traefik/compose.traefik.yaml up -d
-# With an existing Traefik, keep only the labels of `web` (and join Traefik's network).
+# The route is a static file (file provider): Traefik gets no access to the Docker or Podman
+# socket. With an existing Traefik, add that file to its dynamic configuration and join this
+# project's network (or point the service URL at 127.0.0.1:3000).
 # Traefik forwards Host unchanged and sets X-Forwarded-Proto, X-Forwarded-Host and
 # X-Forwarded-For (client-sent X-Forwarded-* are dropped unless trusted), as the app expects.
 services:
   traefik:
     image: traefik:v3.6.2
     command:
-      - --providers.docker=true
-      - --providers.docker.exposedbydefault=false
+      - --providers.file.filename=/etc/traefik/whodidwhat.yaml
       - --entrypoints.web.address=:80
       - --entrypoints.web.http.redirections.entrypoint.to=websecure
       - --entrypoints.websecure.address=:443
@@ -21,18 +22,18 @@ services:
       - '${WDW_PROXY_HTTP_PORT:-80}:80'
       - '${WDW_PROXY_HTTPS_PORT:-443}:443'
     volumes:
-      # Podman: the user socket, e.g. ${XDG_RUNTIME_DIR}/podman/podman.sock.
-      - ${WDW_DOCKER_SOCKET:-/var/run/docker.sock}:/var/run/docker.sock:ro
+      - ./deploy/traefik/whodidwhat.yaml:/etc/traefik/whodidwhat.yaml:ro
       - traefik-acme:/letsencrypt
+    depends_on:
+      web:
+        condition: service_healthy
     restart: unless-stopped
 
   web:
-    labels:
-      traefik.enable: 'true'
-      traefik.http.routers.whodidwhat.rule: Host(`${WDW_SITE_HOST:-whodidwhat.example.com}`) && (Path(`/whodidwhat`) || PathPrefix(`/whodidwhat/`))
-      traefik.http.routers.whodidwhat.entrypoints: websecure
-      traefik.http.routers.whodidwhat.tls.certresolver: ${WDW_TRAEFIK_CERT_RESOLVER:-le}
-      traefik.http.services.whodidwhat.loadbalancer.server.port: '3000'
+    environment:
+      # This proxy serves /whodidwhat and is the one hop in front of the app.
+      BASE_PATH: ${BASE_PATH:-/whodidwhat}
+      WDW_TRUSTED_PROXY_HOPS: ${WDW_TRUSTED_PROXY_HOPS:-1}
 
 volumes:
   traefik-acme:

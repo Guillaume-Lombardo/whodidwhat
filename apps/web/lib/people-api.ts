@@ -97,13 +97,10 @@ export interface PeopleView extends PeopleState {
   coverage: {
     /** Branches whose current analysis the viewer's token can read. */
     readable: number;
-    /** More analysed branches exist than were looked at (MAX_BRANCHES, most recent first). */
+    /** More analysed branches exist than were looked at (MAX_PEOPLE_BRANCHES, most recent first). */
     truncated: boolean;
   };
 }
-
-/** Analysed branches looked at for the identity list (each one costs an access check). */
-export const MAX_BRANCHES = MAX_PEOPLE_BRANCHES;
 
 /** Branches of this instance with a published analysis (current algorithm and rules). */
 function analysedBranches(db: Db, instance: string): { id: number; branch: string }[] {
@@ -113,7 +110,7 @@ function analysedBranches(db: Db, instance: string): { id: number; branch: strin
        where instance = ? and state = 'ready' and algo_version = ? and rules_hash = ?
        group by project_id, branch order by max(published_at) desc limit ?`,
     )
-    .all(instance, ALGO_VERSION, CURRENT_RULES_HASH, MAX_BRANCHES + 1) as {
+    .all(instance, ALGO_VERSION, CURRENT_RULES_HASH, MAX_PEOPLE_BRANCHES + 1) as {
     id: number;
     branch: string;
   }[];
@@ -132,7 +129,7 @@ export async function seenIdentities(
   db: Db,
 ): Promise<{ identities: SeenIdentity[]; coverage: PeopleView['coverage'] }> {
   const all = analysedBranches(db, session.instance);
-  const named = all.slice(0, MAX_BRANCHES);
+  const named = all.slice(0, MAX_PEOPLE_BRANCHES);
   const viewer = viewerOf(session);
   const checked = await checkProjects(
     client,

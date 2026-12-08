@@ -67,8 +67,10 @@ services:
       WDW_DATA_DIR: /data
       WORKER_URL: http://worker:8080
       WORKER_INTERNAL_SECRET: ${WORKER_INTERNAL_SECRET:?WORKER_INTERNAL_SECRET must be set (openssl rand -base64 48)}
+    # Loopback by default: plain http only works on localhost (Secure cookie), and a proxy on the
+    # same host or in this project needs nothing more. 0.0.0.0 for a proxy on another host.
     ports:
-      - '${WDW_WEB_BIND:-0.0.0.0}:${WDW_WEB_PORT:-3000}:3000'
+      - '${WDW_WEB_BIND:-127.0.0.1}:${WDW_WEB_PORT:-3000}:3000'
     volumes:
       - data:/data
     depends_on:

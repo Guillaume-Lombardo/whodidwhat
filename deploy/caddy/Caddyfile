@@ -3,6 +3,8 @@
 # Host unchanged and sets X-Forwarded-Proto, X-Forwarded-Host and X-Forwarded-For (replacing a
 # client-sent one), which is what the app's Origin check and sign-in rate limit expect.
 {$WDW_SITE_ADDRESS:whodidwhat.example.com} {
+	# Once HTTPS works for the whole host name:
+	# header Strict-Transport-Security "max-age=31536000"
 	@whodidwhat path /whodidwhat /whodidwhat/*
 	handle @whodidwhat {
 		# "web:3000" inside the compose network; "127.0.0.1:3000" when Caddy runs on the host.

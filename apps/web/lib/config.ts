@@ -71,7 +71,7 @@ export function loadConfig(env: Record<string, string | undefined>): AppConfig {
     throw new ConfigError('WORKER_INTERNAL_SECRET must differ from SESSION_SECRET.');
   }
   const workerUrl = (env.WORKER_URL ?? '').trim() || 'http://worker:8080';
-  if (!/^https?:\/\/[^/?#@]+$/.test(workerUrl)) {
+  if (!/^https?:\/\/[^/?#@]+$/.test(workerUrl) || !URL.canParse(workerUrl)) {
     throw new ConfigError(`WORKER_URL must be an http(s) origin such as http://worker:8080.`);
   }
   const rawDefault = env.GITLAB_DEFAULT_URL ?? '';

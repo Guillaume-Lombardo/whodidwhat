@@ -348,7 +348,7 @@ docker compose -f compose.yaml -f compose.build.yaml up -d --build --wait
 
 Served on `http://localhost:3000` (`BASE_PATH=/whodidwhat` serves it under that path). The
 session cookie carries `Secure`: browse over HTTPS (a TLS reverse proxy, see `deploy/`) or on
-`localhost`. Details: [docs/deployment.md](docs/deployment.md).
+`localhost` (the port is published on the host's loopback only, `WDW_WEB_BIND`). Details: [docs/deployment.md](docs/deployment.md).
 
 Images: `.github/workflows/images.yml` builds `ghcr.io/guillaume-lombardo/whodidwhat-web` and
 `-worker` for `linux/amd64` and `linux/arm64` on every pull request (build only), publishes them
