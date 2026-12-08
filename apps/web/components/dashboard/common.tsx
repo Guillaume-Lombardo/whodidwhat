@@ -3,7 +3,7 @@
 import { useRouter } from 'next/navigation';
 import { useEffect } from 'react';
 import type { Bucket } from '@/lib/dashboard-model';
-import type { AnalysisStatus } from '@/lib/types';
+import type { BranchAccessStatus } from '@/lib/types';
 import { cx } from '../ui';
 import type { ChartOption } from './EChart';
 import type { ChartTheme } from './theme';
@@ -11,7 +11,7 @@ import type { ChartTheme } from './theme';
 /** Pieces shared by the single-project and the aggregated dashboards. */
 
 /** Refresh the shared layout when the dashboard starts showing an analysis with new rules. */
-export function useRefreshRulesFooter(status: AnalysisStatus | undefined): void {
+export function useRefreshRulesFooter(status: BranchAccessStatus | undefined): void {
   const router = useRouter();
   const rulesHash = status?.state === 'ready' ? status.rulesHash : undefined;
   useEffect(() => {
