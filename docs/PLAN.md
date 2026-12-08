@@ -240,3 +240,25 @@ documented and versioned rules, not enterprise-critical. Repos < 10k commits eac
 5. Aliases & teams: merge/assign, suggestions, JSON import/export.
 6. Polish: docs (rules, privacy, deployment, troubleshooting), configuration validation,
    image publication, footer version.
+
+### Version 0.2 (lots 7–10)
+7. **Configurable exclusions.** `WDW_EXCLUDE_PATHS` (worker): comma-separated glob patterns
+   matched against the line's current path (gitignore-like: `*.csv`, `*.pem`, `data/**`), added to
+   the built-in vendored/generated/lockfile rules. Matching files are classified *excluded*
+   exactly like the built-in exclusions (still replayed, so renames across the boundary stay
+   exact; left out of ownership totals and churn). The patterns are part of `rulesHash`, so
+   changing them re-analyses on the next request. The active patterns are shown to users.
+8. **UBI 10 base images.** Web and worker images (and the engine test image) built from Red Hat
+   UBI 10 (`registry.access.redhat.com/ubi10/...`), non-root, git from the UBI packages with its
+   version pinned and checked at build time; `algoVersion` bumped if the git version changes.
+9. **Configurable retention.** `WDW_ANALYSIS_RETENTION` (duration such as `12h`, `7d`, `30d`,
+   default `7d`, or `never` to keep analyses until they are replaced) and `WDW_PURGE_INTERVAL`
+   (how often the purge runs). Superseded analyses (not the branch head) are still deleted after
+   15 minutes. The privacy docs and the UI state the configured retention.
+10. **Team hierarchy.** A team may have a parent team (a forest, no cycles, bounded depth). A
+    person's main team may be any team; the team view rolls lines up to ancestors and lets the
+    viewer pick the level (top-level teams, or the sub-teams of a chosen team), with the same total
+    at every level. Deleting a team moves its sub-teams to its parent. Import/export format
+    version 2 (version 1 files still import).
+
+The version becomes 0.2.0 once lots 7–10 are merged.
