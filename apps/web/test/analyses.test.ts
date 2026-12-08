@@ -763,13 +763,39 @@ describe('recent analyses', () => {
     );
   });
 
-  it('returns no analysis details when GitLab access checks fail', async () => {
-    setBranchHead(101, 'main', S1);
+  it('cancels the other checks and returns no details when GitLab access checks fail', async () => {
     publish(101, 'main', S1, 2000, 1);
     publish(FAILING_PROJECT, 'main', S1, 3000, 1);
-    const response = await get(await cookieFor(GOOD));
-    expect(response.status).toBe(502);
-    expect(await response.json()).toMatchObject({ error: { code: 'access_unavailable' } });
+    const cookie = await cookieFor(GOOD);
+    const originalFetch = globalThis.fetch;
+    const slowCheckCanceled = vi.fn();
+    const fetch = vi.spyOn(globalThis, 'fetch').mockImplementation((input, init) => {
+      if (
+        input instanceof URL &&
+        input.pathname.endsWith('/projects/101/repository/branches/main')
+      ) {
+        return new Promise<Response>((_, reject) => {
+          const signal = init?.signal;
+          signal?.addEventListener(
+            'abort',
+            () => {
+              slowCheckCanceled();
+              reject(signal.reason as Error);
+            },
+            { once: true },
+          );
+        });
+      }
+      return originalFetch(input, init);
+    });
+    try {
+      const response = await get(cookie);
+      expect(response.status).toBe(502);
+      expect(await response.json()).toMatchObject({ error: { code: 'access_unavailable' } });
+      expect(slowCheckCanceled).toHaveBeenCalledOnce();
+    } finally {
+      fetch.mockRestore();
+    }
   });
 
   it('checks at most 200 distinct branches and reveals no hidden truncation count', async () => {

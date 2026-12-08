@@ -29,7 +29,9 @@ async function loadRecentAnalyses(
   viewer: string,
 ): Promise<RecentAnalysis[]> {
   const deadline = AbortSignal.timeout(ACCESS_DEADLINE_MS);
-  const client = clientFor(session, deadline);
+  const stop = new AbortController();
+  const signal = AbortSignal.any([deadline, stop.signal]);
+  const client = clientFor(session, signal);
   const candidates = db.all<{ id: number; branch: string }>(sql`
     select project_id as id, branch from analyses
     where instance = ${session.instance} and state = 'ready'
@@ -65,7 +67,7 @@ async function loadRecentAnalyses(
   }
 
   const checked = await mapLimit(candidates, 6, async ({ id, branch }) => {
-    if (deadline.aborted || recentlyDenied(viewer, id, branch)) return null;
+    if (signal.aborted || recentlyDenied(viewer, id, branch)) return null;
     let head: string;
     try {
       head = (await access(client, session, id, branch)).headSha;
@@ -76,9 +78,13 @@ async function loadRecentAnalyses(
       rememberDenial(viewer, id, branch);
       return null;
     }
-    if (deadline.aborted) return null;
+    if (signal.aborted) return null;
     const project = await projectInfo(id);
     return project && { id, branch, head, project };
+  }).catch((err: unknown) => {
+    // Cancel the other GitLab calls before releasing the shared request for this viewer.
+    stop.abort();
+    throw err;
   });
 
   // Check storage again after the network requests, in case the worker purged an analysis.
