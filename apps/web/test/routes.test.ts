@@ -2,6 +2,7 @@ import { readdir, readFile } from 'node:fs/promises';
 import { join, relative } from 'node:path';
 import { afterAll, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
 import { resetConfig } from '../lib/config';
+import { GLOBAL_LIMIT, PER_CLIENT_LIMIT, resetRateLimits } from '../lib/rate-limit';
 import { type FakeGitLab, startFakeGitLab } from './support/fake-gitlab';
 
 const APP = 'http://app.test:3000';
@@ -38,13 +39,15 @@ function setEnv(extra: Record<string, string> = {}) {
   vi.stubEnv('SESSION_SECRET', 's'.repeat(48));
   vi.stubEnv('GITLAB_DEFAULT_URL', fake.url);
   vi.stubEnv('GITLAB_ALLOWED_HOSTS', `${fake.url} ${fake.movedUrl}`);
-  vi.stubEnv('WDW_DEV_ALLOW_HTTP', 'true');
+  vi.stubEnv('WDW_ALLOW_HTTP_GITLAB', 'true');
+  vi.stubEnv('WDW_INSECURE_COOKIE', 'true');
   for (const [k, v] of Object.entries(extra)) vi.stubEnv(k, v);
   resetConfig();
 }
 beforeEach(() => {
   vi.unstubAllEnvs();
   setEnv();
+  resetRateLimits();
 });
 
 function login(body: unknown, headers: Record<string, string> = ORIGIN): Promise<Response> {
@@ -87,9 +90,16 @@ describe('POST /api/session (sign in)', () => {
     expect(cookie).toContain('; HttpOnly');
     expect(cookie).toContain('; SameSite=Lax');
     expect(cookie).toContain(`; Max-Age=${String(8 * 3600)}`);
-    // http:// instances are only possible with the development flag, which also drops Secure.
+    // This suite sets WDW_INSECURE_COOKIE (local development over http).
     expect(cookie).not.toContain('Secure');
     expect(res.headers.get('cache-control')).toBe('no-store');
+  });
+
+  it('keeps Secure when only http:// GitLab instances are allowed', async () => {
+    setEnv({ WDW_INSECURE_COOKIE: 'false' });
+    const res = await login({ instance: fake.url, token: GOOD });
+    expect(res.status).toBe(200);
+    expect(res.headers.get('set-cookie')).toContain('; Secure');
   });
 
   it('refuses a mutation without a valid Origin', async () => {
@@ -129,6 +139,41 @@ describe('POST /api/session (sign in)', () => {
     expect(sent).toBeLessThan(10); // reading stopped at the cap
   });
 
+  it('limits sign-in attempts per client, then globally (429)', async () => {
+    setEnv({ WDW_TRUSTED_PROXY_HOPS: '1' });
+    // Cheap attempts (malformed token): the limit is checked before anything else.
+    const attempt = (ip: string) =>
+      login(
+        { instance: fake.url, token: 'x' },
+        { ...ORIGIN, 'x-forwarded-for': `198.51.100.9, ${ip}` },
+      );
+    for (let i = 0; i < PER_CLIENT_LIMIT; i++)
+      expect((await attempt('203.0.113.1')).status).toBe(400);
+    const limited = await attempt('203.0.113.1');
+    expect(limited.status).toBe(429);
+    expect(limited.headers.get('retry-after')).toMatch(/^\d+$/);
+    expect((await errorOf(limited)).message).toMatch(
+      /^Too many sign-in attempts\. Try again in \d+ s\.$/,
+    );
+    // Another client still may, until the global budget is spent.
+    let n = PER_CLIENT_LIMIT;
+    while (n < GLOBAL_LIMIT) {
+      expect((await attempt(`203.0.113.${String(100 + n)}`)).status).toBe(400);
+      n += 1;
+    }
+    expect((await attempt('203.0.113.250')).status).toBe(429);
+  });
+
+  it('does not trust X-Forwarded-For without a trusted proxy', async () => {
+    const attempt = (ip: string) =>
+      login({ instance: fake.url, token: 'x' }, { ...ORIGIN, 'x-forwarded-for': ip });
+    for (let i = 0; i < PER_CLIENT_LIMIT; i++) {
+      expect((await attempt(`203.0.113.${String(i)}`)).status).toBe(400);
+    }
+    // Forged addresses do not buy new attempts.
+    expect((await attempt('203.0.113.99')).status).toBe(429);
+  });
+
   it('refuses an instance outside the allowlist', async () => {
     const res = await login({ instance: 'https://gitlab.evil.example', token: GOOD });
     expect(res.status).toBe(400);
@@ -137,7 +182,7 @@ describe('POST /api/session (sign in)', () => {
 
   it('refuses http:// without the development flag', async () => {
     setEnv({
-      WDW_DEV_ALLOW_HTTP: 'false',
+      WDW_ALLOW_HTTP_GITLAB: 'false',
       GITLAB_DEFAULT_URL: 'https://gitlab.example.com',
       GITLAB_ALLOWED_HOSTS: '',
     });

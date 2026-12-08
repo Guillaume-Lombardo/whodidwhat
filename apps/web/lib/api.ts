@@ -30,7 +30,7 @@ export function errorResponse(
 }
 
 export function cookieOptions(config: AppConfig): CookieOptions {
-  return { basePath, secure: !config.allowHttp };
+  return { basePath, secure: !config.insecureCookie };
 }
 
 /** The session of a request, or null; a session for an instance no longer allowed is ignored. */
@@ -46,8 +46,15 @@ export async function sessionFromRequest(
   return session;
 }
 
+/** A GitLab-backed route never waits longer than this (a shared selection makes ~2 calls per project). */
+export const ROUTE_DEADLINE_MS = 20_000;
+
 export function clientFor(session: SessionData): GitLabClient {
-  return new GitLabClient({ baseUrl: session.instance, token: session.token });
+  return new GitLabClient({
+    baseUrl: session.instance,
+    token: session.token,
+    signal: AbortSignal.timeout(ROUTE_DEADLINE_MS),
+  });
 }
 
 const GITLAB_STATUS: Record<GitLabError['code'], number> = {

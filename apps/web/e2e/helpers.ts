@@ -1,4 +1,18 @@
-import { expect, type Page } from '@playwright/test';
+import { createHash } from 'node:crypto';
+import { test as base, expect, type Page } from '@playwright/test';
+
+/**
+ * Each test is its own client for the sign-in rate limit: the app trusts one proxy hop
+ * (WDW_TRUSTED_PROXY_HOPS=1) and every test sends its own X-Forwarded-For.
+ */
+export const test = base.extend({
+  // eslint-disable-next-line no-empty-pattern
+  extraHTTPHeaders: async ({}, use, testInfo) => {
+    const [a = 0, b = 0, c = 0] = createHash('sha256').update(testInfo.testId).digest();
+    await use({ 'x-forwarded-for': `10.${String(a)}.${String(b)}.${String(c)}` });
+  },
+});
+export { expect };
 
 export const BASE = '/whodidwhat';
 export const GOOD_TOKEN = 'glpat-good-token-0001';

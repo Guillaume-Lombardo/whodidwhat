@@ -83,7 +83,8 @@ describe.skipIf(!enabled)(`live GitLab (${instance})`, () => {
     expect(lookup.map((l) => l.branchExists)).toEqual([true, false]);
     log('shared-selection lookup: default branch found, missing branch reported');
 
-    expect(await client.canDownloadCode(project.pathWithNamespace)).toBe(true);
+    const me = (await client.get('/user')) as { username: string };
+    expect(await client.canDownloadCode(project.pathWithNamespace, me.username)).toBe(true);
     log('git info/refs probe: code download allowed');
   });
 });

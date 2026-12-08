@@ -1,6 +1,6 @@
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import { GitLabClient } from '../lib/gitlab/client';
-import { inspectToken, TokenRejected } from '../lib/gitlab/token';
+import { inspectToken, MAX_CODE_PROBES, TokenRejected } from '../lib/gitlab/token';
 import { type FakeGitLab, startFakeGitLab } from './support/fake-gitlab';
 
 let fake: FakeGitLab;
@@ -78,6 +78,14 @@ describe('inspectToken', () => {
   it('refuses invalid and inactive tokens', async () => {
     expect((await rejection('glpat-does-not-exist')).code).toBe('invalid_token');
     expect((await rejection('glpat-revoked-token-1')).code).toBe('invalid_token');
+  });
+
+  it('probes at most a few repositories, then reports the right as not verified', async () => {
+    const before = fake.requests.length;
+    const info = await inspect('glpat-fine-guest-only');
+    expect(info.rights).toMatchObject({ source: 'probe', readApi: true, readRepository: null });
+    const probes = fake.requests.slice(before).filter((r) => r.path.endsWith('/info/refs'));
+    expect(probes).toHaveLength(MAX_CODE_PROBES);
   });
 
   it('falls back to probing when the self endpoint is unavailable (fine-grained tokens)', async () => {

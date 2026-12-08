@@ -1,3 +1,5 @@
+import { createHmac, randomBytes } from 'node:crypto';
+
 /**
  * The single GitLab HTTP client of the web app (PLAN §3): base URL from the session, timeouts,
  * pagination, redirects never followed, errors normalized. The token only ever travels in request
@@ -38,10 +40,18 @@ export interface GitLabClientOptions {
   baseUrl: string;
   token: string;
   timeoutMs?: number;
+  /** Overall deadline of the operation using this client (every request stops when it fires). */
+  signal?: AbortSignal;
   fetch?: typeof fetch;
 }
 
 export const DEFAULT_TIMEOUT_MS = 10_000;
+/** How long a git `info/refs` answer is reused for the same token, instance and project. */
+export const CODE_DOWNLOAD_CACHE_MS = 5 * 60_000;
+const CODE_DOWNLOAD_CACHE_SIZE = 1000;
+/** Per-process key: cache entries are keyed by an HMAC, never by the token itself. */
+const CACHE_KEY = randomBytes(32);
+const codeDownloadCache = new Map<string, { value: boolean | null; expires: number }>();
 const MAX_PER_PAGE = 100;
 
 function statusError(response: Response): GitLabError {
@@ -96,12 +106,14 @@ export class GitLabClient {
   readonly baseUrl: string;
   readonly #token: string;
   readonly #timeoutMs: number;
+  readonly #deadline: AbortSignal | undefined;
   readonly #fetch: typeof fetch;
 
   constructor(options: GitLabClientOptions) {
     this.baseUrl = options.baseUrl;
     this.#token = options.token;
     this.#timeoutMs = options.timeoutMs ?? DEFAULT_TIMEOUT_MS;
+    this.#deadline = options.signal;
     this.#fetch = options.fetch ?? fetch;
   }
 
@@ -128,9 +140,14 @@ export class GitLabClient {
         headers,
         redirect: 'manual',
         cache: 'no-store',
-        signal: AbortSignal.timeout(this.#timeoutMs),
+        signal: this.#deadline
+          ? AbortSignal.any([AbortSignal.timeout(this.#timeoutMs), this.#deadline])
+          : AbortSignal.timeout(this.#timeoutMs),
       });
     } catch (err) {
+      if (this.#deadline?.aborted) {
+        throw new GitLabError('timeout', 'The GitLab instance is too slow: try again later.');
+      }
       if (err instanceof Error && (err.name === 'TimeoutError' || err.name === 'AbortError')) {
         throw new GitLabError(
           'timeout',
@@ -210,12 +227,25 @@ export class GitLabClient {
    * clients only with a token holding a code scope; the token itself is known valid). null =
    * inconclusive, including 403/404: a refusal for this project (role, protocol restricted to
    * SSH, IP restriction...) says nothing about the token's scopes.
+   * `username` is the token's user (from `/user`): with any other name GitLab would first try it
+   * as a password login (lockout of that account, LDAP bind with the token).
+   * Answers are cached a few minutes: every refused attempt counts against the instance's git
+   * authentication ban (Rack::Attack) for this server's IP.
    */
-  async canDownloadCode(projectPath: string): Promise<boolean | null> {
+  async canDownloadCode(projectPath: string, username: string): Promise<boolean | null> {
     if (!/^[\w.-]+(?:\/[\w.-]+)+$/.test(projectPath) || projectPath.includes('..')) return null;
+    if (!/^[\w.-]+$/.test(username)) return null;
+    const key = createHmac('sha256', CACHE_KEY)
+      .update(`${this.baseUrl}\n${projectPath}\n${username}\n${this.#token}`)
+      .digest('base64url');
+    const now = Date.now();
+    const cached = codeDownloadCache.get(key);
+    if (cached && cached.expires > now) return cached.value;
+    codeDownloadCache.delete(key);
+
     const url = new URL(`${this.baseUrl}/${projectPath}.git/info/refs`);
     url.searchParams.set('service', 'git-upload-pack');
-    const basic = Buffer.from(`whodidwhat:${this.#token}`).toString('base64');
+    const basic = Buffer.from(`${username}:${this.#token}`).toString('base64');
     let response: Response;
     try {
       response = await this.#send(url, {
@@ -223,11 +253,15 @@ export class GitLabClient {
         'Git-Protocol': 'version=2',
       });
     } catch {
-      return null;
+      return null; // not cached: unreachable or too slow says nothing
     }
     await response.body?.cancel();
-    if (response.status === 200) return true;
-    if (response.status === 401) return false;
-    return null;
+    const value = response.status === 200 ? true : response.status === 401 ? false : null;
+    if (codeDownloadCache.size >= CODE_DOWNLOAD_CACHE_SIZE) {
+      const oldest = codeDownloadCache.keys().next();
+      if (!oldest.done) codeDownloadCache.delete(oldest.value);
+    }
+    codeDownloadCache.set(key, { value, expires: now + CODE_DOWNLOAD_CACHE_MS });
+    return value;
   }
 }

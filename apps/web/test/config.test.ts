@@ -23,6 +23,8 @@ describe('loadConfig', () => {
     expect(config.defaultInstance).toBe('https://gitlab.example.com');
     expect(config.allowedInstances).toEqual(['https://gitlab.example.com']);
     expect(config.allowHttp).toBe(false);
+    expect(config.insecureCookie).toBe(false);
+    expect(config.trustedProxyHops).toBe(0);
     expect(config.sessionKey).toHaveLength(32);
   });
 
@@ -45,11 +47,32 @@ describe('loadConfig', () => {
     ).toThrow(ConfigError);
   });
 
-  it('refuses an http:// default instance without the development flag', () => {
+  it('refuses an http:// default instance without WDW_ALLOW_HTTP_GITLAB', () => {
     const env = { SESSION_SECRET: SECRET, GITLAB_DEFAULT_URL: 'http://127.0.0.1:4010/gitlab' };
-    expect(() => loadConfig(env)).toThrow(/WDW_DEV_ALLOW_HTTP/);
-    expect(loadConfig({ ...env, WDW_DEV_ALLOW_HTTP: 'true' }).allowHttp).toBe(true);
-    expect(() => loadConfig({ ...env, WDW_DEV_ALLOW_HTTP: 'yes' })).toThrow(ConfigError);
+    expect(() => loadConfig(env)).toThrow(/WDW_ALLOW_HTTP_GITLAB/);
+    expect(loadConfig({ ...env, WDW_ALLOW_HTTP_GITLAB: 'true' }).allowHttp).toBe(true);
+    expect(() => loadConfig({ ...env, WDW_ALLOW_HTTP_GITLAB: 'yes' })).toThrow(ConfigError);
+  });
+
+  it('keeps http:// instances and the insecure cookie as separate flags', () => {
+    const env = { SESSION_SECRET: SECRET, GITLAB_DEFAULT_URL: 'http://127.0.0.1:4010/gitlab' };
+    const http = loadConfig({ ...env, WDW_ALLOW_HTTP_GITLAB: 'true' });
+    expect(http).toMatchObject({ allowHttp: true, insecureCookie: false });
+    const cookie = loadConfig({
+      SESSION_SECRET: SECRET,
+      GITLAB_DEFAULT_URL: 'a.example',
+      WDW_INSECURE_COOKIE: '1',
+    });
+    expect(cookie).toMatchObject({ allowHttp: false, insecureCookie: true });
+    expect(() => loadConfig({ ...env, WDW_INSECURE_COOKIE: 'true' })).toThrow(
+      /WDW_ALLOW_HTTP_GITLAB/,
+    );
+  });
+
+  it('reads the number of trusted proxy hops', () => {
+    const env = { SESSION_SECRET: SECRET, GITLAB_DEFAULT_URL: 'a.example' };
+    expect(loadConfig({ ...env, WDW_TRUSTED_PROXY_HOPS: '1' }).trustedProxyHops).toBe(1);
+    expect(() => loadConfig({ ...env, WDW_TRUSTED_PROXY_HOPS: 'x' })).toThrow(ConfigError);
   });
 
   it('derives different keys from different secrets', () => {

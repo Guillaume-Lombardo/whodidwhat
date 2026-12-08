@@ -20,7 +20,7 @@ const SCHEME = /^[a-z][a-z0-9+.-]*:\/\//i;
 /**
  * Normalizes an instance URL or bare host (`gitlab.example.com` means
  * `https://gitlab.example.com`). Rejects credentials, query strings, fragments, and http:// unless
- * `allowHttp` (development flag) is set.
+ * `allowHttp` (WDW_ALLOW_HTTP_GITLAB) is set.
  */
 export function normalizeInstanceUrl(input: string, allowHttp: boolean): string {
   const raw = input.trim();
@@ -35,7 +35,7 @@ export function normalizeInstanceUrl(input: string, allowHttp: boolean): string 
     if (!allowHttp) {
       throw new InstanceError(
         'insecure_instance',
-        'Only https:// GitLab instances are allowed (http:// needs the WDW_DEV_ALLOW_HTTP development flag).',
+        'Only https:// GitLab instances are allowed (http:// needs WDW_ALLOW_HTTP_GITLAB=true, for tests and local development).',
       );
     }
   } else if (url.protocol !== 'https:') {

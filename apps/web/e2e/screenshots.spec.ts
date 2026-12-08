@@ -1,6 +1,5 @@
 import { join } from 'node:path';
-import { expect, test } from '@playwright/test';
-import { BASE, signIn } from './helpers';
+import { BASE, expect, signIn, test } from './helpers';
 
 /** Screenshots for documentation and reviews: `WDW_SCREENSHOTS_DIR=<dir> pnpm test:e2e`. */
 const dir = process.env.WDW_SCREENSHOTS_DIR;

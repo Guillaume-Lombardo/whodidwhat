@@ -47,8 +47,12 @@ services:
       GITLAB_DEFAULT_URL: ${GITLAB_DEFAULT_URL:?GITLAB_DEFAULT_URL must be set}
       # Instances users may sign in to (hosts or base URLs); default: GITLAB_DEFAULT_URL only.
       GITLAB_ALLOWED_HOSTS: ${GITLAB_ALLOWED_HOSTS:-}
-      # Development only: accept http:// instances and drop the cookie Secure attribute.
-      WDW_DEV_ALLOW_HTTP: ${WDW_DEV_ALLOW_HTTP:-false}
+      # Tests and local development only: accept http:// GitLab instances.
+      WDW_ALLOW_HTTP_GITLAB: ${WDW_ALLOW_HTTP_GITLAB:-false}
+      # Local development over http only: drop the session cookie Secure attribute.
+      WDW_INSECURE_COOKIE: ${WDW_INSECURE_COOKIE:-false}
+      # Reverse proxies in front of the app that append to X-Forwarded-For (sign-in rate limit).
+      WDW_TRUSTED_PROXY_HOPS: ${WDW_TRUSTED_PROXY_HOPS:-0}
       WDW_DATA_DIR: /data
       WORKER_URL: http://worker:8080
     ports:

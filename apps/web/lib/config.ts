@@ -7,8 +7,15 @@ export interface AppConfig {
   defaultInstance: string;
   /** Normalized base URLs a user may sign in to. */
   allowedInstances: string[];
-  /** Development only: accept http:// instances and drop the cookie `Secure` attribute. */
+  /** Accept http:// GitLab instances (WDW_ALLOW_HTTP_GITLAB; tests and local development). */
   allowHttp: boolean;
+  /** Drop the cookie `Secure` attribute (WDW_INSECURE_COOKIE; local development over http only). */
+  insecureCookie: boolean;
+  /**
+   * Reverse proxies in front of the app that append to X-Forwarded-For (WDW_TRUSTED_PROXY_HOPS).
+   * 0: the header is client-controlled and never used to tell clients apart.
+   */
+  trustedProxyHops: number;
   /** 256-bit key for the session cookie (AES-256-GCM), derived from SESSION_SECRET. */
   sessionKey: Uint8Array;
 }
@@ -41,7 +48,12 @@ export function loadConfig(env: Record<string, string | undefined>): AppConfig {
       `SESSION_SECRET must be set to a random string of at least ${MIN_SECRET_LENGTH} characters (e.g. openssl rand -base64 48).`,
     );
   }
-  const allowHttp = parseFlag('WDW_DEV_ALLOW_HTTP', env.WDW_DEV_ALLOW_HTTP);
+  const allowHttp = parseFlag('WDW_ALLOW_HTTP_GITLAB', env.WDW_ALLOW_HTTP_GITLAB);
+  const insecureCookie = parseFlag('WDW_INSECURE_COOKIE', env.WDW_INSECURE_COOKIE);
+  const hops = (env.WDW_TRUSTED_PROXY_HOPS ?? '').trim() || '0';
+  if (!/^\d$/.test(hops)) {
+    throw new ConfigError(`WDW_TRUSTED_PROXY_HOPS must be a number from 0 to 9, got "${hops}".`);
+  }
   const rawDefault = env.GITLAB_DEFAULT_URL ?? '';
   if (rawDefault.trim() === '') {
     throw new ConfigError('GITLAB_DEFAULT_URL must be set (e.g. https://gitlab.example.com).');
@@ -53,6 +65,8 @@ export function loadConfig(env: Record<string, string | undefined>): AppConfig {
       defaultInstance,
       allowedInstances,
       allowHttp,
+      insecureCookie,
+      trustedProxyHops: Number(hops),
       sessionKey: deriveKey(secret, 'session-cookie-v1'),
     };
   } catch (err) {

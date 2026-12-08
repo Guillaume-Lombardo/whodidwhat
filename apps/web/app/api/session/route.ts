@@ -10,6 +10,7 @@ import { GitLabClient, GitLabError } from '@/lib/gitlab/client';
 import { inspectToken, TokenRejected } from '@/lib/gitlab/token';
 import { InstanceError, resolveInstance } from '@/lib/instance';
 import { withOriginCheck } from '@/lib/origin';
+import { clientKey, takeSignInAttempt } from '@/lib/rate-limit';
 import {
   clearSessionCookieHeader,
   sealSession,
@@ -20,6 +21,8 @@ import {
 export const dynamic = 'force-dynamic';
 
 const MAX_BODY_BYTES = 4096;
+/** A sign-in never waits longer on GitLab than this, whatever the number of calls. */
+const SIGN_IN_DEADLINE_MS = 20_000;
 /** Printable ASCII without spaces: every GitLab token format. */
 const TOKEN_FORMAT = /^[\x21-\x7e]{8,512}$/;
 
@@ -77,6 +80,15 @@ async function readBody(request: Request): Promise<{ instance?: unknown; token?:
 export const POST = withOriginCheck(async (request: Request): Promise<Response> => {
   const cfg = config();
   if (cfg instanceof Response) return cfg;
+  const wait = takeSignInAttempt(clientKey(request, cfg.trustedProxyHops));
+  if (wait !== null) {
+    return errorResponse(
+      429,
+      'rate_limited',
+      `Too many sign-in attempts. Try again in ${String(wait)} s.`,
+      { 'Retry-After': String(wait) },
+    );
+  }
   if (!(request.headers.get('content-type') ?? '').startsWith('application/json')) {
     return errorResponse(415, 'bad_request', 'Expected a JSON body.');
   }
@@ -103,7 +115,13 @@ export const POST = withOriginCheck(async (request: Request): Promise<Response> 
   }
 
   try {
-    const info = await inspectToken(new GitLabClient({ baseUrl: instance, token }));
+    const info = await inspectToken(
+      new GitLabClient({
+        baseUrl: instance,
+        token,
+        signal: AbortSignal.timeout(SIGN_IN_DEADLINE_MS),
+      }),
+    );
     const session = { instance, token, user: info.user, rights: info.rights };
     const sealed = await sealSession(session, cfg.sessionKey);
     return jsonResponse(toPublicSession(session), 200, {

@@ -50,7 +50,7 @@ describe('GitLabClient', () => {
     expect(err.message).not.toContain('/gitlab'); // the Location target is not echoed
     // Only the redirecting request was made; the Location target was never requested.
     expect(fake.requests.slice(before).map((r) => r.path)).toEqual(['/moved/api/v4/user']);
-    expect(await client.canDownloadCode('platform/api')).toBeNull();
+    expect(await client.canDownloadCode('platform/api', 'alice')).toBeNull();
   });
 
   it('normalizes errors without leaking the token', async () => {
@@ -100,13 +100,41 @@ describe('GitLabClient', () => {
     expect(() => client.apiUrl('/user?x=1')).toThrow();
   });
 
-  it('probes code download with the token', async () => {
+  it('probes code download with the token, as the token user', async () => {
     const ok = new GitLabClient({ baseUrl: fake.url, token: TOKEN });
-    expect(await ok.canDownloadCode('platform/api')).toBe(true);
+    expect(await ok.canDownloadCode('platform/api', 'alice')).toBe(true);
+    const auth = fake.requests.at(-1)?.authorization ?? '';
+    expect(Buffer.from(auth.replace(/^Basic /, ''), 'base64').toString()).toBe(`alice:${TOKEN}`);
+    // The fake, like a password login, refuses another username.
+    expect(await ok.canDownloadCode('platform/api', 'whodidwhat')).toBe(false);
     const no = new GitLabClient({ baseUrl: fake.url, token: 'glpat-no-repo-token-1' });
-    expect(await no.canDownloadCode('platform/api')).toBe(false);
-    expect(await ok.canDownloadCode('../etc/passwd')).toBeNull();
+    expect(await no.canDownloadCode('platform/api', 'alice')).toBe(false);
+    expect(await ok.canDownloadCode('../etc/passwd', 'alice')).toBeNull();
+    expect(await ok.canDownloadCode('platform/api', 'a:b')).toBeNull();
     // A refusal for one project (role, SSH only...) says nothing about the token's scopes.
-    expect(await ok.canDownloadCode('platform/web')).toBeNull();
+    expect(await ok.canDownloadCode('platform/web', 'alice')).toBeNull();
+  });
+
+  it('reuses a code download answer instead of asking git again', async () => {
+    const client = new GitLabClient({ baseUrl: fake.url, token: 'glpat-fine-grained-no' });
+    const before = fake.requests.length;
+    expect(await client.canDownloadCode('platform/tools/cli', 'alice')).toBe(false);
+    expect(await client.canDownloadCode('platform/tools/cli', 'alice')).toBe(false);
+    expect(fake.requests.length - before).toBe(1);
+  });
+
+  it('stops every request at the overall deadline', async () => {
+    const client = new GitLabClient({
+      baseUrl: hangUrl,
+      token: TOKEN,
+      timeoutMs: 10_000,
+      signal: AbortSignal.timeout(200),
+    });
+    const started = Date.now();
+    const err = await failure(Promise.all([client.get('/user'), client.get('/projects')]));
+    expect(err.code).toBe('timeout');
+    expect(Date.now() - started).toBeLessThan(2000);
+    // Later calls fail at once.
+    expect((await failure(client.get('/groups'))).code).toBe('timeout');
   });
 });

@@ -22,6 +22,8 @@ interface Token {
   active?: boolean;
   /** Fine-grained token whose git probe succeeds on public projects only. */
   publicCode?: boolean;
+  /** Its user is Guest everywhere: every private repository is refused (403). */
+  guest?: boolean;
 }
 
 export const TOKENS: Record<string, Token> = {
@@ -36,6 +38,7 @@ export const TOKENS: Record<string, Token> = {
   'glpat-project-bot-tok': { user: 2, scopes: ['read_api', 'read_repository'] },
   'glpat-bot-api-scope-1': { user: 2, scopes: ['api'] },
   'glpat-fine-public-yes': { user: 1, scopes: null, api: true, code: false, publicCode: true },
+  'glpat-fine-guest-only': { user: 1, scopes: null, api: true, code: true, guest: true },
 };
 
 const USERS: Record<number, Record<string, unknown>> = {
@@ -260,7 +263,7 @@ export interface FakeGitLab {
   movedUrl: string;
   origin: string;
   /** Requests seen (method, path, whether a token header was present). */
-  requests: { method: string; path: string }[];
+  requests: { method: string; path: string; authorization?: string }[];
   close: () => Promise<void>;
 }
 
@@ -271,7 +274,11 @@ function handle(
   log: FakeGitLab['requests'],
 ) {
   const url = new URL(req.url ?? '/', origin);
-  log.push({ method: req.method ?? 'GET', path: url.pathname });
+  log.push({
+    method: req.method ?? 'GET',
+    path: url.pathname,
+    authorization: req.headers.authorization,
+  });
   const base = `${origin}${FAKE_BASE}`;
 
   if (url.pathname.startsWith(`${MOVED_BASE}/`)) {
@@ -290,9 +297,15 @@ function handle(
     const decoded = auth.startsWith('Basic ')
       ? Buffer.from(auth.slice(6), 'base64').toString()
       : '';
-    const token = TOKENS[decoded.slice(decoded.indexOf(':') + 1)];
+    const colon = decoded.indexOf(':');
+    const token = TOKENS[decoded.slice(colon + 1)];
     const project = PROJECTS.find((p) => `${p.namespace}/${p.path}` === git[1]);
-    if (!token || token.active === false) {
+    // Another username would be tried as a password login first: the app must send the token's.
+    if (
+      !token ||
+      token.active === false ||
+      decoded.slice(0, colon) !== USERS[token.user]?.username
+    ) {
       res.writeHead(401, { 'WWW-Authenticate': 'Basic realm="GitLab"' });
       return res.end();
     }
@@ -308,7 +321,8 @@ function handle(
       return res.end('HTTP Basic: Access denied');
     }
     // Refusals for this project only: role below Reporter, HTTP disabled for the group (SSH only).
-    if (((project.access ?? 30) < 20 || project.repoForbidden === true) && !isPublic) {
+    const refused = (project.access ?? 30) < 20 || project.repoForbidden === true || token.guest;
+    if (refused === true && !isPublic) {
       res.writeHead(403);
       return res.end('You are not allowed to download code from this project.');
     }

@@ -42,7 +42,9 @@ export default defineConfig({
         SESSION_SECRET: 'e2e-session-secret-not-used-anywhere-else-0123456789',
         GITLAB_DEFAULT_URL: FAKE_GITLAB,
         GITLAB_ALLOWED_HOSTS: `${FAKE_GITLAB} ${MOVED_GITLAB}`,
-        WDW_DEV_ALLOW_HTTP: 'true',
+        WDW_ALLOW_HTTP_GITLAB: 'true', // the fake GitLab speaks http
+        WDW_INSECURE_COOKIE: 'true', // the app is served over http
+        WDW_TRUSTED_PROXY_HOPS: '1', // tests act as distinct clients (helpers.ts)
         WDW_DATA_DIR: dataDir,
       },
     },

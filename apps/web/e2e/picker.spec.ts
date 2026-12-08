@@ -1,5 +1,4 @@
-import { expect, test } from '@playwright/test';
-import { BASE, selectionParams, signIn } from './helpers';
+import { BASE, expect, selectionParams, signIn, test } from './helpers';
 
 test.describe('project picker', () => {
   test('checking a group selects all its projects, in the URL', async ({ page }) => {

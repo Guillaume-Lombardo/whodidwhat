@@ -115,26 +115,34 @@ async function memberProjects(client: GitLabClient): Promise<unknown[]> {
   return page.items;
 }
 
+/** Most repositories probed for one sign-in (each probe is a git request to the instance). */
+export const MAX_CODE_PROBES = 3;
+
 /**
  * Code download proven on git info/refs of a non-public project (a public repository answers
  * whatever the token's rights). A project-specific refusal is inconclusive and the next project is
- * tried; only a refusal of the token itself is a "no". null when nothing was conclusive.
+ * tried, up to MAX_CODE_PROBES; only a refusal of the token itself is a "no". null when nothing
+ * was conclusive.
  */
 async function probeCodeDownload(
   client: GitLabClient,
+  user: SessionUser,
   projects: unknown[],
 ): Promise<boolean | null> {
+  let probes = 0;
   for (const project of projects) {
+    if (probes >= MAX_CODE_PROBES) break;
     if (!isObject(project) || typeof project.path_with_namespace !== 'string') continue;
     if (project.default_branch === null || project.empty_repo === true) continue;
     if (project.visibility !== 'private' && project.visibility !== 'internal') continue;
-    const allowed = await client.canDownloadCode(project.path_with_namespace);
+    probes += 1;
+    const allowed = await client.canDownloadCode(project.path_with_namespace, user.username);
     if (allowed !== null) return allowed;
   }
   return null;
 }
 
-async function probe(client: GitLabClient): Promise<TokenRights> {
+async function probe(client: GitLabClient, user: SessionUser): Promise<TokenRights> {
   let projects: unknown[];
   try {
     projects = await memberProjects(client);
@@ -144,7 +152,7 @@ async function probe(client: GitLabClient): Promise<TokenRights> {
     }
     throw err;
   }
-  const readRepository = await probeCodeDownload(client, projects);
+  const readRepository = await probeCodeDownload(client, user, projects);
   return { source: 'probe', scopes: [], readApi: true, readRepository, expiresAt: null };
 }
 
@@ -169,7 +177,7 @@ export async function inspectToken(client: GitLabClient): Promise<TokenInfo> {
     // GitLab does not document it, so it is proven instead.
     if (!readRepository && has('api')) {
       readRepository = user.bot
-        ? await probeCodeDownload(client, await memberProjects(client))
+        ? await probeCodeDownload(client, user, await memberProjects(client))
         : true;
     }
     rights = {
@@ -180,7 +188,7 @@ export async function inspectToken(client: GitLabClient): Promise<TokenInfo> {
       expiresAt: self.expiresAt,
     };
   } else {
-    rights = await probe(client);
+    rights = await probe(client, user);
   }
 
   const missing: string[] = [];

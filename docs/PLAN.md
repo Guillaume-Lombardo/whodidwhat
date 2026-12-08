@@ -86,17 +86,22 @@ documented and versioned rules, not enterprise-critical. Repos < 10k commits eac
 ## 3. Security
 - **Instance allowlist** `GITLAB_ALLOWED_HOSTS` (hosts or base URLs; default: `GITLAB_DEFAULT_URL`);
   an instance is a normalized base URL (scheme, host, port, optional sub-path), matched exactly;
-  HTTPS only (http only with the dev flag `WDW_DEV_ALLOW_HTTP=true`); no HTTP redirects followed
+  HTTPS only (http only with `WDW_ALLOW_HTTP_GITLAB=true`, tests and local development); no HTTP redirects followed
   (the API client uses `redirect: 'manual'` and reports a redirect as an error); git
   `http.followRedirects=false`, `GIT_ALLOW_PROTOCOL=https`. **Clone URL built from the allowed
   host + project path, never taken from API responses (`http_url_to_repo`).**
 - **Token:** AEAD-encrypted httpOnly cookie (JWE `dir` + A256GCM, key = HKDF of the mandatory
-  `SESSION_SECRET`, ≥ 32 characters, start refused otherwise), `Secure` (dropped only by the dev
-  flag), `SameSite=Lax`, 8 h TTL; Origin check on mutations (`Origin` host = `X-Forwarded-Host` /
+  `SESSION_SECRET`, ≥ 32 characters, start refused otherwise), `Secure` (dropped only by the local
+  development flag `WDW_INSECURE_COOKIE`), `SameSite=Lax`, 8 h TTL; Origin check on mutations (`Origin` host = `X-Forwarded-Host` /
   `Host`, scheme = `X-Forwarded-Proto` when present, `Sec-Fetch-Site` same-origin when sent);
   never logged. Scopes from `GET /personal_access_tokens/self` (graceful fallback);
   required `read_api` + `read_repository` (fine-grained PAT equivalents incl. code download),
   verified in lot 2.
+- **Sign-in throttling:** in-memory limit on `POST /api/session` (10/min per client, 30/min overall;
+  client = `X-Forwarded-For` entry behind `WDW_TRUSTED_PROXY_HOPS` trusted proxies, one shared
+  budget otherwise); git code-download probe on at most 3 repositories, sent as the token's user,
+  answers cached 5 min by HMAC(token); 20 s overall deadline per sign-in and per GitLab-backed
+  route. Deployments whitelist the server IP in GitLab's Rack::Attack `git_basic_auth`.
 - **Web → worker:** compose-internal network, `WORKER_INTERNAL_SECRET`; token in request body, in
   memory for the clone only, wiped after.
 - **Clone hygiene:** `git clone --bare --single-branch --branch <b> --no-tags`, no LFS, no submodules;

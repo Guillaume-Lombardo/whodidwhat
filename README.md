@@ -91,7 +91,9 @@ whose `info/attributes` defines attributes: analyse a clean clone.
 | `SESSION_SECRET` | yes | Random string of at least 32 characters (`openssl rand -base64 48`). The web app refuses to start without it. Changing it signs everybody out. |
 | `GITLAB_DEFAULT_URL` | yes | Instance preselected at sign-in: `https://gitlab.example.com`, a bare host, or a base URL with a sub-path (`https://example.com/gitlab`). |
 | `GITLAB_ALLOWED_HOSTS` | no | Instances users may sign in to, comma or space separated hosts or base URLs. Default: `GITLAB_DEFAULT_URL` only; when set it must contain it. |
-| `WDW_DEV_ALLOW_HTTP` | no | `true` for development only: accepts `http://` instances and drops the cookie `Secure` attribute. Default `false` (HTTPS only). |
+| `WDW_ALLOW_HTTP_GITLAB` | no | `true` for tests and local development only: accepts `http://` GitLab instances. Default `false` (HTTPS only). |
+| `WDW_INSECURE_COOKIE` | no | `true` for local development over `http://` only: drops the session cookie `Secure` attribute. Default `false`. |
+| `WDW_TRUSTED_PROXY_HOPS` | no | Number of reverse proxies in front of the app that append to `X-Forwarded-For` (default `0`). Used to tell clients apart for the sign-in rate limit; with `0` the header is ignored (client-controlled) and all clients share one budget. |
 | `BASE_PATH` | no | Sub-path behind a reverse proxy (see below). |
 
 Behind a reverse proxy, forward `Host` (or `X-Forwarded-Host`) and `X-Forwarded-Proto`: the
@@ -106,6 +108,14 @@ Deployment notes:
   host, or share the host only with applications you trust.
 - Pages are sent with `X-Frame-Options: DENY`, `frame-ancestors 'none'` and
   `Referrer-Policy: same-origin`.
+- Sign-in is rate limited in memory: 10 attempts per minute per client, 30 per minute overall
+  (`429` with `Retry-After`). Every GitLab call is made from the server's IP, and the sign-in may
+  check code access over git HTTP (at most 3 repositories, answers cached 5 minutes per token).
+  GitLab bans IPs after repeated failed git authentications (Rack::Attack), which would also
+  break the worker's clones: add the server's IP to `gitlab_rails['rack_attack_git_basic_auth']`
+  `ip_whitelist` (Omnibus `gitlab.rb`, or `rack_attack.git_basic_auth.ip_whitelist` in
+  `gitlab.yml`).
+- GitLab calls are bounded: 10 s per request, 20 s per sign-in or API route overall.
 
 ## Tests
 

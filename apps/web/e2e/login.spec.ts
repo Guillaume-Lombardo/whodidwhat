@@ -1,5 +1,4 @@
-import { expect, test } from '@playwright/test';
-import { BASE, GOOD_TOKEN, signIn } from './helpers';
+import { BASE, expect, GOOD_TOKEN, signIn, test } from './helpers';
 
 test.describe('sign in', () => {
   test('is served under the base path only, never framed', async ({ page, request }) => {
@@ -60,7 +59,7 @@ test.describe('sign in', () => {
       path: BASE,
       httpOnly: true,
       sameSite: 'Lax',
-      // Secure is dropped only because this run uses the WDW_DEV_ALLOW_HTTP flag.
+      // Secure is dropped only because this run sets WDW_INSECURE_COOKIE (served over http).
       secure: false,
     });
     const ttl = (cookie?.expires ?? 0) - Date.now() / 1000;
