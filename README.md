@@ -69,7 +69,7 @@ command requires bumping the version. Documented approximations: in churn, a typ
 engine and the oracle. git always reads `$GIT_DIR/info/attributes`, so the CLI refuses a repository
 whose `info/attributes` defines attributes: analyse a clean clone.
 
-## Web app: home, sign-in and selection
+## Web app home, sign-in and selection
 
 ![Analysed projects (light)](docs/screenshots/home-light.png)
 ![Project picker (dark)](docs/screenshots/picker-dark.png)
@@ -86,7 +86,7 @@ whose `info/attributes` defines attributes: analyse a clean clone.
 - **GitLab calls** go through one client (`apps/web/lib/gitlab/client.ts`): base URL from the
   session, 10 s timeout, pagination, redirects never followed (a redirect is reported as an error),
   normalized errors without the token.
-- **Analysed projects:** the home page lists retained analyses of the branches you can read.
+- **Analysed projects** lists retained analyses of the branches you can read.
   Open a branch dashboard, select projects for a combined dashboard, or open a namespace dashboard
   covering its subgroups. The group link covers the whole group even while a search is active.
   Each dashboard includes one branch per project. Group links take the latest listed analysis
@@ -94,13 +94,13 @@ whose `info/attributes` defines attributes: analyse a clean clone.
   one matching branch per project. The dashboard limit is 200 projects and an 8,000-character
   selection query. *Update available* means the latest stored analysis no longer matches the
   current branch head or rules. Open its dashboard to analyse the current head.
-- **Choose projects to analyse:** open the picker below the analysed projects. It opens
+- Open the picker below the analysed projects with **Choose projects to analyse**. It opens
   automatically when you have no visible analyses or follow a shared selection. Check a group
   to add its projects (up to 200), or pick projects individually and choose a branch.
   Subgroups shared without their parent appear as roots. The selection lives in the URL
   (`?i=<instance>&p=<project id>:<branch>&p=...`). Each viewer opens the link with their own
   token. Links to another GitLab instance prompt the viewer to switch instances.
-- **Search:** type characters in order from a project or group name or full path.
+- To **search**, type characters in order from a project or group name or full path.
   For example, `wdw` matches `whodidwhat` and `g1/who` matches `g1lom/whodidwhat`.
   Fuzzy search ignores case and accents, ranks matches and highlights matching characters.
   In *Groups*, search matches all loaded namespaces and the projects of expanded groups.

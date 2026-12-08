@@ -125,7 +125,7 @@ reclaims unused database pages. New clones are refused when free disk space drop
   Only line counts, commit metadata and author identities are kept.
 - File contents, file names from analysed repositories and commit messages are not stored.
 
-Who sees what: a dashboard, *Analysed projects*, or *People & teams* only shows data from
+Dashboards, *Analysed projects* and *People & teams* only show data from
 branches the viewer's own GitLab token can read (the GitLab access check is reused for up to
 5 minutes). Analyses are shared between viewers who can read the same branch. *People & teams*
 are private to each GitLab user (every token of a group or project access token's bot user
