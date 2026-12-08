@@ -8,6 +8,7 @@ test.describe('sign in', () => {
     expect(home.headers()['content-security-policy']).toBe("frame-ancestors 'none'");
     await page.goto(BASE);
     await expect(page.getByRole('heading', { name: 'Sign in with a GitLab token' })).toBeVisible();
+    await expect(page.getByTestId('build-info')).toContainText('Analyses are not purged by age');
     await expect(page.getByRole('link', { name: 'Create one' })).toHaveAttribute(
       'href',
       /\/gitlab\/-\/user_settings\/personal_access_tokens\?name=whodidwhat&scopes=read_api,read_repository$/,

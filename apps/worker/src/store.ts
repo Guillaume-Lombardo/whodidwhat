@@ -27,13 +27,6 @@ export interface AnalysisKey {
 
 /** Superseded analyses are deleted this long after the branch head moved away (PLAN §2). */
 export const SUPERSEDED_TTL_MS = 15 * 60_000;
-/** Finished jobs (history and failure reasons) are deleted after this long. */
-export const JOB_RETENTION_MS = 7 * 24 * 3_600_000;
-/**
- * Analyses (with their identities, commits, ownership deltas and churn) are deleted this long
- * after they were created, whatever their state (PLAN §2: git names and emails are personal data).
- */
-export const ANALYSIS_RETENTION_MS = 7 * 24 * 3_600_000;
 /** Tables whose rows belong to one analysis (removed with it by ON DELETE CASCADE). */
 const ANALYSIS_TABLES = ['identities', 'commits', 'ownership_delta', 'churn_day'] as const;
 
@@ -276,37 +269,33 @@ export class Store {
       .run().changes;
   }
 
-  /** Deletes jobs finished more than JOB_RETENTION_MS ago. */
-  sweepJobs(now = Date.now()): number {
-    return this.db
-      .delete(jobs)
-      .where(
-        and(
-          notInArray(jobs.state, ['queued', 'running']),
-          lt(jobs.finishedAt, now - JOB_RETENTION_MS),
-        ),
-      )
-      .run().changes;
-  }
-
   /**
-   * The 7-day purge (PLAN §2): analyses created more than ANALYSIS_RETENTION_MS ago and their
-   * rows, rows left without an analysis, and jobs finished more than JOB_RETENTION_MS ago. Then
-   * the freed pages go back to the file system (`incremental_vacuum`, see enableIncrementalVacuum).
+   * Deletes expired published analyses and finished jobs when an age limit is configured.
+   * Active jobs and their building analyses can outlast a short retention period.
+   * Orphan cleanup and incremental vacuum also run when deletion by age is disabled.
    */
-  purgeExpired(now = Date.now()): PurgeResult {
+  purgeExpired(retentionMs: number | null, now = Date.now()): PurgeResult {
     const { removed, orphans, oldJobs } = this.db.transaction((tx) => {
-      const removed = tx
-        .delete(analyses)
-        .where(lt(analyses.createdAt, now - ANALYSIS_RETENTION_MS))
-        .run().changes;
+      let removed = 0;
+      let oldJobs = 0;
+      if (retentionMs !== null) {
+        const cutoff = now - retentionMs;
+        removed = tx
+          .delete(analyses)
+          .where(and(eq(analyses.state, 'ready'), lt(analyses.createdAt, cutoff)))
+          .run().changes;
+        oldJobs = tx
+          .delete(jobs)
+          .where(and(notInArray(jobs.state, ['queued', 'running']), lt(jobs.finishedAt, cutoff)))
+          .run().changes;
+      }
       let orphans = 0;
       for (const table of ANALYSIS_TABLES) {
         orphans += tx.run(
           sql`delete from ${sql.identifier(table)} where analysis_id not in (select id from analyses)`,
         ).changes;
       }
-      return { removed, orphans, oldJobs: this.sweepJobs(now) };
+      return { removed, orphans, oldJobs };
     });
     let freedPages = 0;
     const client = this.db.$client;

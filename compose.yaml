@@ -5,11 +5,17 @@
 # Every variable: docs/deployment.md#configuration (copy .env.example to .env).
 name: whodidwhat
 
+# The worker, web cache and UI share the same retention settings.
+x-retention: &retention
+  WDW_ANALYSIS_RETENTION: ${WDW_ANALYSIS_RETENTION:-}
+  WDW_PURGE_INTERVAL: ${WDW_PURGE_INTERVAL:-}
+
 services:
   worker:
     image: ${WDW_IMAGE_PREFIX:-ghcr.io/guillaume-lombardo/whodidwhat}-worker:${WDW_IMAGE_TAG:-latest}
     user: '${WDW_UID:-10001}:${WDW_GID:-10001}'
     environment:
+      <<: *retention
       WDW_DATA_DIR: /data
       WORKER_PORT: '8080'
       # Shared with web: only web may call the worker API (internal network, never published).
@@ -48,6 +54,7 @@ services:
     image: ${WDW_IMAGE_PREFIX:-ghcr.io/guillaume-lombardo/whodidwhat}-web:${WDW_IMAGE_TAG:-latest}
     user: '${WDW_UID:-10001}:${WDW_GID:-10001}'
     environment:
+      <<: *retention
       # Sub-path behind a reverse proxy, e.g. /whodidwhat (empty = served at the root).
       BASE_PATH: ${BASE_PATH:-}
       # Session cookie key: random, at least 32 characters (e.g. openssl rand -base64 48).

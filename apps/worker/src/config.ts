@@ -1,4 +1,11 @@
-import { InstanceError, normalizeInstanceUrl, parseAllowlist } from '@whodidwhat/core/shared';
+import {
+  InstanceError,
+  loadRetentionConfig,
+  normalizeInstanceUrl,
+  parseAllowlist,
+  type RetentionConfig,
+  RetentionConfigError,
+} from '@whodidwhat/core/shared';
 
 /** Worker configuration, read from the environment at start. */
 export interface WorkerConfig {
@@ -18,6 +25,7 @@ export interface WorkerConfig {
   minFreeBytes: number;
   /** Concurrent `git blame` processes per analysis. */
   blameJobs: number;
+  retention: RetentionConfig;
   /** CA bundle for git over HTTPS (instance behind a private CA); undefined = system CAs. */
   gitCaFile: string | undefined;
   /** Accept a git version other than the pinned one (local development only). */
@@ -63,13 +71,16 @@ export function loadWorkerConfig(env: Record<string, string | undefined>): Worke
     throw new WorkerConfigError('GITLAB_DEFAULT_URL must be set (same value as the web app).');
   }
   let allowedInstances: string[];
+  let retention: RetentionConfig;
   try {
     // http:// entries parse (development setups share the web configuration) but are never
     // cloned from: clones are HTTPS only.
     const defaultInstance = normalizeInstanceUrl(rawDefault, true);
     allowedInstances = parseAllowlist(env.GITLAB_ALLOWED_HOSTS, defaultInstance, true);
+    retention = loadRetentionConfig(env);
   } catch (err) {
-    if (err instanceof InstanceError) throw new WorkerConfigError(err.message);
+    if (err instanceof InstanceError || err instanceof RetentionConfigError)
+      throw new WorkerConfigError(err.message);
     throw err;
   }
   const caFile = (env.WDW_GIT_CA_FILE ?? '').trim();
@@ -83,6 +94,7 @@ export function loadWorkerConfig(env: Record<string, string | undefined>): Worke
     maxRepoBytes: intVar(env, 'WDW_MAX_REPO_MB', 2048, 1, 1024 * 1024) * 1024 * 1024,
     minFreeBytes: intVar(env, 'WDW_MIN_FREE_MB', 1024, 0, 1024 * 1024) * 1024 * 1024,
     blameJobs: intVar(env, 'WDW_BLAME_JOBS', 4, 1, 16),
+    retention,
     gitCaFile: caFile === '' ? undefined : caFile,
     allowUnpinnedGit: env.WDW_ALLOW_UNPINNED_GIT === '1',
   };

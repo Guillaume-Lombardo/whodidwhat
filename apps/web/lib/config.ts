@@ -1,4 +1,9 @@
 import { hkdfSync } from 'node:crypto';
+import {
+  loadRetentionConfig,
+  type RetentionConfig,
+  RetentionConfigError,
+} from '@whodidwhat/core/shared';
 import { InstanceError, normalizeInstanceUrl, parseAllowlist } from './instance';
 
 /** Server configuration, read from the environment at start (never inlined in bundles). */
@@ -22,6 +27,7 @@ export interface AppConfig {
   accessCacheKey: Uint8Array;
   /** Shared data volume holding the SQLite database written by the worker (WDW_DATA_DIR). */
   dataDir: string;
+  retention: RetentionConfig;
   /** Internal worker API (WORKER_URL + WORKER_INTERNAL_SECRET); null: analyses cannot start. */
   worker: { url: string; secret: string } | null;
 }
@@ -90,10 +96,12 @@ export function loadConfig(env: Record<string, string | undefined>): AppConfig {
       sessionKey: deriveKey(secret, 'session-cookie-v1'),
       accessCacheKey: deriveKey(secret, 'access-cache-v1'),
       dataDir: (env.WDW_DATA_DIR ?? '').trim() || '/data',
+      retention: loadRetentionConfig(env),
       worker: workerSecret === '' ? null : { url: workerUrl, secret: workerSecret },
     };
   } catch (err) {
-    if (err instanceof InstanceError) throw new ConfigError(err.message);
+    if (err instanceof InstanceError || err instanceof RetentionConfigError)
+      throw new ConfigError(err.message);
     throw err;
   }
 }

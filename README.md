@@ -114,7 +114,7 @@ whose `info/attributes` defines attributes: analyse a clean clone.
   The analysis shown is the one of the head sha that call returns, never "the latest one": after a
   rebase or force-push the dashboard offers a new analysis instead of showing another commit's
   data. Analyses of older heads are deleted 15 minutes after a newer head is seen (an analysis
-  published after its branch already moved waits for the next head report, or the 7-day purge).
+  published after its branch already moved waits for the next head report or the age-based purge, when enabled).
 - **Dashboard** (`/dashboard?i=<instance>&p=<project id>:<branch>`): stacked areas of surviving
   lines by person, team, git identity (mailmapped author) or language (people and teams: see
   [People & teams](#people--teams)), top 3/5/8 plus "Others", on a time axis or a
@@ -198,7 +198,7 @@ teams (0 to 20).
   in as someone else: the change is refused and the page reloads. A group or project access token signs in as its bot user, so every token of
   that bot user shares one configuration.
 - **Personal data:** the configuration holds git names and email addresses and is **not
-  purged** with the analyses (7 days): it stays until you click *Delete all*, which erases the
+  purged** with the analyses. It stays until you click *Delete all*, which erases the
   whole configuration from the server (the copy kept for *Undo* included; deleting people one by
   one, or importing an empty file in *Replace* mode, can still be undone, so it keeps that copy). Exporting it is an explicit action (*Export JSON*); the file
   holds the same personal data.
@@ -244,11 +244,17 @@ teams (0 to 20).
 
 ### Retention
 
-The worker deletes every analysis 7 days after it was made, with its identities, commits,
-ownership deltas and churn, and the finished jobs older than 7 days; it runs at start and then
-hourly, and gives the space back to the file system (`PRAGMA incremental_vacuum`; the database is
-switched to incremental auto-vacuum once, at the first start of this version). A branch analysed
-again gets a fresh analysis. People & teams configurations are not purged (see above).
+Set `WDW_ANALYSIS_RETENTION` to a duration (e.g. `12h` or `30d`, default `7d`) or `never` to
+disable deletion by age. The worker purges expired analyses with their identities, commits,
+ownership deltas and churn, plus expired finished jobs. It runs on startup and then every
+`WDW_PURGE_INTERVAL` (default `1h`) and reclaims unused database pages. The footer shows the
+effective retention. Superseded branch heads still expire 15 minutes after a replacement head
+is seen. *People & teams* configurations stay until the user deletes them.
+
+With `never`, the database and backups can grow as more branches are analysed and jobs finish.
+Current analyses retain authors’ names and emails until replaced or erased. See the
+[configuration table](docs/deployment.md#configuration) and the
+[privacy policy](docs/accuracy-and-privacy.md#privacy-what-is-stored).
 
 ### Security of the worker
 
@@ -271,7 +277,8 @@ again gets a fresh analysis. People & teams configurations are not purged (see a
   not cancel a waiting job: revoke the token in GitLab to cut it sooner). A head that failed for a
   reason a retry cannot fix (repository too large, not found, branch gone, time limit, analysis
   error) is not cloned again for 15 minutes, whoever asks; each user may retry failed or
-  interrupted analyses 10 times an hour. Finished jobs are deleted after 7 days. Compose caps the worker container's memory (`WDW_WORKER_MEM_LIMIT`, default `2g`) and
+  interrupted analyses 10 times an hour. Finished jobs follow the configured retention.
+  Compose caps the worker container's memory (`WDW_WORKER_MEM_LIMIT`, default `2g`) and
   processes (256).
   Each clone lives in its own directory under `/data/clones`, deleted after the analysis; the whole
   directory is wiped when the worker starts, and jobs left `queued` or `running` by a restart

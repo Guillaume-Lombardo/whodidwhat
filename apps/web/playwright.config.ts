@@ -56,6 +56,8 @@ export default defineConfig({
       url: `http://127.0.0.1:${String(WORKER_PORT)}/health`,
       reuseExistingServer: false,
       env: {
+        WDW_ANALYSIS_RETENTION: 'never',
+        WDW_PURGE_INTERVAL: '',
         WDW_DATA_DIR: dataDir,
         WORKER_PORT: String(WORKER_PORT),
         WORKER_INTERNAL_SECRET: WORKER_SECRET,
@@ -80,6 +82,8 @@ export default defineConfig({
         WORKER_INTERNAL_SECRET: WORKER_SECRET,
         WDW_INSECURE_COOKIE: 'true', // the app is served over http
         WDW_TRUSTED_PROXY_HOPS: '1', // tests act as distinct clients (helpers.ts)
+        WDW_ANALYSIS_RETENTION: 'never',
+        WDW_PURGE_INTERVAL: '',
         WDW_DATA_DIR: dataDir,
       },
     },

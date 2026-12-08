@@ -4,7 +4,7 @@ import { join } from 'node:path';
 import { analyses, DB_FILE, jobs, openDatabase, type Db } from '@whodidwhat/core/db';
 import { migrateDatabase } from '@whodidwhat/core/db/migrate';
 import { eq } from 'drizzle-orm';
-import { afterEach, beforeEach, describe, expect, it } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { CloneError, type hardenedClone } from '../src/clone.js';
 import {
   CURRENT_RULES_HASH,
@@ -15,12 +15,14 @@ import {
   type QueueOptions,
 } from '../src/queue.js';
 import type { runAnalysis } from '../src/runner.js';
-import { ANALYSIS_RETENTION_MS, JOB_RETENTION_MS, Store, SUPERSEDED_TTL_MS } from '../src/store.js';
+import { startPurge } from '../src/purge.js';
+import { Store, SUPERSEDED_TTL_MS } from '../src/store.js';
 import { ALGO_VERSION } from '@whodidwhat/core/db';
 
 const SHA_A = 'a'.repeat(40);
 const SHA_B = 'b'.repeat(40);
 const INSTANCE = 'https://gitlab.example.com';
+const RETENTION_MS = 3_600_000;
 
 function request(over: Partial<JobRequest> = {}): JobRequest {
   return {
@@ -418,7 +420,7 @@ describe('store', () => {
     expect(counts).toEqual({ d: 0, c: 0 });
   });
 
-  it('deletes analyses 15 minutes after the head moved away from them', () => {
+  it('keeps analyses and finished jobs by age with never, while sweeping superseded analyses', () => {
     const publish = (sha: string, branch = 'main') => {
       const id = store.beginAnalysis(key(sha, branch), { gitVersion: 't', firstParentCommits: 0 });
       store.publish('none', id, 0);
@@ -427,7 +429,11 @@ describe('store', () => {
     const a = publish(SHA_A);
     const b = publish(SHA_B);
     const other = publish(SHA_A, 'dev');
-    const t0 = 1_000_000;
+    const t0 = Date.now() + 30 * 86_400_000;
+    store.createJob({ id: 'old-done', ...key(SHA_B), expectedSha: SHA_B, now: 1 });
+    store.finishWithExisting('old-done', b, 1);
+    expect(store.purgeExpired(null, t0)).toMatchObject({ analyses: 0, jobs: 0 });
+    expect(store.count('jobs')).toBe(1);
     store.observeHead({ instance: INSTANCE, projectId: 7, branch: 'main', sha: SHA_B }, t0);
     expect(store.sweep(t0 + SUPERSEDED_TTL_MS - 1)).toBe(0);
     // Seen again later: the deadline is not pushed back.
@@ -449,7 +455,7 @@ describe('store', () => {
     expect(db.select().from(analyses).where(eq(analyses.id, b)).get()?.supersededAt).toBeNull();
   });
 
-  it('deletes jobs finished more than 7 days ago, never active ones', () => {
+  it('deletes jobs finished before the configured cutoff, never active ones', () => {
     const t0 = 1_000_000_000;
     const job = (id: string) => store.createJob({ id, ...key(SHA_A), expectedSha: SHA_A, now: t0 });
     job('old-failed');
@@ -457,7 +463,9 @@ describe('store', () => {
     job('recent-failed');
     store.failJob('recent-failed', 'clone_failed', 'x', t0 + 1000);
     job('queued');
-    expect(store.sweepJobs(t0 + JOB_RETENTION_MS + 1)).toBe(1);
+    job('running');
+    store.startJob('running', t0);
+    expect(store.purgeExpired(RETENTION_MS, t0 + RETENTION_MS + 1).jobs).toBe(1);
     expect(
       db
         .select({ id: jobs.id })
@@ -465,10 +473,10 @@ describe('store', () => {
         .all()
         .map((r) => r.id)
         .sort(),
-    ).toEqual(['queued', 'recent-failed']);
+    ).toEqual(['queued', 'recent-failed', 'running']);
   });
 
-  it('purges everything about analyses after 7 days, and gives the space back', () => {
+  it('purges analyses and their rows at the configured age and gives the space back', () => {
     expect(store.enableIncrementalVacuum()).toBe(true);
     expect(store.enableIncrementalVacuum()).toBe(false);
     expect(db.$client.pragma('auto_vacuum', { simple: true })).toBe(2);
@@ -507,6 +515,19 @@ describe('store', () => {
     };
     const old = analysis(SHA_A, t0, 3000);
     const recent = analysis(SHA_B, t0 + 1000, 2);
+    const building = store.beginAnalysis(
+      key(SHA_A, 'building'),
+      {
+        gitVersion: 't',
+        firstParentCommits: 0,
+      },
+      t0,
+    );
+    db.$client
+      .prepare(
+        "insert into people_configs (instance, user_id, revision, data, updated_at) values (?, 1, 0, '{}', ?)",
+      )
+      .run(INSTANCE, t0);
     store.createJob({ id: 'old-done', ...key(SHA_A), expectedSha: SHA_A, now: t0 });
     store.finishWithExisting('old-done', old, t0);
     store.createJob({ id: 'queued', ...key(SHA_A), expectedSha: SHA_A, now: t0 });
@@ -519,13 +540,13 @@ describe('store', () => {
       .run();
     db.$client.pragma('foreign_keys = ON');
 
-    expect(store.purgeExpired(t0 + ANALYSIS_RETENTION_MS - 1)).toMatchObject({
+    expect(store.purgeExpired(RETENTION_MS, t0 + RETENTION_MS - 1)).toMatchObject({
       analyses: 0,
       jobs: 0,
       orphans: 1,
     });
     const pagesBefore = db.$client.pragma('page_count', { simple: true }) as number;
-    const result = store.purgeExpired(t0 + ANALYSIS_RETENTION_MS + 1);
+    const result = store.purgeExpired(RETENTION_MS, t0 + RETENTION_MS + 1);
     expect(result).toMatchObject({ analyses: 1, orphans: 0, jobs: 1 });
     expect(result.freedPages).toBeGreaterThan(0);
     expect(db.$client.pragma('page_count', { simple: true })).toBeLessThan(pagesBefore);
@@ -537,7 +558,10 @@ describe('store', () => {
       ).n;
     for (const table of ['identities', 'commits', 'ownership_delta', 'churn_day'])
       expect(count(table)).toBe(0);
-    expect(db.select({ id: analyses.id }).from(analyses).all()).toEqual([{ id: recent }]);
+    expect(db.select({ id: analyses.id }).from(analyses).orderBy(analyses.id).all()).toEqual([
+      { id: recent },
+      { id: building },
+    ]);
     expect(
       db
         .select({ id: jobs.id })
@@ -545,8 +569,39 @@ describe('store', () => {
         .all()
         .map((r) => r.id),
     ).toEqual(['queued']);
-    // The recent analysis keeps its rows until its own 7 days are over.
-    expect(store.purgeExpired(t0 + 1000 + ANALYSIS_RETENTION_MS + 1).analyses).toBe(1);
-    expect(store.count('analyses')).toBe(0);
+    expect(store.purgeExpired(RETENTION_MS, t0 + 1000 + RETENTION_MS + 1).analyses).toBe(1);
+    expect(store.count('analyses')).toBe(1);
+    expect(db.$client.prepare('select data from people_configs').all()).toEqual([{ data: '{}' }]);
+  });
+
+  it('purges once at startup and again on the configured interval', () => {
+    const interval = 10_000;
+    const t0 = 1_000_000_000;
+    vi.useFakeTimers();
+    vi.setSystemTime(t0);
+    const analysis = (sha: string, createdAt: number) => {
+      const id = store.beginAnalysis(
+        key(sha),
+        { gitVersion: 't', firstParentCommits: 0 },
+        createdAt,
+      );
+      store.publish('none', id, 1, createdAt);
+    };
+    analysis(SHA_A, t0 - RETENTION_MS - 1);
+    analysis(SHA_B, t0 - RETENTION_MS + 1);
+    const purge = startPurge(store, {
+      analysisRetentionMs: RETENTION_MS,
+      purgeIntervalMs: interval,
+    });
+    try {
+      expect(store.count('analyses')).toBe(1);
+      vi.advanceTimersByTime(interval - 1);
+      expect(store.count('analyses')).toBe(1);
+      vi.advanceTimersByTime(1);
+      expect(store.count('analyses')).toBe(0);
+    } finally {
+      clearInterval(purge);
+      vi.useRealTimers();
+    }
   });
 });

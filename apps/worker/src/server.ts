@@ -6,12 +6,11 @@ import { migrateDatabase } from '@whodidwhat/core/db/migrate';
 import { createApp } from './app.js';
 import { installAskpass } from './clone.js';
 import { loadWorkerConfig, WorkerConfigError } from './config.js';
+import { startPurge } from './purge.js';
 import { JobQueue } from './queue.js';
 import { Store } from './store.js';
 
 const SWEEP_INTERVAL_MS = 60_000;
-/** The 7-day purge runs at start and then this often. */
-const PURGE_INTERVAL_MS = 3_600_000;
 
 async function main(): Promise<void> {
   const config = loadWorkerConfig(process.env);
@@ -47,30 +46,12 @@ async function main(): Promise<void> {
       `worker: ${String(recovered.interrupted)} interrupted jobs, ${String(recovered.discarded)} unpublished analyses removed\n`,
     );
   }
-  const purge = (): void => {
-    try {
-      const done = store.purgeExpired();
-      if (done.analyses + done.orphans + done.jobs > 0) {
-        process.stdout.write(
-          `worker: purge removed ${String(done.analyses)} analyses, ${String(done.orphans)} orphan rows, ${String(done.jobs)} jobs; ${String(done.freedPages)} pages freed\n`,
-        );
-      }
-    } catch (err) {
-      process.stderr.write(`worker: purge failed: ${(err as Error).message}\n`);
-    }
-  };
-  purge();
-  let lastPurge = Date.now();
+  const purge = startPurge(store, config.retention);
   const sweep = setInterval(() => {
     try {
       store.sweep();
-      store.sweepJobs();
     } catch (err) {
       process.stderr.write(`worker: sweep failed: ${(err as Error).message}\n`);
-    }
-    if (Date.now() - lastPurge >= PURGE_INTERVAL_MS) {
-      lastPurge = Date.now();
-      purge();
     }
   }, SWEEP_INTERVAL_MS);
   sweep.unref();
@@ -85,6 +66,8 @@ async function main(): Promise<void> {
     process.stdout.write(`worker listening on :${String(config.port)}\n`);
   });
   const stop = (): void => {
+    clearInterval(purge);
+    clearInterval(sweep);
     queue.close();
     app.close(() => {
       db.$client.close();

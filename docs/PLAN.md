@@ -83,10 +83,10 @@ documented and versioned rules, not enterprise-critical. Repos < 10k commits eac
   form is cached in memory (LRU, 96 MB) after its row was looked up in the request's read
   transaction. Measured on 50 projects × 10k commits (2.1 M delta rows): 1.9 s to read them cold,
   4–23 ms per aggregation afterwards.
-- **Purge:** an hourly worker task deletes analyses older than 7 days with all their rows
-  (identities, commits, deltas, churn), orphan rows and finished jobs older than 7 days, then runs
-  `PRAGMA incremental_vacuum` (the database is switched to `auto_vacuum=INCREMENTAL` once, at
-  start).
+- **Purge:** at startup and every `WDW_PURGE_INTERVAL` (default `1h`), the worker deletes
+  published analyses and finished jobs older than `WDW_ANALYSIS_RETENTION` (default `7d`), with
+  their analysis rows (identities, commits, deltas, churn). With `never`, only orphan cleanup and
+  `PRAGMA incremental_vacuum` run on this schedule. The web cache uses the same age limit.
 - **Churn storage (separate):** `churn_day(analysis_id, day_utc, identity_id, language,
   excluded, added, removed)` from `--raw --numstat -z` over all non-merge commits reachable from the
   analysed sha, attributed to the commit author, dated by author date; symlinks/submodules/binaries
@@ -103,7 +103,7 @@ documented and versioned rules, not enterprise-critical. Repos < 10k commits eac
   it atomically under its own immutable key. The "current" analysis is selected at read time by the
   head sha GitLab returns in the access check (no ancestry comparison, so rebases/force-pushes and
   jobs finishing out of order are safe; tested). Analyses not matching the current head are deleted
-  after 15 min; a read miss refreshes the branch head once. Everything analysis-related purged after 7 days.
+  after 15 min once a different head is observed; a read miss refreshes the branch head once.
 
 ## 3. Security
 - **Instance allowlist** `GITLAB_ALLOWED_HOSTS` (hosts or base URLs; default: `GITLAB_DEFAULT_URL`);
@@ -147,7 +147,7 @@ documented and versioned rules, not enterprise-critical. Repos < 10k commits eac
   A combined dashboard checks every project of the selection that way (6 at a time, one 15 s
   deadline for all); a refused, failed or late check leaves that project out of the data and lists
   it with its reason, never counted silently; a token GitLab refuses ends the session (401).
-- **Personal data:** analyses (git names/emails) purged after 7 days; alias/team configurations
+- **Personal data:** analyses (git names/emails) follow the configured retention. Alias/team configurations
   contain names/emails and are NOT purged — documented ([accuracy-and-privacy.md](accuracy-and-privacy.md)); exporting them is an explicit
   action whose button says the file holds personal data.
 - **People & teams:** every mutation (change, undo, import) passes the Origin check; request
@@ -173,7 +173,7 @@ documented and versioned rules, not enterprise-critical. Repos < 10k commits eac
   starts after worker is healthy (migrations done).**
 - Jobs: in-memory queue in the worker, status in SQLite, dedup by key and requester before the
   clone, by analysed sha after it; on worker start, `queued`/`running` → `interrupted`; finished
-  jobs deleted after 7 days.
+  jobs follow the configured retention from their finish time.
 - Charts: ECharts. One image per app + `compose.yaml` (Docker & Podman).
 - **Images:** `ghcr.io/guillaume-lombardo/whodidwhat-{web,worker}` (private, `linux/amd64` +
   `linux/arm64`), built by GitHub Actions on every PR (no push), published on push to `main`
