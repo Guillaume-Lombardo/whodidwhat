@@ -95,7 +95,13 @@ export function GroupTree({ search, api }: { search: string; api: PickerApi }) {
     body = (
       <ul role="tree" aria-label="Groups">
         {roots.items.map((g) => (
-          <GroupNode key={g.id} group={g} api={api} depth={0} showPath={search !== ''} />
+          <GroupNode
+            key={g.id}
+            group={g}
+            api={api}
+            depth={0}
+            showPath={search !== '' || g.fullPath.includes('/')}
+          />
         ))}
         {roots.nextPage !== null && (
           <li role="none">

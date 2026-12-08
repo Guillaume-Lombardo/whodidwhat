@@ -40,9 +40,31 @@ export async function GET(request: Request): Promise<Response> {
   return jsonResponse(toPublicSession(session));
 }
 
+class BodyTooLarge extends Error {}
+
+/** Reads at most MAX_BODY_BYTES, whatever Content-Length claims (or omits). */
+async function readText(request: Request): Promise<string> {
+  const declared = Number(request.headers.get('content-length') ?? '0');
+  if (declared > MAX_BODY_BYTES) throw new BodyTooLarge();
+  if (!request.body) return '';
+  const reader = request.body.getReader();
+  const chunks: Uint8Array[] = [];
+  let size = 0;
+  for (;;) {
+    const { done, value } = await reader.read();
+    if (done) break;
+    size += value.byteLength;
+    if (size > MAX_BODY_BYTES) {
+      await reader.cancel();
+      throw new BodyTooLarge();
+    }
+    chunks.push(value);
+  }
+  return Buffer.concat(chunks).toString('utf8');
+}
+
 async function readBody(request: Request): Promise<{ instance?: unknown; token?: unknown } | null> {
-  const text = await request.text();
-  if (text.length > MAX_BODY_BYTES) return null;
+  const text = await readText(request);
   try {
     const body: unknown = JSON.parse(text);
     return typeof body === 'object' && body !== null ? body : null;
@@ -58,7 +80,13 @@ export const POST = withOriginCheck(async (request: Request): Promise<Response> 
   if (!(request.headers.get('content-type') ?? '').startsWith('application/json')) {
     return errorResponse(415, 'bad_request', 'Expected a JSON body.');
   }
-  const body = await readBody(request);
+  let body;
+  try {
+    body = await readBody(request);
+  } catch (err) {
+    if (err instanceof BodyTooLarge) return errorResponse(413, 'bad_request', 'Request too large.');
+    throw err;
+  }
   if (!body) return errorResponse(400, 'bad_request', 'Malformed request.');
 
   let instance: string;

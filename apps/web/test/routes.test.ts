@@ -104,6 +104,31 @@ describe('POST /api/session (sign in)', () => {
     expect(cross.headers.get('set-cookie')).toBeNull();
   });
 
+  it('refuses an oversized body, even without Content-Length', async () => {
+    const big = await login({ instance: fake.url, token: GOOD, pad: 'x'.repeat(5000) });
+    expect(big.status).toBe(413);
+    const chunk = new TextEncoder().encode('x'.repeat(1024));
+    let sent = 0;
+    const stream = new ReadableStream<Uint8Array>({
+      pull(controller) {
+        sent += 1;
+        if (sent > 64) controller.close();
+        else controller.enqueue(chunk);
+      },
+    });
+    const res = await r.session.POST(
+      new Request(`${APP}/whodidwhat/api/session`, {
+        method: 'POST',
+        headers: { 'content-type': 'application/json', ...ORIGIN },
+        body: stream,
+        duplex: 'half',
+      } as RequestInit),
+      {},
+    );
+    expect(res.status).toBe(413);
+    expect(sent).toBeLessThan(10); // reading stopped at the cap
+  });
+
   it('refuses an instance outside the allowlist', async () => {
     const res = await login({ instance: 'https://gitlab.evil.example', token: GOOD });
     expect(res.status).toBe(400);
@@ -180,7 +205,13 @@ describe('session and GitLab routes', () => {
     const top = (await (await r.groups.GET(get('/api/gitlab/groups', cookie))).json()) as {
       items: { fullPath: string }[];
     };
-    expect(top.items.map((g) => g.fullPath)).toEqual(['data', 'mobile', 'platform']);
+    // A subgroup shared without its parent is a root too.
+    expect(top.items.map((g) => g.fullPath)).toEqual([
+      'data',
+      'mobile',
+      'partners/shared',
+      'platform',
+    ]);
     const found = (await (
       await r.groups.GET(get('/api/gitlab/groups?search=too', cookie))
     ).json()) as { items: { fullPath: string }[] };
@@ -227,7 +258,10 @@ describe('session and GitLab routes', () => {
   it('re-reads a shared selection with the viewer token', async () => {
     const cookie = await sessionCookie();
     const res = await r.lookup.GET(
-      get('/api/gitlab/projects/lookup?p=101:develop&p=102:nope&p=301:main&p=111', cookie),
+      get(
+        '/api/gitlab/projects/lookup?p=101:develop&p=102:nope&p=301:main&p=111&p=511&p=202',
+        cookie,
+      ),
     );
     const body = (await res.json()) as {
       id: number;
@@ -239,7 +273,27 @@ describe('session and GitLab routes', () => {
       [102, 'main', false],
       [301, null, null],
       [111, 'develop', true],
+      [511, null, null], // project visible, repository refused: not accessible
+      [202, null, false], // empty repository: no branch
     ]);
+  });
+
+  it('refuses to re-read a selection made on another instance', async () => {
+    const cookie = await sessionCookie();
+    const other = await r.lookup.GET(
+      get(
+        `/api/gitlab/projects/lookup?i=${encodeURIComponent('https://other.example')}&p=101`,
+        cookie,
+      ),
+    );
+    expect(other.status).toBe(409);
+    expect(((await other.json()) as { error: { code: string } }).error.code).toBe(
+      'instance_mismatch',
+    );
+    const same = await r.lookup.GET(
+      get(`/api/gitlab/projects/lookup?i=${encodeURIComponent(fake.url)}&p=101`, cookie),
+    );
+    expect(same.status).toBe(200);
   });
 
   it('signs out (Origin checked) and clears the cookie', async () => {

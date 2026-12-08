@@ -1,5 +1,5 @@
 import { expect, test } from '@playwright/test';
-import { BASE, selectionParams, signIn } from './helpers';
+import { BASE, GOOD_TOKEN, selectionParams, signIn } from './helpers';
 
 test.describe('project picker', () => {
   test('checking a group selects all its projects, in the URL', async ({ page }) => {
@@ -106,10 +106,22 @@ test.describe('project picker', () => {
     await expect
       .poll(() => selectionParams(page))
       .toEqual(['101:develop', '102:gone', '301:main', '111:develop']);
+    // The link names the instance its project ids belong to.
+    expect(new URL(page.url()).searchParams.get('i')).toBe('http://127.0.0.1:4010/gitlab');
     await page.getByRole('button', { name: 'Remove Project #301' }).click();
     await expect(page.getByText('3 projects', { exact: true })).toBeVisible();
     await page.getByRole('button', { name: 'Clear' }).click();
     await expect(page.getByText('No project selected yet.')).toBeVisible();
     await expect.poll(() => selectionParams(page)).toEqual([]);
+  });
+
+  test('a link made on another instance is not opened', async ({ page }) => {
+    await signIn(page, GOOD_TOKEN, '?i=https%3A%2F%2Fgitlab.other.example&p=101:main');
+    await expect(
+      page.getByText('This link selects projects on https://gitlab.other.example', {
+        exact: false,
+      }),
+    ).toBeVisible();
+    await expect(page.getByText('No project selected yet.')).toBeVisible();
   });
 });

@@ -26,6 +26,7 @@ export function BranchPicker({
   const [open, setOpen] = useState(false);
   const [query, setQuery] = useState('');
   const [branches, setBranches] = useState<BranchDto[] | null>(null);
+  const [more, setMore] = useState(false);
   const [error, setError] = useState<string | null>(null);
 
   useEffect(() => {
@@ -37,7 +38,9 @@ export function BranchPicker({
       const qs = new URLSearchParams({ search: query.trim() }).toString();
       apiFetch<Page<BranchDto>>(`/api/gitlab/projects/${String(projectId)}/branches?${qs}`)
         .then((page) => {
-          if (!cancelled) setBranches(page.items);
+          if (cancelled) return;
+          setBranches(page.items);
+          setMore(page.nextPage !== null);
         })
         .catch((err: unknown) => {
           if (cancelled) return;
@@ -128,6 +131,11 @@ export function BranchPicker({
                 </li>
               ))}
             </ul>
+            {branches && more && (
+              <p className="px-2 py-1 text-xs text-zinc-500">
+                Showing the first {branches.length} branches: refine the search.
+              </p>
+            )}
           </div>
         </Popover.Content>
       </Popover.Portal>

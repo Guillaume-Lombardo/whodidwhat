@@ -44,23 +44,13 @@ export interface GitLabClientOptions {
 export const DEFAULT_TIMEOUT_MS = 10_000;
 const MAX_PER_PAGE = 100;
 
-function describeLocation(location: string | null, base: string): string {
-  if (!location) return '';
-  try {
-    const url = new URL(location, base);
-    return ` to ${url.origin}${url.pathname}`;
-  } catch {
-    return '';
-  }
-}
-
-function statusError(response: Response, base: string): GitLabError {
+function statusError(response: Response): GitLabError {
   const { status } = response;
   if (status >= 300 && status < 400) {
-    const to = describeLocation(response.headers.get('location'), base);
+    // The target is not echoed: it is attacker-influenced and may carry credentials.
     return new GitLabError(
       'redirect',
-      `The GitLab instance answered with a redirect (HTTP ${String(status)})${to}. Redirects are not followed: check that the instance URL is exact.`,
+      `The GitLab instance answered with a redirect (HTTP ${String(status)}). Redirects are not followed: check that the instance URL is exact.`,
       status,
     );
   }
@@ -159,7 +149,7 @@ export class GitLabClient {
     // `redirect: 'manual'` yields the 3xx itself (Node) or an opaque redirect (browsers).
     if (response.type === 'opaqueredirect' || !response.ok) {
       await response.body?.cancel();
-      throw statusError(response, this.baseUrl);
+      throw statusError(response);
     }
     return response;
   }
@@ -214,8 +204,8 @@ export class GitLabClient {
   /**
    * Checks that the token may download a repository's code over git HTTP (read_repository or a
    * fine-grained equivalent): `info/refs` of the smart protocol. URL built from the instance base
-   * URL and the project path, never from API responses. true = allowed, false = refused,
-   * null = inconclusive.
+   * URL and a project path (read from the API, checked against a strict pattern), so the token
+   * only goes to the instance's own origin. true = allowed, false = refused, null = inconclusive.
    */
   async canDownloadCode(projectPath: string): Promise<boolean | null> {
     if (!/^[\w.-]+(?:\/[\w.-]+)+$/.test(projectPath) || projectPath.includes('..')) return null;

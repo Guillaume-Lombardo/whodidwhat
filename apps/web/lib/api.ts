@@ -97,13 +97,28 @@ export async function withGitLab(
     return jsonResponse(await fn(clientFor(session), session));
   } catch (err) {
     if (err instanceof GitLabError) return gitlabErrorResponse(err, config);
-    if (err instanceof BadRequest) return errorResponse(400, 'bad_request', err.message);
+    if (err instanceof RequestError) return errorResponse(err.status, err.code, err.message);
     console.error('whodidwhat: unexpected error in a GitLab route:', (err as Error).name);
     return errorResponse(500, 'internal_error', 'Unexpected server error.');
   }
 }
 
-export class BadRequest extends Error {}
+/** A refusal of the request itself (its message reaches the browser). */
+export class RequestError extends Error {
+  constructor(
+    readonly status: number,
+    readonly code: string,
+    message: string,
+  ) {
+    super(message);
+  }
+}
+
+export class BadRequest extends RequestError {
+  constructor(message: string) {
+    super(400, 'bad_request', message);
+  }
+}
 
 export function positiveInt(value: string | null | undefined, name: string): number {
   if (!value || !/^[1-9]\d{0,15}$/.test(value) || !Number.isSafeInteger(Number(value))) {

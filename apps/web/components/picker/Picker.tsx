@@ -1,7 +1,7 @@
 'use client';
 
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
-import { type SelectionEntry, selectionSearch } from '@/lib/selection';
+import { fitsInUrl, type SelectionEntry, selectionSearch } from '@/lib/selection';
 import type { ProjectDto, ProjectLookup } from '@/lib/types';
 import { ApiError, apiFetch, isSessionEnded } from '../fetch-json';
 import { Alert, Button, Card, cx } from '../ui';
@@ -32,13 +32,21 @@ function useDebounced<T>(value: T, ms: number): T {
 }
 
 export function Picker({
+  instance,
   initialSelection,
+  foreignInstance,
   maxSelection,
 }: {
+  /** The session's instance, written into shared links. */
+  instance: string;
   initialSelection: SelectionEntry[];
+  /** Set when the opened link was made on another instance (its selection is then ignored). */
+  foreignInstance: string | null;
   maxSelection: number;
 }) {
   const [selection, setSelection] = useState<SelectionEntry[]>(initialSelection);
+  // Latest selection, updated synchronously: concurrent group checks build on each other.
+  const selectionRef = useRef(initialSelection);
   const [projects, setProjects] = useState<Map<number, ProjectDto>>(new Map());
   const [lookup, setLookup] = useState<Map<number, LookupState>>(new Map());
   const [tab, setTab] = useState<Tab>('groups');
@@ -47,6 +55,11 @@ export function Picker({
   const [error, setError] = useState<string | null>(null);
   const [sessionEnded, setSessionEnded] = useState(false);
   const [notice, setNotice] = useState<string | null>(null);
+
+  const commit = useCallback((next: SelectionEntry[]) => {
+    selectionRef.current = next;
+    setSelection(next);
+  }, []);
 
   const onError = useCallback((err: unknown) => {
     if (isSessionEnded(err)) setSessionEnded(true);
@@ -60,15 +73,16 @@ export function Picker({
       first.current = false;
       return;
     }
-    const url = `${window.location.pathname}${selectionSearch(window.location.search, selection)}`;
-    window.history.replaceState(window.history.state, '', url);
-  }, [selection]);
+    const qs = selectionSearch(window.location.search, selection, instance);
+    // A null state lets the Next.js router pick the new URL up.
+    window.history.replaceState(null, '', `${window.location.pathname}${qs}`);
+  }, [selection, instance]);
 
   // A shared selection is re-read with the viewer's own token.
   useEffect(() => {
     if (initialSelection.length === 0) return;
     setLookup(new Map<number, LookupState>(initialSelection.map((e) => [e.id, 'loading'])));
-    const qs = selectionSearch('', initialSelection);
+    const qs = selectionSearch('', initialSelection, instance);
     apiFetch<ProjectLookup[]>(`/api/gitlab/projects/lookup${qs}`)
       .then((results) => {
         const found = new Map<number, ProjectDto>();
@@ -83,8 +97,8 @@ export function Picker({
         setProjects((prev) => new Map([...prev, ...found]));
         setLookup(states);
         // A bare `p=<id>` becomes `<id>:<default branch>` so the link pins the branch.
-        setSelection((prev) =>
-          prev.map((e) => {
+        commit(
+          selectionRef.current.map((e) => {
             const branch = found.get(e.id)?.defaultBranch;
             return e.branch === null && branch ? { ...e, branch } : e;
           }),
@@ -94,7 +108,7 @@ export function Picker({
         setLookup(new Map<number, LookupState>(initialSelection.map((e) => [e.id, 'error'])));
         onError(err);
       });
-  }, [initialSelection, onError]);
+  }, [initialSelection, instance, commit, onError]);
 
   const selectedIds = useMemo(() => new Set(selection.map((e) => e.id)), [selection]);
 
@@ -102,37 +116,46 @@ export function Picker({
     () => ({
       isSelected: (id) => selectedIds.has(id),
       add: (list) => {
-        const addable = list.filter((p) => p.defaultBranch !== null && !selectedIds.has(p.id));
-        const room = Math.max(0, maxSelection - selectedIds.size);
-        const added = addable.slice(0, room);
+        const next = [...selectionRef.current];
+        const ids = new Set(next.map((e) => e.id));
+        const addable = list.filter((p) => p.defaultBranch !== null && !ids.has(p.id));
+        const added: ProjectDto[] = [];
+        for (const p of addable) {
+          const entry = { id: p.id, branch: p.defaultBranch };
+          if (next.length >= maxSelection || !fitsInUrl([...next, entry], instance)) break;
+          next.push(entry);
+          added.push(p);
+        }
         if (added.length > 0) {
           setProjects((prev) => new Map([...prev, ...added.map((p) => [p.id, p] as const)]));
           setLookup((prev) => new Map([...prev, ...added.map((p) => [p.id, 'ok'] as const)]));
-          setSelection((prev) => [
-            ...prev,
-            ...added.map((p) => ({ id: p.id, branch: p.defaultBranch })),
-          ]);
+          commit(next);
         }
         const skipped = addable.length - added.length;
         setNotice(
           skipped > 0
-            ? `Selection is limited to ${String(maxSelection)} projects: ${String(skipped)} not added.`
+            ? `A selection holds at most ${String(maxSelection)} projects and must fit in a shareable link: ${String(skipped)} not added.`
             : null,
         );
         return skipped;
       },
       remove: (ids) => {
         const drop = new Set(ids);
-        setSelection((prev) => prev.filter((e) => !drop.has(e.id)));
+        commit(selectionRef.current.filter((e) => !drop.has(e.id)));
         setNotice(null);
       },
       setBranch: (id, branch) => {
-        setSelection((prev) => prev.map((e) => (e.id === id ? { ...e, branch } : e)));
+        const next = selectionRef.current.map((e) => (e.id === id ? { ...e, branch } : e));
+        if (!fitsInUrl(next, instance)) {
+          setNotice('This branch name makes the selection too long for a shareable link.');
+          return;
+        }
+        commit(next);
         setLookup((prev) => new Map(prev).set(id, 'ok'));
       },
       onError,
     }),
-    [selectedIds, maxSelection, onError],
+    [selectedIds, maxSelection, instance, commit, onError],
   );
 
   const tabs: { id: Tab; label: string }[] = [
@@ -149,6 +172,12 @@ export function Picker({
             Check a group to select all its projects, or pick projects one by one.
           </p>
         </div>
+        {foreignInstance && (
+          <Alert tone="warning">
+            This link selects projects on {foreignInstance}, but you are signed in to {instance}.
+            Sign out and sign in to {foreignInstance} to open it.
+          </Alert>
+        )}
         {sessionEnded && (
           <Alert>
             Your session has ended.{' '}
@@ -218,7 +247,7 @@ export function Picker({
         maxSelection={maxSelection}
         api={api}
         onClear={() => {
-          setSelection([]);
+          commit([]);
           setNotice(null);
         }}
       />

@@ -2,8 +2,11 @@ import { expect, test } from '@playwright/test';
 import { BASE, GOOD_TOKEN, signIn } from './helpers';
 
 test.describe('sign in', () => {
-  test('is served under the base path only', async ({ page, request }) => {
+  test('is served under the base path only, never framed', async ({ page, request }) => {
     expect((await request.get('/')).status()).toBe(404);
+    const home = await request.get(BASE);
+    expect(home.headers()['x-frame-options']).toBe('DENY');
+    expect(home.headers()['content-security-policy']).toBe("frame-ancestors 'none'");
     await page.goto(BASE);
     await expect(page.getByRole('heading', { name: 'Sign in with a GitLab token' })).toBeVisible();
     await expect(page.getByRole('link', { name: 'Create one' })).toHaveAttribute(
@@ -20,6 +23,7 @@ test.describe('sign in', () => {
       'This token is missing the read_repository (to download the code) scope. Create a token with read_api and read_repository.',
     );
     expect(await context.cookies()).toEqual([]);
+    expect(page.url()).not.toContain('glpat'); // never submitted as a query string
   });
 
   test('refuses an instance that redirects', async ({ page }) => {

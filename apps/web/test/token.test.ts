@@ -45,6 +45,18 @@ describe('inspectToken', () => {
     expect((await inspect('glpat-project-bot-tok')).user.bot).toBe(true);
   });
 
+  it('proves code download for a group/project token with the api scope only', async () => {
+    const info = await inspect('glpat-bot-api-scope-1');
+    expect(info.user.bot).toBe(true);
+    expect(info.rights).toMatchObject({ source: 'token_self', readRepository: true });
+  });
+
+  it('does not take a public repository as proof of code download', async () => {
+    // The probe skips platform/api (public, which answers) and tests a private project.
+    const err = await rejection('glpat-fine-public-yes');
+    expect(err.missing).toEqual(['read_repository']);
+  });
+
   it('refuses a token without read_repository and says so', async () => {
     const err = await rejection('glpat-no-repo-token-1');
     expect(err.code).toBe('missing_scope');

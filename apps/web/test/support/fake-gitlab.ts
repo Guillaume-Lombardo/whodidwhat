@@ -20,6 +20,8 @@ interface Token {
   api?: boolean;
   code?: boolean;
   active?: boolean;
+  /** Fine-grained token whose git probe succeeds on public projects only. */
+  publicCode?: boolean;
 }
 
 export const TOKENS: Record<string, Token> = {
@@ -32,6 +34,8 @@ export const TOKENS: Record<string, Token> = {
   'glpat-fine-grained-ok': { user: 1, scopes: null, api: true, code: true },
   'glpat-fine-grained-no': { user: 1, scopes: null, api: true, code: false },
   'glpat-project-bot-tok': { user: 2, scopes: ['read_api', 'read_repository'] },
+  'glpat-bot-api-scope-1': { user: 2, scopes: ['api'] },
+  'glpat-fine-public-yes': { user: 1, scopes: null, api: true, code: false, publicCode: true },
 };
 
 const USERS: Record<number, Record<string, unknown>> = {
@@ -44,6 +48,8 @@ interface Group {
   name: string;
   path: string;
   parent: number | null;
+  /** Not visible to the token's user (its subgroup 51 is shared on its own). */
+  hidden?: boolean;
 }
 interface Project {
   id: number;
@@ -55,6 +61,9 @@ interface Project {
   branches: string[];
   archived?: boolean;
   member?: boolean;
+  visibility?: 'public' | 'internal' | 'private';
+  /** Project visible, repository refused (403), e.g. repository access restricted to members. */
+  repoForbidden?: boolean;
 }
 
 const GROUPS: Group[] = [
@@ -63,6 +72,8 @@ const GROUPS: Group[] = [
   { id: 12, name: 'Infra', path: 'infra', parent: 10 },
   { id: 20, name: 'Data', path: 'data', parent: null },
   { id: 30, name: 'Mobile', path: 'mobile', parent: null },
+  { id: 50, name: 'Partners', path: 'partners', parent: null, hidden: true },
+  { id: 51, name: 'Shared', path: 'shared', parent: 50 },
 ];
 
 const BRANCHES = ['main', 'develop', 'release/1.0', 'release/2.0', 'feature/login'];
@@ -76,6 +87,8 @@ const PROJECTS: Project[] = [
     namespace: 'platform',
     default_branch: 'main',
     branches: BRANCHES,
+
+    visibility: 'public',
   },
   {
     id: 102,
@@ -143,6 +156,16 @@ const PROJECTS: Project[] = [
     member: false,
   },
   {
+    id: 511,
+    name: 'contracts',
+    path: 'contracts',
+    group: 51,
+    namespace: 'partners/shared',
+    default_branch: 'main',
+    branches: ['main'],
+    repoForbidden: true,
+  },
+  {
     id: 401,
     name: 'dotfiles',
     path: 'dotfiles',
@@ -190,6 +213,7 @@ function projectJson(p: Project, base: string) {
     // Deliberately bogus: the app must never use API-provided clone URLs.
     http_url_to_repo: `https://evil.example.com/${path}.git`,
     archived: p.archived === true,
+    visibility: p.visibility ?? 'private',
   };
 }
 
@@ -274,7 +298,8 @@ function handle(
       token.scopes === null
         ? token.code === true
         : token.scopes.some((s) => ['api', 'read_repository', 'write_repository'].includes(s));
-    if (!code) {
+    // Public repositories answer anonymous-like requests whatever the token's rights.
+    if (!code && !(token.publicCode === true && project.visibility === 'public')) {
       res.writeHead(403);
       return res.end('HTTP Basic: Access denied');
     }
@@ -317,7 +342,7 @@ function handle(
   if (api === '/groups') {
     const top = url.searchParams.get('top_level_only') === 'true';
     const list = GROUPS.filter(
-      (g) => (!top || g.parent === null) && matches(search, g.name, g.path),
+      (g) => !g.hidden && (!top || g.parent === null) && matches(search, g.name, g.path),
     )
       .sort((a, b) => groupFullPath(a).localeCompare(groupFullPath(b)))
       .map(groupJson);
@@ -364,6 +389,7 @@ function handle(
   if (m) {
     const p = PROJECTS.find((x) => x.id === Number(m?.[1]) && x.member !== false);
     if (!p) return send(res, 404, { message: '404 Project Not Found' });
+    if (p.repoForbidden) return send(res, 403, { message: '403 Forbidden' });
     const toJson = (name: string) => ({
       name,
       default: name === p.default_branch,

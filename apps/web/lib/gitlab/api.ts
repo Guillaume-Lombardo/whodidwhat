@@ -47,22 +47,44 @@ function mapPage<T>(page: Page<unknown>, map: (v: unknown) => T): Page<T> {
   return { items: page.items.map(map), nextPage: page.nextPage };
 }
 
-/** Top-level groups, or every group matching `search` (any depth). */
+/** Most groups read to build the tree roots (beyond, the search finds the others). */
+export const MAX_GROUPS = 1000;
+
+/**
+ * Tree roots: every visible group whose parent is not visible (a top-level group, or a subgroup
+ * shared without its parent), paginated here. With `search`, every matching group (any depth).
+ */
 export async function listGroups(
   client: GitLabClient,
   opts: { search?: string; page?: number },
 ): Promise<Page<GroupDto>> {
   const search = opts.search?.trim() ?? '';
-  const page = await client.getPage(
-    '/groups',
-    search
-      ? { search, order_by: 'path', sort: 'asc' }
-      : { top_level_only: true, order_by: 'name', sort: 'asc' },
-    opts.page ?? 1,
-    PAGE_SIZE,
-  );
-  return mapPage(page, toGroup);
+  const page = opts.page ?? 1;
+  if (search) {
+    const found = await client.getPage(
+      '/groups',
+      { search, order_by: 'path', sort: 'asc' },
+      page,
+      PAGE_SIZE,
+    );
+    return mapPage(found, toGroup);
+  }
+  const { items } = await client.getAll('/groups', { order_by: 'path', sort: 'asc' }, MAX_GROUPS);
+  const visible = items.map((v) => ({ group: toGroup(v), parent: parentId(v) }));
+  const ids = new Set(visible.map((g) => g.group.id));
+  const roots = visible
+    .filter((g) => g.parent === null || !ids.has(g.parent))
+    .map((g) => g.group)
+    .sort((a, b) => a.fullPath.localeCompare(b.fullPath));
+  const start = (page - 1) * PAGE_SIZE;
+  return {
+    items: roots.slice(start, start + PAGE_SIZE),
+    nextPage: start + PAGE_SIZE < roots.length ? page + 1 : null,
+  };
 }
+
+const parentId = (v: unknown): number | null =>
+  isObject(v) && typeof v.parent_id === 'number' ? v.parent_id : null;
 
 /** Direct subgroups and direct projects of a group (one tree level). */
 export async function listGroupChildren(
@@ -177,15 +199,18 @@ export async function lookupSelection(
       }
       throw err;
     }
-    if (branch === null || branch === project.defaultBranch) {
-      return { id, project, branchExists: project.defaultBranch !== null };
-    }
+    const name = branch ?? project.defaultBranch;
+    if (name === null) return { id, project, branchExists: false };
     try {
-      await client.get(`/projects/${String(id)}/repository/branches/${encodeURIComponent(branch)}`);
+      await client.get(`/projects/${String(id)}/repository/branches/${encodeURIComponent(name)}`);
       return { id, project, branchExists: true };
     } catch (err) {
       if (err instanceof GitLabError && err.code === 'not_found') {
         return { id, project, branchExists: false };
+      }
+      // The project is visible but its code is not (e.g. repository access restricted).
+      if (err instanceof GitLabError && err.code === 'forbidden') {
+        return { id, project: null, branchExists: null };
       }
       throw err;
     }

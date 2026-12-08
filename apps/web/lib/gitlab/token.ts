@@ -104,34 +104,46 @@ function invalidToken(): TokenRejected {
   );
 }
 
-async function probe(client: GitLabClient): Promise<TokenRights> {
-  let projects: unknown[];
-  try {
-    ({ items: projects } = await client.getPage(
-      '/projects',
-      { membership: true, simple: true, order_by: 'last_activity_at' },
-      1,
-      5,
-    ));
-  } catch (err) {
-    if (err instanceof GitLabError && err.code === 'forbidden') {
-      return {
-        source: 'probe',
-        scopes: [],
-        readApi: false,
-        readRepository: null,
-        expiresAt: null,
-      };
-    }
-    throw err;
-  }
-  let readRepository: boolean | null = null;
+/** Projects the token's user is a member of (needs API read access). */
+async function memberProjects(client: GitLabClient): Promise<unknown[]> {
+  const page = await client.getPage(
+    '/projects',
+    { membership: true, order_by: 'last_activity_at' },
+    1,
+    20,
+  );
+  return page.items;
+}
+
+/**
+ * Code download proven on git info/refs of a non-public project (a public repository may answer
+ * whatever the token's rights). null when no such project is visible: not verifiable.
+ */
+async function probeCodeDownload(
+  client: GitLabClient,
+  projects: unknown[],
+): Promise<boolean | null> {
   for (const project of projects) {
     if (!isObject(project) || typeof project.path_with_namespace !== 'string') continue;
     if (project.default_branch === null || project.empty_repo === true) continue;
-    readRepository = await client.canDownloadCode(project.path_with_namespace);
-    if (readRepository !== null) break;
+    if (project.visibility !== 'private' && project.visibility !== 'internal') continue;
+    const allowed = await client.canDownloadCode(project.path_with_namespace);
+    if (allowed !== null) return allowed;
   }
+  return null;
+}
+
+async function probe(client: GitLabClient): Promise<TokenRights> {
+  let projects: unknown[];
+  try {
+    projects = await memberProjects(client);
+  } catch (err) {
+    if (err instanceof GitLabError && err.code === 'forbidden') {
+      return { source: 'probe', scopes: [], readApi: false, readRepository: null, expiresAt: null };
+    }
+    throw err;
+  }
+  const readRepository = await probeCodeDownload(client, projects);
   return { source: 'probe', scopes: [], readApi: true, readRepository, expiresAt: null };
 }
 
@@ -151,11 +163,19 @@ export async function inspectToken(client: GitLabClient): Promise<TokenInfo> {
   let rights: TokenRights;
   if (self) {
     const has = (s: string) => self.scopes.includes(s);
+    let readRepository: boolean | null = has('read_repository') || has('write_repository');
+    // `api` implies code download for personal tokens; for group and project tokens (bot users)
+    // GitLab does not document it, so it is proven instead.
+    if (!readRepository && has('api')) {
+      readRepository = user.bot
+        ? await probeCodeDownload(client, await memberProjects(client))
+        : true;
+    }
     rights = {
       source: 'token_self',
       scopes: self.scopes,
       readApi: has('api') || has('read_api'),
-      readRepository: has('api') || has('read_repository') || has('write_repository'),
+      readRepository,
       expiresAt: self.expiresAt,
     };
   } else {

@@ -77,10 +77,12 @@ whose `info/attributes` defines attributes: analyse a clean clone.
   normalized errors without the token.
 - **Selection:** group tree (subgroups and projects, server-side search, "Load more"), "Your
   projects" (membership), checking a group selects all its projects (up to 200), branch per
-  project (default preselected, server-side search). The selection lives in the URL
-  (`?p=<project id>:<branch>&p=...`) so the link can be shared; each colleague's page re-reads it
-  with their own token and flags projects they cannot see or branches that no longer exist. The
-  per-project status shows "To compute" until analyses arrive (lot 3).
+  project (default preselected, server-side search). Subgroups shared without their parent group
+  appear as roots. The selection lives in the URL (`?i=<instance>&p=<project id>:<branch>&p=...`)
+  so the link can be shared; each colleague's page re-reads it with their own token and flags
+  projects they cannot see or branches that no longer exist. A link made on another instance is
+  not opened (project ids are per instance). The per-project status shows "To compute" until
+  analyses arrive (lot 3).
 
 ## Configuration (web)
 
@@ -94,6 +96,16 @@ whose `info/attributes` defines attributes: analyse a clean clone.
 
 Behind a reverse proxy, forward `Host` (or `X-Forwarded-Host`) and `X-Forwarded-Proto`: the
 Origin check compares the browser's `Origin` with them.
+
+Deployment notes:
+
+- Sessions are stateless: signing out clears the cookie in that browser, but a copy of the cookie
+  stays valid until it expires (8 h). Revoke the GitLab token to cut access immediately; rotating
+  `SESSION_SECRET` signs everybody out.
+- The cookie is scoped to `BASE_PATH` (a path, not an origin boundary): give whodidwhat its own
+  host, or share the host only with applications you trust.
+- Pages are sent with `X-Frame-Options: DENY`, `frame-ancestors 'none'` and
+  `Referrer-Policy: same-origin`.
 
 ## Tests
 

@@ -1,7 +1,7 @@
 'use client';
 
 import { useRouter } from 'next/navigation';
-import { type FormEvent, useState } from 'react';
+import { type FormEvent, useEffect, useState } from 'react';
 import { ApiError, apiFetch } from './fetch-json';
 import { Alert, Button, Card } from './ui';
 
@@ -23,6 +23,9 @@ export function LoginForm({
   const [token, setToken] = useState('');
   const [error, setError] = useState<string | null>(null);
   const [pending, setPending] = useState(false);
+  // Until hydrated, a native submit would bypass the handler: keep the button disabled.
+  const [hydrated, setHydrated] = useState(false);
+  useEffect(() => setHydrated(true), []);
 
   async function onSubmit(event: FormEvent<HTMLFormElement>) {
     event.preventDefault();
@@ -48,7 +51,7 @@ export function LoginForm({
       <p className="mt-1 text-sm text-zinc-600 dark:text-zinc-400">
         See who wrote what in your GitLab groups and projects.
       </p>
-      <form className="mt-6 space-y-5" onSubmit={(e) => void onSubmit(e)}>
+      <form method="post" className="mt-6 space-y-5" onSubmit={(e) => void onSubmit(e)}>
         <div className="space-y-1.5">
           <label htmlFor="instance" className="block text-sm font-medium">
             GitLab instance
@@ -81,7 +84,6 @@ export function LoginForm({
           </label>
           <input
             id="token"
-            name="token"
             type="password"
             autoComplete="off"
             spellCheck={false}
@@ -106,7 +108,12 @@ export function LoginForm({
           </p>
         </div>
         {error && <Alert>{error}</Alert>}
-        <Button type="submit" variant="primary" className="w-full py-2" disabled={pending}>
+        <Button
+          type="submit"
+          variant="primary"
+          className="w-full py-2"
+          disabled={pending || !hydrated}
+        >
           {pending ? 'Checking the token…' : 'Sign in'}
         </Button>
         <p className="text-xs text-zinc-500 dark:text-zinc-400">

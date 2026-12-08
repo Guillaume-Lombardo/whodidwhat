@@ -47,6 +47,7 @@ describe('GitLabClient', () => {
     expect(err.code).toBe('redirect');
     expect(err.status).toBe(301);
     expect(err.message).toMatch(/redirect.*not followed/);
+    expect(err.message).not.toContain('/gitlab'); // the Location target is not echoed
     // Only the redirecting request was made; the Location target was never requested.
     expect(fake.requests.slice(before).map((r) => r.path)).toEqual(['/moved/api/v4/user']);
     expect(await client.canDownloadCode('platform/api')).toBeNull();
@@ -85,7 +86,7 @@ describe('GitLabClient', () => {
     expect(first.items).toHaveLength(2);
     expect(first.nextPage).toBe(2);
     const all = await client.getAll('/groups', {}, 100);
-    expect(all.items).toHaveLength(5);
+    expect(all.items).toHaveLength(6);
     expect(all.truncated).toBe(false);
     const capped = await client.getAll('/groups', {}, 3);
     expect(capped).toMatchObject({ truncated: true });

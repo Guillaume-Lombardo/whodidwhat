@@ -14,6 +14,19 @@ const config: NextConfig = {
   // entrypoint rewrites the placeholder like every other occurrence.
   env: { WDW_BASE_PATH: basePath },
   ...(basePath ? { basePath } : {}),
+  // No framing (clickjacking on the sign-in form); links to GitLab carry no selection URL.
+  headers: () =>
+    Promise.resolve([
+      {
+        source: '/:path*',
+        headers: [
+          { key: 'X-Frame-Options', value: 'DENY' },
+          { key: 'Content-Security-Policy', value: "frame-ancestors 'none'" },
+          { key: 'Referrer-Policy', value: 'same-origin' },
+          { key: 'X-Content-Type-Options', value: 'nosniff' },
+        ],
+      },
+    ]),
 };
 
 export default config;
