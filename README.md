@@ -381,7 +381,7 @@ notes that matter when deploying:
 
 ```sh
 cp .env.example .env        # fill in SESSION_SECRET, WORKER_INTERNAL_SECRET, GITLAB_DEFAULT_URL
-docker compose up -d --wait # published images (private: docker login ghcr.io first)
+docker compose up -d --wait # published images (public, no login needed)
 # or build them here:
 docker compose -f compose.yaml -f compose.build.yaml up -d --build --wait
 ```

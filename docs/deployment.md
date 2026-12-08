@@ -37,7 +37,6 @@ cp .env.example .env
 #   WORKER_INTERNAL_SECRET=$(openssl rand -base64 48)
 #   GITLAB_DEFAULT_URL=https://gitlab.example.com
 # and, until the first release is published, WDW_IMAGE_TAG=main
-docker login ghcr.io            # the images are private: see Images
 docker compose up -d --wait     # or: podman compose up -d
 curl -fsS http://127.0.0.1:3000/api/health
 ```
@@ -104,9 +103,8 @@ before opting into indefinite retention.
 The proxy overlays also default `BASE_PATH` to `/whodidwhat` and `WDW_TRUSTED_PROXY_HOPS` to `1`
 (a value in `.env` wins: leave them empty there, or set exactly those).
 
-The secrets are `SESSION_SECRET`, `WORKER_INTERNAL_SECRET` and, if you write one in a
-`docker login` helper, your registry token. Keep `.env` readable by its owner only
-(`chmod 600 .env`) and out of version control.
+The secrets are `SESSION_SECRET` and `WORKER_INTERNAL_SECRET`. Keep `.env` readable by its owner
+only (`chmod 600 .env`) and out of version control.
 
 Limits that are not settings: sign-in 10 attempts per minute per client and 30 overall;
 *People & teams* changes (including undo, import and *Delete all*) 60 per minute per GitLab user
@@ -135,9 +133,7 @@ Registry, for `linux/amd64` and `linux/arm64`:
 Run the same tag for both images. Pin a release (`WDW_IMAGE_TAG=1.2.0`) in production;
 `main` follows the development branch. Before the first release, only `main` and `sha-…` exist.
 
-The packages are **private** (like the repository): pulling needs `docker login ghcr.io` (or
-`podman login ghcr.io`) with a GitHub account that can read the repository and a personal access
-token (classic) with the `read:packages` scope.
+The packages are public: pulling needs no `docker login`.
 
 **Building the images yourself** (any architecture, or a fork) uses the overlay
 [`compose.build.yaml`](../compose.build.yaml):
@@ -212,7 +208,6 @@ Tested rootless with Podman 5 and the `docker-compose` provider:
 
 ```sh
 systemctl --user enable --now podman.socket   # the docker-compose provider talks to it
-podman login ghcr.io
 podman compose up -d --wait
 ```
 
