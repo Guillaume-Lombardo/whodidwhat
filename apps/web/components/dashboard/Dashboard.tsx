@@ -6,6 +6,7 @@ import {
   bucketFor,
   churnBars,
   commitRange,
+  countsCommits,
   type Dimension,
   entitiesOf,
   OTHERS,
@@ -257,6 +258,14 @@ function formatDuration(ms: number): string {
 }
 
 type Axis = 'time' | 'commit';
+
+/** Toolbar label, chart title word, table column and plural of each dimension. */
+const DIM_LABELS: Record<Dimension, [string, string, string, string]> = {
+  person: ['People', 'person', 'Person', 'people'],
+  team: ['Teams', 'team', 'Team', 'teams'],
+  identity: ['Identities', 'git identity', 'Identity', 'identities'],
+  language: ['Languages', 'language', 'Language', 'languages'],
+};
 const TOP_CHOICES = [3, 5, 8] as const;
 
 interface ShownSeries {
@@ -404,10 +413,7 @@ function Charts({ data }: { data: DashboardData }) {
         <Segmented
           label="Lines by"
           value={dim}
-          options={[
-            ['person', 'People'],
-            ['language', 'Languages'],
-          ]}
+          options={(Object.keys(DIM_LABELS) as Dimension[]).map((d) => [d, DIM_LABELS[d][0]])}
           onChange={choose(setDim)}
         />
         <Segmented
@@ -458,9 +464,7 @@ function Charts({ data }: { data: DashboardData }) {
 
       <Card className="p-4">
         <div className="mb-1 flex items-baseline justify-between gap-3">
-          <h2 className="text-sm font-semibold">
-            Surviving lines by {dim === 'person' ? 'author' : 'language'}
-          </h2>
+          <h2 className="text-sm font-semibold">Surviving lines by {DIM_LABELS[dim][1]}</h2>
           <span className="text-xs text-zinc-500">
             {whole.format(totalLines)} lines at the analysed head
           </span>
@@ -495,7 +499,7 @@ function Charts({ data }: { data: DashboardData }) {
             option={areaOption}
             handlers={handlers}
             className="h-[380px] w-full"
-            label={`Stacked area chart of surviving lines by ${dim === 'person' ? 'author' : 'language'}; the table below lists the same values.`}
+            label={`Stacked area chart of surviving lines by ${DIM_LABELS[dim][1]}; the table below lists the same values.`}
           />
         )}
         <p className="mt-2 text-xs text-zinc-500">
@@ -523,7 +527,7 @@ function Charts({ data }: { data: DashboardData }) {
           </p>
         ) : bars.length === 0 ? (
           <p className="py-10 text-center text-sm text-zinc-500">
-            No changes in this period for the shown {dim === 'person' ? 'authors' : 'languages'}.
+            No changes in this period for the shown {DIM_LABELS[dim][3]}.
           </p>
         ) : (
           <EChart
@@ -545,14 +549,14 @@ function Charts({ data }: { data: DashboardData }) {
           <table className="w-full text-sm" data-testid="summary">
             <thead className="text-left text-xs text-zinc-500">
               <tr>
-                <th className="px-4 py-2 font-medium">
-                  {dim === 'person' ? 'Author' : 'Language'}
-                </th>
+                <th className="px-4 py-2 font-medium">{DIM_LABELS[dim][2]}</th>
                 <th className="px-4 py-2 text-right font-medium">Lines</th>
                 <th className="px-4 py-2 font-medium">Share</th>
                 <th className="px-4 py-2 text-right font-medium">Added</th>
                 <th className="px-4 py-2 text-right font-medium">Removed</th>
-                {dim === 'person' && <th className="px-4 py-2 text-right font-medium">Commits</th>}
+                {countsCommits(dim) && (
+                  <th className="px-4 py-2 text-right font-medium">Commits</th>
+                )}
               </tr>
             </thead>
             <tbody className="divide-y divide-zinc-100 dark:divide-zinc-800">
@@ -594,7 +598,7 @@ function Charts({ data }: { data: DashboardData }) {
                     <td className="px-4 py-1.5 text-right tabular-nums">
                       −{whole.format(r.removed)}
                     </td>
-                    {dim === 'person' && (
+                    {countsCommits(dim) && (
                       <td className="px-4 py-1.5 text-right tabular-nums">
                         {whole.format(r.commits ?? 0)}
                       </td>
@@ -614,11 +618,11 @@ function Charts({ data }: { data: DashboardData }) {
                       Show all {rows.length}
                     </button>
                   ) : (
-                    `${String(rows.length)} ${dim === 'person' ? 'authors' : 'languages'}`
+                    `${String(rows.length)} ${DIM_LABELS[dim][3]}`
                   )}
                 </td>
                 <td className="px-4 py-2 text-right tabular-nums">{whole.format(periodTotal)}</td>
-                <td colSpan={dim === 'person' ? 4 : 3} />
+                <td colSpan={countsCommits(dim) ? 4 : 3} />
               </tr>
             </tfoot>
           </table>

@@ -1,6 +1,7 @@
 /** DTOs shared by the API routes and the browser (no secrets in here). */
 
 import type { AggregateData } from './aggregate';
+import type { IdentityGroups } from './people';
 
 export interface GroupDto {
   id: number;
@@ -109,4 +110,6 @@ export interface DashboardData {
   churn: number[][];
   /** Surviving lines in excluded files (vendored, generated, lockfiles), not charted. */
   excludedLines: number;
+  /** The viewer's people and main teams of these identities (applied at read time). */
+  groups: IdentityGroups;
 }

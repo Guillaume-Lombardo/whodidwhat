@@ -82,8 +82,22 @@ export function apiHistory(count = 140): FixtureCommit[] {
   return history;
 }
 
+/**
+ * The cli project is written by the same people under other identities (another email, another
+ * spelling of the name), as happens across machines: People & teams suggests merging them.
+ */
+const CLI_IDENTITIES: Record<string, { author: string; email: string }> = {
+  'alice@example.com': { author: 'Alice MARTIN', email: 'alice@corp.example' },
+  'bob@example.com': { author: 'bob durand', email: 'bob.durand@corp.example' },
+};
+
 /** Bare repositories for the fake GitLab's projects (path = namespace/path.git). */
 export function createE2eRepos(dir: string): void {
   createBareRepo(dir, 'platform/api.git', 'main', apiHistory());
-  createBareRepo(dir, 'platform/tools/cli.git', 'develop', apiHistory(12));
+  createBareRepo(
+    dir,
+    'platform/tools/cli.git',
+    'develop',
+    apiHistory(12).map((c) => ({ ...c, ...CLI_IDENTITIES[c.email] })),
+  );
 }

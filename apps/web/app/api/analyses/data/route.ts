@@ -7,6 +7,8 @@ import {
   statusFor,
 } from '@/lib/analysis-api';
 import { currentAnalysis, dashboardData } from '@/lib/analyses';
+import { groupIdentities } from '@/lib/people';
+import { readPeople } from '@/lib/people-store';
 import { INSTANCE_PARAM, parseSelection, SELECTION_PARAM } from '@/lib/selection';
 import type { AnalysisStatus, DashboardData } from '@/lib/types';
 
@@ -14,7 +16,8 @@ export const dynamic = 'force-dynamic';
 
 /**
  * `GET ?i=<instance>&p=<id>:<branch>`: the dashboard data of the branch's current analysis (the
- * one of the head sha GitLab returns to this viewer), after the access check.
+ * one of the head sha GitLab returns to this viewer), after the access check, with the viewer's
+ * people and teams applied to its identities.
  */
 export function GET(request: Request): Promise<Response> {
   const url = new URL(request.url);
@@ -45,6 +48,8 @@ export function GET(request: Request): Promise<Response> {
               status: { state: 'missing', sha: result.access.headSha },
               data: null,
             };
+          const rows = dashboardData(db, analysis.id);
+          const people = readPeople(db, { instance: session.instance, userId: session.user.id });
           return {
             status,
             data: {
@@ -56,7 +61,8 @@ export function GET(request: Request): Promise<Response> {
                 durationMs: analysis.durationMs,
                 commits: analysis.firstParentCommits,
               },
-              ...dashboardData(db, analysis.id),
+              ...rows,
+              groups: groupIdentities(rows.identities, people.doc),
             },
           };
         },

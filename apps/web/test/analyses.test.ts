@@ -527,7 +527,7 @@ describe('aggregated dashboard', () => {
       projects: [expect.objectContaining({ id: 101, included: false })],
       data: null,
     });
-    for (const bad of ['by=team', 'bucket=year', 'from=2024-13-01', 'top=0', 'project=abc']) {
+    for (const bad of ['by=teams', 'bucket=year', 'from=2024-13-01', 'top=0', 'project=abc']) {
       expect((await aggregated(cookie, `${sel('101:main')}&${bad}`)).status).toBe(400);
     }
     expect((await aggregated(cookie, sel('102'))).status).toBe(400);

@@ -9,24 +9,16 @@ import {
   MAX_SLOTS,
   type ProjectCube,
 } from '@/lib/aggregate';
-import {
-  AccessDenied,
-  checkInstanceParam,
-  database,
-  deniedError,
-  statusFor,
-} from '@/lib/analysis-api';
+import { checkInstanceParam, checkProjects, database } from '@/lib/analysis-api';
 import { currentAnalysis } from '@/lib/analyses';
-import { mapLimit, MAX_SELECTION } from '@/lib/gitlab/api';
+import { peopleResolver } from '@/lib/people';
+import { readPeople } from '@/lib/people-store';
+import { MAX_SELECTION } from '@/lib/gitlab/api';
 import { INSTANCE_PARAM, parseSelection, SELECTION_PARAM } from '@/lib/selection';
-import type { AggregateProject, AggregateView, BranchAccessStatus } from '@/lib/types';
+import type { AggregateProject, AggregateView } from '@/lib/types';
 
 export const dynamic = 'force-dynamic';
 
-/** Access checks run this many at a time... */
-const ACCESS_CONCURRENCY = 6;
-/** ...and all of them within this deadline (the route's GitLab calls stop at 20 s). */
-export const ACCESS_DEADLINE_MS = 15_000;
 const MAX_FILTER_VALUES = MAX_SELECTION;
 
 const DAY_MS = 86_400_000;
@@ -46,18 +38,13 @@ function setParam(url: URL, name: string): Set<string> | undefined {
   return new Set(values);
 }
 
-const TIMED_OUT: BranchAccessStatus = {
-  state: 'denied',
-  reason: 'unavailable',
-  message: 'Access could not be checked in time. Reload to try again.',
-};
-
 /**
- * `GET ?i=<instance>&p=<id>:<branch>&p=...&by=person|language|project|group&top=1..8
+ * `GET ?i=<instance>&p=<id>:<branch>&p=...&by=person|team|identity|language|project|group&top=1..8
  * &bucket=auto|day|week|month&from=YYYY-MM-DD&to=YYYY-MM-DD&lang=..&project=<id>&group=<path>`:
  * the aggregated dashboard of the selection. Every project passes the access check with the
  * viewer's token first (bounded concurrency, one deadline for all); a refused project is left out
- * of the data and reported in `projects`, never counted silently.
+ * of the data and reported in `projects`, never counted silently. People and teams are the
+ * viewer's own configuration, applied here (the cached cubes stay per identity).
  */
 export function GET(request: Request): Promise<Response> {
   const url = new URL(request.url);
@@ -84,33 +71,7 @@ export function GET(request: Request): Promise<Response> {
     if (named.length === 0) throw new BadRequest('Select at least one project and branch.');
     const db = database();
 
-    const deadline = Date.now() + ACCESS_DEADLINE_MS;
-    const checked = await mapLimit(named, ACCESS_CONCURRENCY, async ({ id, branch }) => {
-      const left = deadline - Date.now();
-      if (left <= 0) return { id, branch, status: TIMED_OUT, headSha: null };
-      let timer: ReturnType<typeof setTimeout> | undefined;
-      try {
-        const result = await Promise.race([
-          statusFor(client, session, db, id, branch),
-          new Promise<null>((resolve) => (timer = setTimeout(() => resolve(null), left))),
-        ]);
-        if (result === null) return { id, branch, status: TIMED_OUT, headSha: null };
-        return { id, branch, status: result.status, headSha: result.access.headSha };
-      } catch (err) {
-        if (err instanceof AccessDenied) {
-          if (err.reason === 'unauthorized') throw deniedError(err);
-          const status: BranchAccessStatus = {
-            state: 'denied',
-            reason: err.reason,
-            message: err.message,
-          };
-          return { id, branch, status, headSha: null };
-        }
-        throw err;
-      } finally {
-        clearTimeout(timer);
-      }
-    });
+    const checked = await checkProjects(client, session, db, named);
 
     // One read transaction: a purge cannot remove an analysis between its lookup and its rows.
     return db.transaction(
@@ -145,6 +106,9 @@ export function GET(request: Request): Promise<Response> {
                 top,
                 period: from === null && to === null ? null : [from ?? -Infinity, to ?? Infinity],
                 filters,
+                people: peopleResolver(
+                  readPeople(db, { instance: session.instance, userId: session.user.id }).doc,
+                ),
               });
         return { projects, data };
       },

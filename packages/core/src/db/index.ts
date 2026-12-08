@@ -14,8 +14,10 @@ export const DB_FILE = 'whodidwhat.sqlite';
 export const BUSY_TIMEOUT_MS = 5000;
 
 export interface OpenOptions {
-  /** Web app: read-only connection (the worker is the only writer). */
+  /** Web app: read-only connection (the worker is the only writer of the analysis tables). */
   readonly?: boolean;
+  /** Fail instead of creating the file (the web app's connection for people & teams). */
+  mustExist?: boolean;
 }
 
 /**
@@ -25,7 +27,7 @@ export interface OpenOptions {
 export function openDatabase(file: string, opts: OpenOptions = {}): Db {
   const client = new Database(file, {
     readonly: opts.readonly === true,
-    fileMustExist: opts.readonly === true,
+    fileMustExist: opts.readonly === true || opts.mustExist === true,
   });
   client.pragma(`busy_timeout = ${String(BUSY_TIMEOUT_MS)}`);
   if (!opts.readonly) {

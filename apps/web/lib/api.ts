@@ -104,6 +104,9 @@ export async function withGitLab(
     return jsonResponse(await fn(clientFor(session), session));
   } catch (err) {
     if (err instanceof GitLabError) return gitlabErrorResponse(err, config);
+    // An access check GitLab answered 401: the token was revoked or expired, end the session.
+    if (err instanceof RequestError && err.code === 'access_unauthorized')
+      return gitlabErrorResponse(new GitLabError('unauthorized', err.message), config);
     if (err instanceof RequestError) return errorResponse(err.status, err.code, err.message);
     console.error('whodidwhat: unexpected error in a GitLab route:', (err as Error).name);
     return errorResponse(500, 'internal_error', 'Unexpected server error.');

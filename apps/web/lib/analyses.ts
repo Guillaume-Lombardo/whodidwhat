@@ -126,7 +126,10 @@ export function failedJobStatus(db: Db, jobId: string, headSha: string): Analysi
 }
 
 /** Everything the single-project dashboard draws, excluded (vendored/generated) lines left out. */
-export function dashboardData(db: Db, analysisId: number): Omit<DashboardData, 'analysis'> {
+export function dashboardData(
+  db: Db,
+  analysisId: number,
+): Omit<DashboardData, 'analysis' | 'groups'> {
   const people = db
     .select({ id: identities.id, name: identities.name, email: identities.email })
     .from(identities)

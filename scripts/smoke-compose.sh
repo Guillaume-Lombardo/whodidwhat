@@ -55,8 +55,11 @@ check() {
   code="$(curl -s -o /dev/null -w '%{http_code}' "${base_url}${bp}/api/analyses?p=1:main")"
   [ "$code" = 401 ] || { echo "analyses without session answered ${code}, expected 401"; exit 1; }
   docker compose exec -T worker test -s /data/whodidwhat.sqlite
-  docker compose exec -T web test -r /data/whodidwhat.sqlite
-  echo "analyses need a session; database created by the worker, readable by web"
+  # The web app writes the people & teams table: the file and its directory (WAL files) writable.
+  docker compose exec -T web sh -c 'test -r /data/whodidwhat.sqlite && test -w /data/whodidwhat.sqlite && test -w /data'
+  code="$(curl -s -o /dev/null -w '%{http_code}' "${base_url}${bp}/api/people")"
+  [ "$code" = 401 ] || { echo "people without session answered ${code}, expected 401"; exit 1; }
+  echo "analyses and people need a session; database created by the worker, writable by web"
   # From inside the network: the worker API answers 401 without the shared secret.
   code="$(docker compose exec -T web node -e "fetch('http://worker:8080/jobs',{method:'POST',headers:{'content-type':'application/json'},body:'{}'}).then(r=>console.log(r.status),()=>console.log('unreachable'))")"
   [ "$code" = 401 ] || { echo "worker /jobs without secret answered ${code}, expected 401"; exit 1; }
