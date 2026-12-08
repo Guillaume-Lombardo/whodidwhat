@@ -85,15 +85,24 @@ export function usePickerList<T, Cursor>(
   search: string,
   keyOf: (item: T) => string | number,
   onError: (err: unknown) => void,
+  restartSearch?: (continuation: Cursor) => Cursor,
 ) {
   const base = usePaged(fetchPage, '', initial);
   // Once a list goes past the first batch, keep the server fallback available even if the
   // reader has manually loaded its remaining unfiltered batches.
-  const [overflow, setOverflow] = useState(false);
+  const [searchFrom, setSearchFrom] = useState<Cursor | null>(null);
+  const continuation = base.nextPage;
   useEffect(() => {
-    if (base.nextPage !== null) setOverflow(true);
-  }, [base.nextPage]);
-  const remote = usePaged(fetchPage, overflow && search !== '' ? search : null, initial);
+    if (continuation !== null && searchFrom === null) {
+      setSearchFrom(restartSearch?.(continuation) ?? initial);
+    }
+  }, [continuation, initial, restartSearch, searchFrom]);
+  const overflow = searchFrom !== null;
+  const remote = usePaged(
+    fetchPage,
+    overflow && search !== '' ? search : null,
+    searchFrom ?? initial,
+  );
   const currentRemote = search === query ? remote.items : [];
   const items = [
     ...new Map([...base.items, ...currentRemote].map((item) => [keyOf(item), item])).values(),

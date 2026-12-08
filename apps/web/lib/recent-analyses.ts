@@ -1,21 +1,35 @@
 import { analyses, type Db } from '@whodidwhat/core/db';
 import { and, desc, eq, sql } from 'drizzle-orm';
-import { AccessDenied, checkBranchAccess, recentlyDenied, rememberDenial } from './access';
-import { deniedError, viewerOf } from './analysis-api';
+import { AccessDenied, recentlyDenied, rememberDenial } from './access';
+import { access, ACCESS_DEADLINE_MS, deniedError, viewerOf } from './analysis-api';
+import { clientFor } from './api';
 import { currentAnalysis } from './analyses';
 import { mapLimit, toProject } from './gitlab/api';
-import { GitLabError, type GitLabClient } from './gitlab/client';
+import { GitLabError } from './gitlab/client';
 import type { SessionData } from './session';
 import type { RecentAnalysis } from './types';
 
-export const MAX_RECENT_BRANCHES = 500;
+const MAX_RECENT_BRANCHES = 200;
+const inFlight = new Map<string, Promise<RecentAnalysis[]>>();
+
+/** Concurrent home loads for the same viewer share the checks and one independent deadline. */
+export function recentAnalyses(session: SessionData, db: Db): Promise<RecentAnalysis[]> {
+  const viewer = viewerOf(session);
+  const existing = inFlight.get(viewer);
+  if (existing) return existing;
+  const pending = loadRecentAnalyses(session, db, viewer).finally(() => inFlight.delete(viewer));
+  inFlight.set(viewer, pending);
+  return pending;
+}
 
 /** Limit the candidates before checking access. No candidate count or truncation flag is returned. */
-export async function recentAnalyses(
-  client: GitLabClient,
+async function loadRecentAnalyses(
   session: SessionData,
   db: Db,
+  viewer: string,
 ): Promise<RecentAnalysis[]> {
+  const deadline = AbortSignal.timeout(ACCESS_DEADLINE_MS);
+  const client = clientFor(session, deadline);
   const candidates = db.all<{ id: number; branch: string }>(sql`
     select project_id as id, branch from analyses
     where instance = ${session.instance} and state = 'ready'
@@ -23,7 +37,6 @@ export async function recentAnalyses(
     order by max(coalesce(published_at, created_at)) desc, project_id, branch
     limit ${MAX_RECENT_BRANCHES}
   `);
-  const viewer = viewerOf(session);
   const projects = new Map<number, Promise<{ name: string; path: string } | null>>();
   function projectInfo(id: number) {
     const cached = projects.get(id);
@@ -37,9 +50,13 @@ export async function recentAnalyses(
         return { name: project.name, path: project.pathWithNamespace };
       },
       (err: unknown) => {
-        if (err instanceof GitLabError && (err.code === 'not_found' || err.code === 'forbidden')) {
+        if (
+          err instanceof GitLabError &&
+          (err.code === 'not_found' ||
+            err.code === 'forbidden' ||
+            (err.code === 'timeout' && deadline.aborted))
+        )
           return null;
-        }
         throw err;
       },
     );
@@ -48,16 +65,18 @@ export async function recentAnalyses(
   }
 
   const checked = await mapLimit(candidates, 6, async ({ id, branch }) => {
-    if (recentlyDenied(viewer, id, branch)) return null;
+    if (deadline.aborted || recentlyDenied(viewer, id, branch)) return null;
     let head: string;
     try {
-      head = (await checkBranchAccess(client, viewer, id, branch)).headSha;
+      head = (await access(client, session, id, branch)).headSha;
     } catch (err) {
       if (!(err instanceof AccessDenied)) throw err;
+      if (err.reason === 'unavailable' && deadline.aborted) return null;
       if (err.reason !== 'not_found' && err.reason !== 'forbidden') throw deniedError(err);
       rememberDenial(viewer, id, branch);
       return null;
     }
+    if (deadline.aborted) return null;
     const project = await projectInfo(id);
     return project && { id, branch, head, project };
   });

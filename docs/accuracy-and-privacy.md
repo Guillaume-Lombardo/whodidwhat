@@ -110,8 +110,7 @@ a cached copy.
 
 With `never`, current analyses retain commit metadata and authors' names and emails
 indefinitely. Finished jobs also accumulate, so the database and its backups can keep growing.
-A new branch head observed while opening a dashboard or checking its status still starts the
-15-minute cleanup of the older head.
+A new branch head observed by whodidwhat still starts the 15-minute cleanup of the older head.
 Temporary clones and unfinished analyses are cleaned up independently, and the worker still
 reclaims unused database pages. New clones are refused when free disk space drops below
 `WDW_MIN_FREE_MB`. A branch that is never checked again can keep its last analysis.
@@ -132,8 +131,10 @@ branches the viewer's own GitLab token can read (the GitLab access check is reus
 are private to each GitLab user (every token of a group or project access token's bot user
 shares one).
 
-*Analysed projects* checks up to 500 distinct project and branch pairs with the most recent
-retained published analyses in the session's instance, six at a time. GitLab project names
+*Analysed projects* checks up to 200 distinct project and branch pairs with the most recent
+retained published analyses in the session's instance, six at a time, with a 15-second deadline.
+If the deadline is reached, the list only includes candidates whose checks finished in time.
+An older readable analysis may fall outside this window. GitLab project names
 and paths, analysed branches, dates and short commit IDs are returned only after access is
 confirmed. Links and counts use those same rows. The API emits no totals or truncation flag
 for the unchecked or unreadable candidates. A retained analysis of an older head can appear

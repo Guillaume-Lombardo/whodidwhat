@@ -5,7 +5,7 @@ export interface FuzzyMatch {
 }
 
 function fold(value: string): string {
-  return value.normalize('NFD').replace(/\p{M}/gu, '').toLowerCase();
+  return value.normalize('NFD').replace(/\p{M}/gu, '').toLowerCase().replaceAll('ς', 'σ');
 }
 
 /** Case- and accent-insensitive subsequence search. Prefer exact, prefix and compact matches. */

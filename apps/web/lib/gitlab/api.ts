@@ -81,14 +81,18 @@ export async function listGroups(
   opts: { search?: string; page?: number; all?: boolean },
 ): Promise<Page<TreeGroupDto>> {
   const search = opts.search?.trim() || undefined;
-  const found = await pickerBatch(
-    client,
-    '/groups',
-    { search, order_by: 'path', sort: 'asc' },
-    toTreeGroup,
-    opts.page ?? 1,
-  );
-  return search || opts.all ? found : { ...found, items: groupRoots(found.items) };
+  const query = { search, order_by: 'path', sort: 'asc' };
+  const page = opts.page ?? 1;
+  if (search || opts.all) return pickerBatch(client, '/groups', query, toTreeGroup, page);
+
+  // The root-only view identifies parents across the whole visible inventory before paginating.
+  const { items } = await client.getAll('/groups', query, 1000);
+  const roots = groupRoots(items.map(toTreeGroup));
+  const start = (page - 1) * PAGE_SIZE;
+  return {
+    items: roots.slice(start, start + PAGE_SIZE),
+    nextPage: start + PAGE_SIZE < roots.length ? page + 1 : null,
+  };
 }
 
 export interface ChildPages {

@@ -748,9 +748,33 @@ describe('recent analyses', () => {
     ]);
   });
 
-  it('checks at most 500 distinct branches and reveals no hidden truncation count', async () => {
+  it('signals a freshly observed head so the worker can retire the older analysis', async () => {
+    setBranchHead(101, 'main', S2);
+    publish(101, 'main', S1, 2000, 1);
+    const response = await get(await cookieFor(GOOD));
+    expect(response.status).toBe(200);
+    await vi.waitFor(() =>
+      expect(workerCalls).toContainEqual(
+        expect.objectContaining({
+          path: '/heads',
+          body: { instance: fake.url, projectId: 101, branch: 'main', sha: S2 },
+        }),
+      ),
+    );
+  });
+
+  it('returns no analysis details when GitLab access checks fail', async () => {
+    setBranchHead(101, 'main', S1);
+    publish(101, 'main', S1, 2000, 1);
+    publish(FAILING_PROJECT, 'main', S1, 3000, 1);
+    const response = await get(await cookieFor(GOOD));
+    expect(response.status).toBe(502);
+    expect(await response.json()).toMatchObject({ error: { code: 'access_unavailable' } });
+  });
+
+  it('checks at most 200 distinct branches and reveals no hidden truncation count', async () => {
     publish(101, 'main', S1, 1000, 1);
-    const values = Array.from({ length: 501 }, (_, i) => ({
+    const values = Array.from({ length: 201 }, (_, i) => ({
       instance: fake.url,
       projectId: 20_000 + i,
       branch: 'main',
@@ -770,12 +794,12 @@ describe('recent analyses', () => {
     expect(response.status).toBe(200);
     expect(await response.json()).toEqual([]);
     const requests = fake.requests.slice(start).map((request) => request.path);
-    expect(requests).toHaveLength(500);
+    expect(requests).toHaveLength(200);
     expect(requests.some((path) => path.includes('/projects/101/'))).toBe(false);
     expect(requests.some((path) => path.includes('/projects/20000/'))).toBe(false);
-    expect(requests.some((path) => path.includes('/projects/20500/'))).toBe(true);
+    expect(requests.some((path) => path.includes('/projects/20200/'))).toBe(true);
     // Denials are cached per viewer: another home load does not hit GitLab again.
     expect(await (await get(cookie)).json()).toEqual([]);
-    expect(fake.requests).toHaveLength(start + 500);
+    expect(fake.requests).toHaveLength(start + 200);
   }, 15_000);
 });

@@ -273,9 +273,9 @@ Lots 7–10 shipped as version 0.2.0.
 
 ### Version 0.3 (lot 11)
 
-11. **Analysed projects on the home page.** `GET /api/analyses/recent` checks up to the 500 most
+11. **Analysed projects on the home page.** `GET /api/analyses/recent` checks up to the 200 most
     recently analysed project and branch pairs for the signed-in instance. It uses six concurrent
-    checks and the shared branch access cache. Only retained analyses with confirmed access are
+    checks, a 15-second deadline and the shared branch access cache. Only retained analyses with confirmed access are
     returned, with the current GitLab project name and path, branch, publication date and short
     commit. The list opens project dashboards and combines selected projects or an entire GitLab
     namespace with its subgroups. Dashboard links keep one branch per project and use the existing

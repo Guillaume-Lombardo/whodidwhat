@@ -28,6 +28,7 @@ const GroupProjectsContext = createContext<{
   query: string;
   search: string;
   expanded: ReadonlySet<number>;
+  flatMatches: ReadonlySet<number>;
   toggleExpanded: (id: number) => void;
   get: (groupId: number) => GroupProjects | undefined;
   load: (groupId: number) => Promise<GroupProjectsResult>;
@@ -96,18 +97,18 @@ export function GroupTree({
     api.onError,
   );
 
-  const candidates = query
-    ? list.items.filter((g) => g.parentId === null || !expanded.has(g.parentId))
-    : groupRoots(list.items);
   const results = fuzzyResults(
-    candidates,
+    query ? list.items : groupRoots(list.items),
     query,
     groupFields,
     (g) => expanded.has(g.id) || list.serverMatches.has(g.id),
   );
+  const flatMatches = new Set(query ? results.map(({ item }) => item.id) : []);
 
   return (
-    <GroupProjectsContext.Provider value={{ get, load, query, search, expanded, toggleExpanded }}>
+    <GroupProjectsContext.Provider
+      value={{ get, load, query, search, expanded, flatMatches, toggleExpanded }}
+    >
       {results.length > 0 && (
         <ul role="tree" aria-label="Groups">
           {results.map(({ item, nameMatch, pathMatch }) => (
@@ -240,9 +241,14 @@ function GroupNode({
 
 type GroupChild = { type: 'group'; item: GroupDto } | { type: 'project'; item: ProjectDto };
 const childKey = ({ type, item }: GroupChild) => `${type}:${String(item.id)}`;
+const restartChildSearch = (cursor: string) =>
+  cursor
+    .split(',')
+    .map((page) => (page === '0' ? '0' : '1'))
+    .join(',');
 
 function GroupChildren({ group, api, depth }: { group: GroupDto; api: PickerApi; depth: number }) {
-  const { query, search, expanded } = useGroupProjects();
+  const { query, search, expanded, flatMatches } = useGroupProjects();
   const children = usePickerList<GroupChild, string>(
     async (term, cursor, signal) => {
       const [groups = '1', projects = '1'] = cursor.split(',');
@@ -266,9 +272,10 @@ function GroupChildren({ group, api, depth }: { group: GroupDto; api: PickerApi;
     search,
     childKey,
     api.onError,
+    restartChildSearch,
   );
   const results = fuzzyResults(
-    children.items,
+    children.items.filter((child) => child.type === 'project' || !flatMatches.has(child.item.id)),
     query,
     (child) =>
       child.type === 'group'

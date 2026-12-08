@@ -11,6 +11,8 @@ describe('fuzzy search', () => {
     expect(highlighted('g1lom/whodidwhat', 'g1/who')).toEqual(['g1', '/who']);
     expect(highlighted('Ame\u0301lie / Café', 'ÉL/CAFE')).toEqual(['e\u0301l', '/', 'Café']);
     expect(highlighted('🗺️ Maps', '🗺')).toEqual(['🗺️']);
+    expect(highlighted('ΟΣ', 'ΟΣ')).toEqual(['ΟΣ']);
+    expect(highlighted('ΟΣ', 'ος')).toEqual(['ΟΣ']);
     expect(fuzzyMatch('whodidwhat', 'zzz')).toBeNull();
     expect(fuzzyMatch('whodidwhat', 'www')).toBeNull();
   });

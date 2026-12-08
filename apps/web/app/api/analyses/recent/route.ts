@@ -5,5 +5,5 @@ import { recentAnalyses } from '@/lib/recent-analyses';
 export const dynamic = 'force-dynamic';
 
 export function GET(request: Request): Promise<Response> {
-  return withGitLab(request, (client, session) => recentAnalyses(client, session, database()));
+  return withGitLab(request, (_client, session) => recentAnalyses(session, database()));
 }
