@@ -1,0 +1,24 @@
+# Caddy in front of whodidwhat, in the same compose project (TLS by Caddy):
+#   BASE_PATH=/whodidwhat WDW_TRUSTED_PROXY_HOPS=1 WDW_WEB_BIND=127.0.0.1 \
+#   WDW_SITE_ADDRESS=whodidwhat.example.com \
+#   docker compose -f compose.yaml -f deploy/caddy/compose.caddy.yaml up -d
+services:
+  caddy:
+    image: caddy:2.10.2-alpine
+    environment:
+      WDW_SITE_ADDRESS: ${WDW_SITE_ADDRESS:-whodidwhat.example.com}
+    ports:
+      - '${WDW_PROXY_HTTP_PORT:-80}:80'
+      - '${WDW_PROXY_HTTPS_PORT:-443}:443'
+    volumes:
+      - ./deploy/caddy/Caddyfile:/etc/caddy/Caddyfile:ro
+      - caddy-data:/data
+      - caddy-config:/config
+    depends_on:
+      web:
+        condition: service_healthy
+    restart: unless-stopped
+
+volumes:
+  caddy-data:
+  caddy-config:

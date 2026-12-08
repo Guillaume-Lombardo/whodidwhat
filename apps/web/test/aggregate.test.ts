@@ -10,6 +10,7 @@ import {
   cachedCube,
   clearCubeCache,
   MAX_BUCKETS,
+  MAX_SUMMARY_ROWS,
   OTHERS_KEY,
   parentGroup,
   type ProjectCube,
@@ -247,6 +248,22 @@ describe('multi-project aggregation', () => {
     expect(valuesOf(data, OTHERS_KEY)?.at(-1)).toBe(7 + 6);
     expect(data.rows.find((r) => r.name === 'E')?.series).toBe(OTHERS_KEY);
     expect(data.rows.find((r) => r.name === 'A')?.series).toBe('i\nA\na@example.com');
+  });
+
+  it('keeps the period total exact beyond the summary row limit', () => {
+    const n = MAX_SUMMARY_ROWS + 25;
+    const crowd = cube(
+      1,
+      'g/a',
+      Array.from({ length: n }, (_, i) => ({ day: 0, who: `P${String(i)}`, delta: n - i })),
+    );
+    const data = aggregate([crowd], opts({ top: 3 }));
+    expect(data.rows).toHaveLength(MAX_SUMMARY_ROWS);
+    expect(data.moreRows).toBe(25);
+    // The 25 smallest (1..25 lines) are all in Others: the footer adds them back.
+    expect(data.moreRowLines).toEqual({ [OTHERS_KEY]: (25 * 26) / 2 });
+    const shown = data.rows.reduce((a, r) => a + r.lines, 0);
+    expect(shown + (data.moreRowLines[OTHERS_KEY] ?? 0)).toBe((n * (n + 1)) / 2);
   });
 
   it('groups by language and by parent group, and filters across facets', () => {

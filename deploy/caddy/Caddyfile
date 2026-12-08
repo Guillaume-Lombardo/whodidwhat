@@ -1,0 +1,14 @@
+# whodidwhat under https://<site>/whodidwhat (BASE_PATH=/whodidwhat, WDW_TRUSTED_PROXY_HOPS=1).
+# Caddy gets a certificate itself (ACME; an internal CA for localhost) and, by default, forwards
+# Host unchanged and sets X-Forwarded-Proto, X-Forwarded-Host and X-Forwarded-For (replacing a
+# client-sent one), which is what the app's Origin check and sign-in rate limit expect.
+{$WDW_SITE_ADDRESS:whodidwhat.example.com} {
+	@whodidwhat path /whodidwhat /whodidwhat/*
+	handle @whodidwhat {
+		# "web:3000" inside the compose network; "127.0.0.1:3000" when Caddy runs on the host.
+		reverse_proxy {$WDW_UPSTREAM:web:3000}
+	}
+	handle {
+		respond "Not found" 404
+	}
+}

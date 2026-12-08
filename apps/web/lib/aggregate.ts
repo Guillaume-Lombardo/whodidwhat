@@ -142,6 +142,8 @@ export interface AggregateData {
   rows: AggregateRow[];
   /** Entities left out of `rows` (beyond MAX_SUMMARY_ROWS). */
   moreRows: number;
+  /** Lines at the end of the period of the entities left out of `rows`, per series key. */
+  moreRowLines: Record<string, number>;
   facets: {
     languages: Facet<string>[];
     projects: Facet<number>[];
@@ -734,6 +736,9 @@ export function aggregate(cubes: readonly ProjectCube[], opts: AggregateOptions)
     })
     .filter((r) => r.lines !== 0 || r.added !== 0 || r.removed !== 0)
     .sort((a, b) => b.lines - a.lines || b.added - a.added || a.name.localeCompare(b.name));
+  const moreRowLines: Record<string, number> = {};
+  for (const r of allRows.slice(MAX_SUMMARY_ROWS))
+    moreRowLines[r.series] = (moreRowLines[r.series] ?? 0) + r.lines;
 
   return {
     groupBy: opts.groupBy,
@@ -745,6 +750,7 @@ export function aggregate(cubes: readonly ProjectCube[], opts: AggregateOptions)
     series,
     rows: allRows.slice(0, MAX_SUMMARY_ROWS),
     moreRows: Math.max(0, allRows.length - MAX_SUMMARY_ROWS),
+    moreRowLines,
     facets,
     totalLines: headLines.reduce((a, b) => a + b, 0),
     excludedLines,

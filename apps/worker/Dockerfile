@@ -52,8 +52,16 @@ RUN test -f node_modules/@whodidwhat/core/drizzle/0000_init.sql \
   && chmod +x node_modules/@whodidwhat/core/dist/cli.js \
   && ln -s /app/node_modules/@whodidwhat/core/dist/cli.js /usr/local/bin/wdw-replay
 ENV NODE_ENV=production WDW_DATA_DIR=/data WORKER_PORT=8080
+# Version reported by /health (set by the image workflow; "dev" otherwise).
+ARG WDW_VERSION=dev
+ARG WDW_REVISION=
+ENV WDW_VERSION=${WDW_VERSION} WDW_REVISION=${WDW_REVISION}
+LABEL org.opencontainers.image.title="whodidwhat-worker" \
+  org.opencontainers.image.description="whodidwhat worker: hardened clone and line-ownership analysis with a pinned git" \
+  org.opencontainers.image.version="${WDW_VERSION}" \
+  org.opencontainers.image.revision="${WDW_REVISION}"
 USER wdw
 EXPOSE 8080
 HEALTHCHECK --interval=10s --timeout=5s --start-period=10s --retries=5 \
-  CMD ["node", "-e", "fetch('http://127.0.0.1:8080/health').then(r => process.exit(r.ok ? 0 : 1), () => process.exit(1))"]
+  CMD ["node", "-e", "fetch('http://127.0.0.1:8080/health').then(r=>process.exit(r.ok?0:1),()=>process.exit(1))"]
 CMD ["node", "dist/server.js"]

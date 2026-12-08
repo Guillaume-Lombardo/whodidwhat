@@ -23,7 +23,7 @@ import { closeDb } from '../lib/db';
 import type { ImportReport, PeopleDoc } from '../lib/people';
 import type { PeopleState, PeopleView } from '../lib/people-api';
 import { readPeople } from '../lib/people-store';
-import { resetRateLimits } from '../lib/rate-limit';
+import { PEOPLE_PER_USER_LIMIT, resetRateLimits } from '../lib/rate-limit';
 import type { AggregateView, DashboardData } from '../lib/types';
 import {
   type FakeGitLab,
@@ -289,6 +289,46 @@ describe('people & teams routes', () => {
     expect(JSON.stringify(limited.body)).not.toContain('Alice.Martin@corp.example');
   });
 
+  it('asks GitLab about each analysed branch once per 5 minutes, refused ones included', async () => {
+    publish(101, S1, [ALICE]);
+    publish(111, S2, [SECRET]);
+    setProjectAccess(GOOD, 111, false);
+    const cookie = await cookieFor(GOOD);
+    const branchChecks = () =>
+      fake.requests.filter((q) => q.path.includes('/repository/branches/')).length;
+    let before = branchChecks();
+    const first = await view(cookie);
+    expect(first.body.coverage).toEqual({ readable: 1, truncated: false });
+    expect(branchChecks() - before).toBe(2);
+    // Second load: the grant comes from the access cache, the refusal is remembered.
+    before = branchChecks();
+    const again = await view(cookie);
+    expect(again.body.identities.map((i) => i.name)).toEqual(['Alice Martin']);
+    expect(branchChecks() - before).toBe(0);
+    // A refusal only hides: once a dashboard read is granted, the listing shows the branch.
+    setProjectAccess(GOOD, 111, true);
+    const data = await r.data.GET(
+      new Request(`${APP}/whodidwhat/api/analyses/data?p=111:main`, { headers: { cookie } }),
+    );
+    expect(data.status).toBe(200);
+    before = branchChecks();
+    expect((await view(cookie)).body.coverage.readable).toBe(2);
+    expect(branchChecks() - before).toBe(0);
+    // Signing out forgets grants and refusals.
+    setProjectAccess(GOOD, 111, false);
+    await r.session.DELETE(
+      new Request(`${APP}/whodidwhat/api/session`, {
+        method: 'DELETE',
+        headers: { cookie, ...ORIGIN },
+      }),
+      {},
+    );
+    const fresh = await cookieFor(GOOD);
+    before = branchChecks();
+    expect((await view(fresh)).body.coverage.readable).toBe(1);
+    expect(branchChecks() - before).toBe(2);
+  });
+
   it('counts the projects of an identity, not its branches, and ends a rejected session', async () => {
     publish(101, S1, [ALICE]);
     setBranchHead(101, 'develop', S2);
@@ -451,6 +491,43 @@ describe('people & teams routes', () => {
       revision: 0,
       doc: { teams: [] },
     });
+  });
+
+  it('limits changes per GitLab user, whatever the token; import and delete share the budget', async () => {
+    const good = await cookieFor(GOOD);
+    const other = await cookieFor(OTHER); // same GitLab user, another token
+    const bot = await cookieFor(BOT);
+    const owner = await ownerFor(good);
+    for (let i = 0; i < PEOPLE_PER_USER_LIMIT; i++) {
+      // Refused changes count too: each one is read and checked.
+      const res = await change(i % 2 ? good : other, { owner, revision: 99, op: 'undo' });
+      expect(res.status).toBe(409);
+    }
+    const res = await r.people.POST(
+      new Request(`${APP}/whodidwhat/api/people`, {
+        method: 'POST',
+        headers: { 'content-type': 'application/json', cookie: good, ...ORIGIN },
+        body: JSON.stringify({ owner, revision: 0, op: 'createTeam', name: 'Core' }),
+      }),
+      {},
+    );
+    expect(res.status).toBe(429);
+    expect(Number(res.headers.get('retry-after'))).toBeGreaterThan(0);
+    expect(((await res.json()) as { error: { code: string } }).error.code).toBe('rate_limited');
+    expect((await importDoc(good, 'mode=merge&revision=0', '{}')).status).toBe(429);
+    const erase = await r.people.DELETE(
+      new Request(`${APP}/whodidwhat/api/people`, {
+        method: 'DELETE',
+        headers: { 'content-type': 'application/json', cookie: other, ...ORIGIN },
+        body: JSON.stringify({ owner }),
+      }),
+      {},
+    );
+    expect(erase.status).toBe(429);
+    expect(readPeople(db, { instance: fake.url, userId: 1 }).doc.teams).toEqual([]);
+    // Reading is not limited, and another GitLab user has their own budget.
+    expect((await view(good)).status).toBe(200);
+    expect((await change(bot, { revision: 0, op: 'createTeam', name: 'Bots' })).status).toBe(200);
   });
 
   it('exports and imports (merge or replace) with strict validation and a report', async () => {

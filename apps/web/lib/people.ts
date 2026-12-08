@@ -716,6 +716,9 @@ export interface Suggestion {
 
 export const MAX_SUGGESTIONS = 50;
 
+/** Analysed branches looked at for the identity list, most recent first (each one costs an access check). */
+export const MAX_PEOPLE_BRANCHES = 200;
+
 /**
  * Groups of identities and people that look like one person (same name or same email local
  * part, ignoring accents, case and punctuation) and are not one person yet. `seen` gives lines,

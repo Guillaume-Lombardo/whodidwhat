@@ -1,7 +1,10 @@
 /**
- * In-memory sign-in rate limit (one web process): per client and global, fixed one-minute windows.
- * Each sign-in calls GitLab from this server's IP; refused git attempts count towards GitLab's
- * Rack::Attack ban of that IP, which would also break the worker's clones.
+ * In-memory rate limits (one web process): per key and global, fixed one-minute windows.
+ *
+ * - Sign-in: each attempt calls GitLab from this server's IP; refused git attempts count towards
+ *   GitLab's Rack::Attack ban of that IP, which would also break the worker's clones.
+ * - People & teams changes (change, undo, delete all, import): each one rewrites a document of up
+ *   to 1 MB in SQLite; counted per GitLab user (instance and user id), whatever the token.
  */
 
 export const WINDOW_MS = 60_000;
@@ -9,15 +12,59 @@ export const WINDOW_MS = 60_000;
 export const PER_CLIENT_LIMIT = 10;
 /** Sign-in attempts per minute, all clients together. */
 export const GLOBAL_LIMIT = 30;
-const MAX_CLIENTS = 10_000;
+/** People & teams changes per GitLab user per minute. */
+export const PEOPLE_PER_USER_LIMIT = 60;
+/** People & teams changes per minute, all users together. */
+export const PEOPLE_GLOBAL_LIMIT = 600;
+const MAX_KEYS = 10_000;
 
 interface Window {
   count: number;
   resetAt: number;
 }
 
-const clients = new Map<string, Window>();
-let global: Window = { count: 0, resetAt: 0 };
+function hit(window: Window, limit: number, now: number): Window | number {
+  const current = window.resetAt <= now ? { count: 0, resetAt: now + WINDOW_MS } : window;
+  if (current.count >= limit) return current.resetAt - now;
+  return { count: current.count + 1, resetAt: current.resetAt };
+}
+
+/** A per-key budget and a global one, both per fixed one-minute window. */
+class Limiter {
+  private readonly keys = new Map<string, Window>();
+  private global: Window = { count: 0, resetAt: 0 };
+
+  constructor(
+    private readonly perKey: number,
+    private readonly overall: number,
+  ) {}
+
+  /** Counts one request; returns the seconds to wait when a limit is reached, else null. */
+  take(key: string, now: number): number | null {
+    const g = hit(this.global, this.overall, now);
+    const c = hit(this.keys.get(key) ?? { count: 0, resetAt: 0 }, this.perKey, now);
+    if (typeof g === 'number' || typeof c === 'number') {
+      // Both budgets may be spent: announce the longer wait. A refused request is not counted.
+      const wait = Math.max(typeof g === 'number' ? g : 0, typeof c === 'number' ? c : 0);
+      return Math.ceil(wait / 1000);
+    }
+    if (this.keys.size >= MAX_KEYS && !this.keys.has(key)) {
+      for (const [k, w] of this.keys) if (w.resetAt <= now) this.keys.delete(k);
+      if (this.keys.size >= MAX_KEYS) return Math.ceil(WINDOW_MS / 1000);
+    }
+    this.global = g;
+    this.keys.set(key, c);
+    return null;
+  }
+
+  reset(): void {
+    this.keys.clear();
+    this.global = { count: 0, resetAt: 0 };
+  }
+}
+
+const signIn = new Limiter(PER_CLIENT_LIMIT, GLOBAL_LIMIT);
+const peopleChanges = new Limiter(PEOPLE_PER_USER_LIMIT, PEOPLE_GLOBAL_LIMIT);
 
 /**
  * The client's address. X-Forwarded-For is client-controlled unless trusted proxies append to it:
@@ -35,32 +82,18 @@ export function clientKey(request: Request, trustedProxyHops: number): string {
     : 'shared';
 }
 
-function hit(window: Window, limit: number, now: number): Window | number {
-  const current = window.resetAt <= now ? { count: 0, resetAt: now + WINDOW_MS } : window;
-  if (current.count >= limit) return current.resetAt - now;
-  return { count: current.count + 1, resetAt: current.resetAt };
+/** Counts one sign-in attempt; returns the seconds to wait when a limit is reached, else null. */
+export function takeSignInAttempt(key: string, now = Date.now()): number | null {
+  return signIn.take(key, now);
 }
 
-/** Counts one attempt; returns the seconds to wait when a limit is reached, else null. */
-export function takeSignInAttempt(key: string, now = Date.now()): number | null {
-  const g = hit(global, GLOBAL_LIMIT, now);
-  const c = hit(clients.get(key) ?? { count: 0, resetAt: 0 }, PER_CLIENT_LIMIT, now);
-  if (typeof g === 'number' || typeof c === 'number') {
-    // Both budgets may be spent: announce the longer wait.
-    const wait = Math.max(typeof g === 'number' ? g : 0, typeof c === 'number' ? c : 0);
-    return Math.ceil(wait / 1000);
-  }
-  global = g;
-  if (clients.size >= MAX_CLIENTS) {
-    for (const [k, w] of clients) if (w.resetAt <= now) clients.delete(k);
-    if (clients.size >= MAX_CLIENTS) return Math.ceil(WINDOW_MS / 1000);
-  }
-  clients.set(key, c);
-  return null;
+/** Counts one people & teams change of a GitLab user; seconds to wait when limited, else null. */
+export function takePeopleChange(userKey: string, now = Date.now()): number | null {
+  return peopleChanges.take(userKey, now);
 }
 
 /** Tests only. */
 export function resetRateLimits(): void {
-  clients.clear();
-  global = { count: 0, resetAt: 0 };
+  signIn.reset();
+  peopleChanges.reset();
 }

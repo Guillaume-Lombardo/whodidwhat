@@ -1,13 +1,21 @@
 import { ALGO_VERSION, type Db } from '@whodidwhat/core/db';
 import { cachedCube } from './aggregate';
-import { checkProjects } from './analysis-api';
+import { recentlyDenied, rememberDenial } from './access';
+import { checkProjects, viewerOf } from './analysis-api';
 import { CURRENT_RULES_HASH, currentAnalysis } from './analyses';
 import { BodyTooLarge, readLimitedText, RequestError } from './api';
 import { getConfig } from './config';
 import { getWriteDb } from './db';
 import type { GitLabClient } from './gitlab/client';
-import { identityKey, type IdentityRef, type PeopleDoc, PeopleError } from './people';
+import {
+  identityKey,
+  type IdentityRef,
+  MAX_PEOPLE_BRANCHES,
+  type PeopleDoc,
+  PeopleError,
+} from './people';
 import { type PeopleOwner, StaleRevision, type StoredPeople } from './people-store';
+import { takePeopleChange } from './rate-limit';
 import type { SessionData } from './session';
 
 /** Helpers of the people & teams routes. */
@@ -48,6 +56,21 @@ export const toState = (s: StoredPeople, owner: PeopleOwner): PeopleState => ({
 });
 
 /**
+ * Counts one change (change, undo, delete all, import) of this GitLab user against the in-memory
+ * limit; refused with 429 and `Retry-After` beyond it.
+ */
+export function takeChange(owner: PeopleOwner): void {
+  const wait = takePeopleChange(ownerKey(owner));
+  if (wait !== null)
+    throw new RequestError(
+      429,
+      'rate_limited',
+      `Too many changes to your people and teams. Try again in ${String(wait)} s.`,
+      { 'Retry-After': String(wait) },
+    );
+}
+
+/**
  * A change must come from a page showing this owner's configuration: after signing in as someone
  * else (or on another instance) in another tab, an old page's change is refused, not applied to
  * the new owner's configuration with identities the old one could see.
@@ -80,7 +103,7 @@ export interface PeopleView extends PeopleState {
 }
 
 /** Analysed branches looked at for the identity list (each one costs an access check). */
-export const MAX_BRANCHES = 200;
+export const MAX_BRANCHES = MAX_PEOPLE_BRANCHES;
 
 /** Branches of this instance with a published analysis (current algorithm and rules). */
 function analysedBranches(db: Db, instance: string): { id: number; branch: string }[] {
@@ -100,7 +123,8 @@ function analysedBranches(db: Db, instance: string): { id: number; branch: strin
  * Identities of every analysis the viewer may read: each analysed branch of the instance passes
  * the access check with the viewer's token (the same check as every dashboard read), and only the
  * current analysis of a granted branch is read. Identities of other projects never leave the
- * server.
+ * server. Grants come from the shared access cache; refusals (not found, forbidden) are remembered
+ * for the same 5 minutes, so a reload does not check the refused branches again.
  */
 export async function seenIdentities(
   client: GitLabClient,
@@ -109,7 +133,20 @@ export async function seenIdentities(
 ): Promise<{ identities: SeenIdentity[]; coverage: PeopleView['coverage'] }> {
   const all = analysedBranches(db, session.instance);
   const named = all.slice(0, MAX_BRANCHES);
-  const checked = await checkProjects(client, session, db, named);
+  const viewer = viewerOf(session);
+  const checked = await checkProjects(
+    client,
+    session,
+    db,
+    named.filter((b) => !recentlyDenied(viewer, b.id, b.branch)),
+  );
+  for (const { id, branch, status } of checked) {
+    if (
+      status.state === 'denied' &&
+      (status.reason === 'not_found' || status.reason === 'forbidden')
+    )
+      rememberDenial(viewer, id, branch);
+  }
   return db.transaction(
     () => {
       const seen = new Map<string, SeenIdentity>();

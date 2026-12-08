@@ -1,0 +1,118 @@
+# What the numbers mean, and what is stored
+
+For the people who read the dashboards and the people who answer their questions. The design
+rules behind it are in [PLAN.md](PLAN.md) §1–§3; this page says what they mean in practice.
+
+## What whodidwhat measures
+
+- **Surviving lines (ownership):** for every text line present in the branch at a point in time,
+  the person who wrote it, as `git blame` would say. The chart shows, over time, how many of the
+  lines still in the branch each person, team, language or project owns. A line rewritten by
+  someone else changes owner; a deleted line no longer counts for anyone.
+- **Churn:** lines added and removed per day, week or month by each author, whether or not they
+  survived. It tells activity, not ownership.
+- Numbers are **exact under the rules below**: the engine is checked line by line against
+  `git blame` of the pinned git version on scripted repositories (renames, merges, conflicts,
+  binaries, symlinks, CRLF…), in CI.
+
+### How the history is read
+
+- **One branch, its first-parent history.** The timeline follows the commits as they landed on
+  the analysed branch (the "main line"); a merged feature branch appears at the date of its merge
+  commit.
+- **Merges are attributed like `git blame`:** when a merge commit changes a file, the file's
+  owners are taken from `git blame` at that merge, so lines written in a feature branch keep their
+  real author, and lines written while resolving a conflict belong to the person who merged. A
+  squash merge is one commit by its author: everything in it belongs to that person.
+- **Time axis:** the date of a point is the committer date of the first-parent commit, never
+  earlier than the previous point (a commit with a clock in the past is drawn at the previous
+  date). Periods and buckets are UTC days; weeks start on Monday. A single project can also be
+  drawn per commit.
+- **Churn dates** are author dates of every non-merge commit reachable from the analysed commit,
+  kept inside the ownership timeline. Lines written to resolve merge conflicts are not in the
+  churn. A renamed file counts only its modified lines.
+- **The analysis is of one commit:** the branch head when it was analysed. When the branch
+  moves (new commits, rebase, force-push) the dashboard offers a new analysis instead of showing
+  stale numbers.
+
+### Who is "who"
+
+- **Author name and email of each commit, after the repository's `.mailmap`** (the mailmap of
+  the analysed commit, applied to the whole history). A repository without a mailmap shows every
+  spelling of a name or email separately.
+- On top of that, each viewer can merge identities into people and put people in teams
+  (*People & teams*). This is applied when a dashboard is read: the analyses themselves never
+  change, and two viewers can group the same identities differently.
+- Identities are matched across projects by exact name and lower-cased email.
+
+### Which files and lines count
+
+- **Text files only.** A file is binary when its content has a NUL byte in the first 8000 bytes
+  (git's own test); binaries, symbolic links and submodules are never counted. `.gitattributes`
+  is ignored on purpose (a file marked `-diff` or `binary` but containing text is still counted),
+  so the result does not depend on attributes that can change over time.
+- **Excluded from the totals, shown separately:** vendored directories (`vendor/`,
+  `node_modules/`, `third_party/`, `external/`…), lockfiles (`package-lock.json`, `yarn.lock`,
+  `pnpm-lock.yaml`, `Cargo.lock`, `go.sum`, `poetry.lock`…) and generated or minified code
+  (`.min.js`, `.pb.go`, `_pb2.py`, `.generated.ts`…). The dashboards show how many lines were
+  left out. A file moved into or out of an excluded path moves its lines accordingly.
+- **Language** comes from the file name or extension (a table close to GitHub Linguist's);
+  anything unknown is *Other*. The language of a line is the one of the file it is in now.
+- The list is the same for every repository on a server, versioned as `rulesHash`; the footer of
+  every page shows its first characters.
+
+### What is deliberately not done
+
+- **Whitespace-only changes count** (no `git blame -w`): re-indenting a block makes it yours.
+- **Lines moved or copied between files are not followed** (no `git blame -C`/`-M`): moving a
+  function to another file makes its lines new in that file. A renamed file keeps its owners.
+- **Merge commits are not churn**, and **who reviewed or approved** a change is not measured.
+- **Lines of code are not a measure of value.** Generated code that is not recognised as such,
+  large data files in text form, or a bulk reformatting weigh a lot. Read the charts with that in
+  mind, and use the language and project filters to look at what matters.
+
+### Versions
+
+- `algoVersion` is the version of the replay rules and of the exact git commands; `rulesHash`
+  identifies the exclusion and language table. Both are part of the key of every analysis and
+  appear in the page footer and at `<BASE_PATH>/api/health`. When either changes in a new
+  release, existing analyses are no longer shown and branches are analysed again on demand.
+
+## Privacy: what is stored
+
+whodidwhat stores as little as possible, on the server only (one SQLite file on the data volume,
+`whodidwhat.sqlite`). Nothing is kept in the browser except the session cookie and the theme
+choice (local storage).
+
+| Data | Where | How long |
+|---|---|---|
+| Analyses: project id and path, branch and analysed commit; per commit of its history, the author's name and email (after mailmap), commit sha and dates; line counts per author, language and day | SQLite, tables written by the worker | **7 days** after the analysis, then deleted with all its rows (hourly purge). Older heads of a branch: 15 minutes after a newer head is seen. |
+| Analysis jobs (project, branch, state, progress, error reason; who asked is kept in the worker's memory only, for the per-user limits) | SQLite | 7 days after they finish |
+| *People & teams* of each viewer: people names, team names, and the git names and emails merged into them, per GitLab user and instance | SQLite, table `people_configs` (written by the web app) | **Until the user clicks *Delete all*** (it is not purged with the analyses). The previous version is kept for *Undo* until the next change or *Delete all*. |
+| Session (GitLab instance, user id, username, display name, avatar URL, token rights, and the token) | Encrypted cookie in the viewer's browser only (`HttpOnly`, `Secure`) | 8 hours, or until sign-out |
+| Logs | Container output (`docker compose logs`) | As configured for your container runtime |
+
+**Never stored:**
+
+- **GitLab tokens.** A token lives in the encrypted session cookie and, while a job clones a
+  repository, in the worker's memory; it is never written to the database, a file or a log
+  (git's error output is scrubbed of it).
+- **Source code.** Repositories are cloned into a temporary directory of the data volume, used
+  for the analysis, then deleted (the whole clone directory is also wiped when the worker starts).
+  Only line counts, commit metadata and author identities are kept.
+- File contents, file names and commit messages are not stored.
+
+Who sees what: a dashboard or the *People & teams* list only ever shows data of branches the
+viewer's own GitLab token can read at that moment (checked with GitLab on every read, cached
+5 minutes). Analyses are shared between viewers who can read the same branch; *People & teams*
+are private to each GitLab user (every token of a group or project access token's bot user
+shares one).
+
+**Export:** *Export JSON* on the *People & teams* page downloads the viewer's configuration (the
+same names and emails); it is only created on that explicit click. Administrators can back up
+the whole database (see [deployment.md](deployment.md#data-volume-backup-and-restore)); the backup holds the
+same personal data and should be handled like it.
+
+**Erasing data:** a viewer erases their *People & teams* with *Delete all*. Analyses disappear
+by themselves after 7 days. An administrator can erase everything by removing the data volume
+(`docker compose down -v`).

@@ -524,7 +524,10 @@ function Charts({
 
   const rows = useMemo(() => data.rows.filter((r) => !hidden.has(r.series)), [data.rows, hidden]);
   const shownRows = showAll ? rows : rows.slice(0, 15);
-  const periodTotal = rows.reduce((a, r) => a + r.lines, 0);
+  // Exact even beyond the table's 1000 rows: the rows left out are summed per series.
+  const periodTotal =
+    rows.reduce((a, r) => a + r.lines, 0) +
+    Object.entries(data.moreRowLines).reduce((a, [k, v]) => (hidden.has(k) ? a : a + v), 0);
   const [, title, column] = GROUP_LABELS[data.groupBy];
   const filtered = filters.lang.length + filters.project.length + filters.group.length > 0;
 

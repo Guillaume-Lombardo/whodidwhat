@@ -1,0 +1,107 @@
+name: Images
+
+# Builds the web and worker images for linux/amd64 and linux/arm64.
+# - pull requests: build only (no registry login, nothing pushed);
+# - push to main: ghcr.io/guillaume-lombardo/whodidwhat-{web,worker}:main and :sha-<short>;
+# - tag v<semver>: :<version>, :<major>.<minor>, :<major> (from 1.0.0) and :latest (not for
+#   pre-releases such as v1.0.0-rc.1).
+on:
+  pull_request:
+  push:
+    branches: [main]
+    tags: ['v*']
+
+permissions:
+  contents: read
+
+concurrency:
+  group: images-${{ github.ref }}
+  # Never cancel a publication half-way; superseded pull request builds can go.
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+env:
+  # GHCR names are lower case (the owner's login is not).
+  IMAGE_PREFIX: ghcr.io/guillaume-lombardo/whodidwhat
+  PLATFORMS: linux/amd64,linux/arm64
+
+jobs:
+  build:
+    name: Build ${{ matrix.image }} (no push)
+    if: github.event_name == 'pull_request'
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    strategy:
+      fail-fast: false
+      matrix:
+        image: [web, worker]
+    steps:
+      - uses: actions/checkout@v7
+      - uses: docker/setup-qemu-action@v4
+      - uses: docker/setup-buildx-action@v4
+      - id: meta
+        uses: docker/metadata-action@v6
+        with:
+          images: ${{ env.IMAGE_PREFIX }}-${{ matrix.image }}
+          tags: type=ref,event=pr
+          labels: org.opencontainers.image.title=whodidwhat-${{ matrix.image }}
+      - uses: docker/build-push-action@v7
+        with:
+          context: .
+          file: apps/${{ matrix.image }}/Dockerfile
+          platforms: ${{ env.PLATFORMS }}
+          push: false
+          tags: ${{ steps.meta.outputs.tags }}
+          labels: ${{ steps.meta.outputs.labels }}
+          build-args: |
+            WDW_VERSION=${{ steps.meta.outputs.version }}
+            WDW_REVISION=${{ github.event.pull_request.head.sha }}
+          # Reads the cache written by main; pull requests do not write it.
+          cache-from: type=gha,scope=${{ matrix.image }}
+
+  publish:
+    name: Publish ${{ matrix.image }}
+    if: github.event_name == 'push'
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    permissions:
+      contents: read
+      packages: write
+    strategy:
+      fail-fast: false
+      matrix:
+        image: [web, worker]
+    steps:
+      - uses: actions/checkout@v7
+      - uses: docker/setup-qemu-action@v4
+      - uses: docker/setup-buildx-action@v4
+      - uses: docker/login-action@v4
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+      - id: meta
+        uses: docker/metadata-action@v6
+        with:
+          images: ${{ env.IMAGE_PREFIX }}-${{ matrix.image }}
+          flavor: latest=false
+          tags: |
+            type=ref,event=branch
+            type=sha,prefix=sha-,format=short,enable=${{ github.ref_type == 'branch' }}
+            type=semver,pattern={{version}}
+            type=semver,pattern={{major}}.{{minor}}
+            type=semver,pattern={{major}},enable=${{ !startsWith(github.ref, 'refs/tags/v0.') }}
+            type=raw,value=latest,enable=${{ github.ref_type == 'tag' && !contains(github.ref_name, '-') }}
+          labels: org.opencontainers.image.title=whodidwhat-${{ matrix.image }}
+      - uses: docker/build-push-action@v7
+        with:
+          context: .
+          file: apps/${{ matrix.image }}/Dockerfile
+          platforms: ${{ env.PLATFORMS }}
+          push: true
+          tags: ${{ steps.meta.outputs.tags }}
+          labels: ${{ steps.meta.outputs.labels }}
+          build-args: |
+            WDW_VERSION=${{ steps.meta.outputs.version }}
+            WDW_REVISION=${{ github.sha }}
+          cache-from: type=gha,scope=${{ matrix.image }}
+          cache-to: type=gha,mode=max,scope=${{ matrix.image }}

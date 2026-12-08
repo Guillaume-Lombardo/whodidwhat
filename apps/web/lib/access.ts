@@ -7,7 +7,12 @@ import { GitLabError, type GitLabClient } from './gitlab/client';
  * `GET /projects/:id/repository/branches/:branch` with the viewer's own token. The answer (the
  * branch head) is cached ~5 minutes under (HMAC(server key, instance + token), project id,
  * branch): a grant only ever answers for that exact viewer, project and branch. Failures are never
- * cached and always deny. Signing out drops the viewer's entries.
+ * cached by this check and always deny. Signing out drops the viewer's entries.
+ *
+ * The people & teams listing checks every analysed branch of the instance (up to 200) on each
+ * load; most of them may be refused to a given viewer. It remembers those refusals (not found,
+ * forbidden) for the same duration (`rememberDenial` / `recentlyDenied`), so reloading the page
+ * does not ask GitLab again. A remembered refusal only ever hides a branch; any grant drops it.
  */
 
 export const ACCESS_CACHE_MS = 5 * 60_000;
@@ -45,6 +50,8 @@ interface Entry {
 }
 
 const cache = new Map<string, Map<string, Entry>>();
+/** Refusals remembered for the people listing: viewer → (project, branch) → when (epoch ms). */
+const denials = new Map<string, Map<string, number>>();
 /**
  * Latest check started per (viewer, project, branch): only that one may cache its answer, so a
  * slow older check never re-grants after a newer denial or after sign-out.
@@ -127,19 +134,20 @@ export async function checkBranchAccess(
   if (!isObject(body) || body.name !== branch || typeof sha !== 'string' || !isFullSha(sha)) {
     throw new AccessDenied('unavailable', 'GitLab returned an unexpected branch format.');
   }
-  if (mine) store(viewer, k, { headSha: sha, checkedAt: now });
+  if (mine) store(cache, viewer, k, { headSha: sha, checkedAt: now });
+  denials.get(viewer)?.delete(k);
   return { projectId, branch, headSha: sha, checkedAt: now, cached: false };
 }
 
-function store(viewer: string, k: string, entry: Entry): void {
-  let entries = cache.get(viewer);
+function store<T>(map: Map<string, Map<string, T>>, viewer: string, k: string, entry: T): void {
+  let entries = map.get(viewer);
   if (!entries) {
-    if (cache.size >= MAX_VIEWERS) {
-      const oldest = cache.keys().next();
-      if (!oldest.done) cache.delete(oldest.value);
+    if (map.size >= MAX_VIEWERS) {
+      const oldest = map.keys().next();
+      if (!oldest.done) map.delete(oldest.value);
     }
     entries = new Map();
-    cache.set(viewer, entries);
+    map.set(viewer, entries);
   }
   if (entries.size >= MAX_ENTRIES_PER_VIEWER) {
     const oldest = entries.keys().next();
@@ -148,14 +156,37 @@ function store(viewer: string, k: string, entry: Entry): void {
   entries.set(k, entry);
 }
 
-/** Sign-out: forget every grant of this viewer. */
+/** People listing: remembers that GitLab refused this branch to this viewer (not found, forbidden). */
+export function rememberDenial(
+  viewer: string,
+  projectId: number,
+  branch: string,
+  now = Date.now(),
+): void {
+  store(denials, viewer, entryKey(projectId, branch), now);
+}
+
+/** People listing: whether GitLab refused this branch to this viewer less than 5 minutes ago. */
+export function recentlyDenied(
+  viewer: string,
+  projectId: number,
+  branch: string,
+  now = Date.now(),
+): boolean {
+  const at = denials.get(viewer)?.get(entryKey(projectId, branch));
+  return at !== undefined && now - at < ACCESS_CACHE_MS;
+}
+
+/** Sign-out: forget every grant and remembered refusal of this viewer. */
 export function forgetViewer(viewer: string): void {
   cache.delete(viewer);
+  denials.delete(viewer);
   for (const lk of latest.keys()) if (lk.startsWith(`${viewer}\n`)) latest.delete(lk);
 }
 
 /** Tests only. */
 export function resetAccessCache(): void {
   cache.clear();
+  denials.clear();
   latest.clear();
 }

@@ -2,12 +2,15 @@
 # Starts the compose stack and checks it at the root and under a sub-path (BASE_PATH):
 # both services healthy, sign-in page, one _next asset, health route, trailing-slash redirect,
 # Origin and allowlist checks on sign-in, shared database created by the worker, worker API
-# closed without WORKER_INTERNAL_SECRET and unpublished; and that the web image refuses to start
-# without SESSION_SECRET and the worker image without WORKER_INTERNAL_SECRET.
+# closed without WORKER_INTERNAL_SECRET and unpublished, version and rules in the health route; and
+# that the web image refuses to start without SESSION_SECRET or with an invalid BASE_PATH, and the
+# worker image without WORKER_INTERNAL_SECRET.
 # Usage: scripts/smoke-compose.sh [--no-build]   (COMPOSE_PROJECT_NAME and WDW_WEB_PORT honoured)
+# Runs the images built from this checkout (compose.build.yaml), not the published ones.
 set -euo pipefail
 cd "$(dirname "$0")/.."
 export COMPOSE_PROJECT_NAME="${COMPOSE_PROJECT_NAME:-whodidwhat-smoke}"
+export COMPOSE_FILE=compose.yaml:compose.build.yaml
 # Throwaway configuration: no GitLab is contacted by the checks below.
 SESSION_SECRET="${SESSION_SECRET:-$(head -c 48 /dev/urandom | base64 | tr -d '\n')}"
 export SESSION_SECRET
@@ -40,8 +43,11 @@ check() {
   uids="$(docker compose exec -T worker id -u):$(docker compose exec -T web id -u)"
   [ "${uids%%:*}" = "${uids##*:}" ] || { echo "UIDs differ: ${uids}"; exit 1; }
   echo "same uid for worker and web: ${uids%%:*}"
-  curl -fsS "${base_url}${bp}/api/health" | grep -q '"status":"ok"'
-  echo "health ok"
+  health="$(curl -fsS "${base_url}${bp}/api/health")"
+  grep -q '"status":"ok"' <<<"$health" && grep -q '"algoVersion":' <<<"$health" \
+    && grep -q '"rulesHash":"[0-9a-f]\{64\}"' <<<"$health" && grep -q '"version":' <<<"$health" \
+    || { echo "unexpected health: ${health}"; exit 1; }
+  echo "health ok: ${health}"
   api="${base_url}${bp}/api/session"
   code="$(curl -s -o /dev/null -w '%{http_code}' -X POST -H 'Content-Type: application/json' \
     --data '{"token":"glpat-smoke-test-000"}' "$api")"
@@ -106,6 +112,21 @@ set -e
   exit 1
 }
 echo "refused (exit ${status}): $(grep -m1 WORKER_INTERNAL_SECRET <<<"$out")"
+
+echo "== web refuses an invalid BASE_PATH"
+set +e
+badpath="${COMPOSE_PROJECT_NAME}-bad-base-path"
+out="$(timeout 60 docker run --rm --name "$badpath" -e BASE_PATH=whodidwhat/ \
+  -e SESSION_SECRET="$SESSION_SECRET" -e GITLAB_DEFAULT_URL=https://gitlab.example.com \
+  whodidwhat-web:local 2>&1)"
+status=$?
+docker rm -f "$badpath" >/dev/null 2>&1
+set -e
+[ "$status" -ne 0 ] && grep -q 'BASE_PATH must be empty or /segment' <<<"$out" || {
+  echo "expected a refusal, got exit ${status}: ${out}"
+  exit 1
+}
+echo "refused (exit ${status}): $(grep -m1 BASE_PATH <<<"$out")"
 
 check ""
 check "/whodidwhat"

@@ -107,7 +107,8 @@ export async function withGitLab(
     // An access check GitLab answered 401: the token was revoked or expired, end the session.
     if (err instanceof RequestError && err.code === 'access_unauthorized')
       return gitlabErrorResponse(new GitLabError('unauthorized', err.message), config);
-    if (err instanceof RequestError) return errorResponse(err.status, err.code, err.message);
+    if (err instanceof RequestError)
+      return errorResponse(err.status, err.code, err.message, err.headers);
     console.error('whodidwhat: unexpected error in a GitLab route:', (err as Error).name);
     return errorResponse(500, 'internal_error', 'Unexpected server error.');
   }
@@ -119,6 +120,8 @@ export class RequestError extends Error {
     readonly status: number,
     readonly code: string,
     message: string,
+    /** Extra response headers (e.g. `Retry-After`). */
+    readonly headers: HeadersInit = {},
   ) {
     super(message);
   }

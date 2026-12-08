@@ -15,6 +15,7 @@ import {
   type PeopleState,
   readJsonBody,
   revisionParam,
+  takeChange,
   toState,
 } from '@/lib/people-api';
 import { changePeople } from '@/lib/people-store';
@@ -34,6 +35,7 @@ export const POST = withOriginCheck((request: Request): Promise<Response> =>
     if (mode !== 'merge' && mode !== 'replace')
       throw new RequestError(400, 'bad_request', 'mode must be "merge" or "replace".');
     const owner = ownerOf(session);
+    takeChange(owner);
     checkOwner(owner, q.get('owner'));
     const rawRevision = q.get('revision');
     const revision = revisionParam(
