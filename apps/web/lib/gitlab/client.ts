@@ -52,8 +52,16 @@ const CODE_DOWNLOAD_CACHE_SIZE = 1000;
 /** Per-process key: cache entries are keyed by an HMAC, never by the token itself. */
 const CACHE_KEY = randomBytes(32);
 const codeDownloadCache = new Map<string, { value: boolean | null; expires: number }>();
-/** Probes in flight, shared by concurrent callers so one answer costs one git request. */
-const codeDownloadInFlight = new Map<string, Promise<boolean | null>>();
+/**
+ * Probes in flight, shared by concurrent callers so one answer costs one git request. A probe has
+ * its own network timeout (not a caller's deadline) and is aborted once nobody waits for it.
+ */
+interface InFlightProbe {
+  promise: Promise<boolean | null>;
+  controller: AbortController;
+  waiters: number;
+}
+const codeDownloadInFlight = new Map<string, InFlightProbe>();
 const MAX_PER_PAGE = 100;
 
 function statusError(response: Response): GitLabError {
@@ -135,15 +143,15 @@ export class GitLabClient {
     return url;
   }
 
-  async #send(url: URL, headers: Record<string, string>): Promise<Response> {
+  async #send(url: URL, headers: Record<string, string>, stop = this.#deadline): Promise<Response> {
     try {
       return await this.#fetch(url, {
         method: 'GET',
         headers,
         redirect: 'manual',
         cache: 'no-store',
-        signal: this.#deadline
-          ? AbortSignal.any([AbortSignal.timeout(this.#timeoutMs), this.#deadline])
+        signal: stop
+          ? AbortSignal.any([AbortSignal.timeout(this.#timeoutMs), stop])
           : AbortSignal.timeout(this.#timeoutMs),
       });
     } catch (err) {
@@ -252,35 +260,57 @@ export class GitLabClient {
     if (cached && cached.expires > now) return cached.value;
     codeDownloadCache.delete(key);
 
-    let probe = codeDownloadInFlight.get(key);
-    if (!probe) {
-      probe = this.#probeCode(projectPath, username, key).finally(() =>
-        codeDownloadInFlight.delete(key),
-      );
-      codeDownloadInFlight.set(key, probe);
+    let entry = codeDownloadInFlight.get(key);
+    if (!entry) {
+      const controller = new AbortController();
+      const promise = this.#probeCode(projectPath, username, key, controller.signal);
+      const created: InFlightProbe = { promise, controller, waiters: 0 };
+      void promise.finally(() => {
+        if (codeDownloadInFlight.get(key) === created) codeDownloadInFlight.delete(key);
+      });
+      codeDownloadInFlight.set(key, created);
+      entry = created;
     }
-    // A caller joining a probe still stops at its own deadline.
-    const deadline = this.#deadline;
-    if (!deadline) return probe;
-    if (deadline.aborted) return null;
-    return Promise.race([
-      probe,
-      new Promise<null>((resolve) => {
-        deadline.addEventListener('abort', () => resolve(null), { once: true });
-      }),
-    ]);
+    const probe = entry;
+    probe.waiters += 1;
+    try {
+      const deadline = this.#deadline;
+      if (!deadline) return await probe.promise;
+      if (deadline.aborted) return null;
+      // Each caller stops at its own deadline; the probe goes on for the others.
+      return await new Promise<boolean | null>((resolve) => {
+        const onAbort = () => resolve(null);
+        deadline.addEventListener('abort', onAbort, { once: true });
+        void probe.promise.then((value) => {
+          deadline.removeEventListener('abort', onAbort);
+          resolve(value);
+        });
+      });
+    } finally {
+      probe.waiters -= 1;
+      if (probe.waiters === 0 && !probe.controller.signal.aborted) {
+        probe.controller.abort(); // no-op when already answered
+        if (codeDownloadInFlight.get(key) === probe) codeDownloadInFlight.delete(key);
+      }
+    }
   }
 
-  async #probeCode(projectPath: string, username: string, key: string): Promise<boolean | null> {
+  async #probeCode(
+    projectPath: string,
+    username: string,
+    key: string,
+    stop: AbortSignal,
+  ): Promise<boolean | null> {
     const url = new URL(`${this.baseUrl}/${projectPath}.git/info/refs`);
     url.searchParams.set('service', 'git-upload-pack');
     const basic = Buffer.from(`${username}:${this.#token}`).toString('base64');
     let response: Response;
     try {
-      response = await this.#send(url, {
-        Authorization: `Basic ${basic}`,
-        'Git-Protocol': 'version=2',
-      });
+      response = await this.#send(
+        url,
+        { Authorization: `Basic ${basic}`, 'Git-Protocol': 'version=2' },
+        stop,
+      );
     } catch {
       return null; // not cached: unreachable or too slow says nothing
     }

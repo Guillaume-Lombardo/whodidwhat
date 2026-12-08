@@ -169,4 +169,50 @@ describe('GitLabClient', () => {
     expect(answers).toEqual([true, true]);
     expect(fake.requests.length - before).toBe(1);
   });
+
+  // A git endpoint that answers 401 after 300 ms and honours aborts.
+  function slowGit(seen: AbortSignal[]): typeof fetch {
+    return (_input, init) => {
+      const signal = init?.signal ?? undefined;
+      if (signal) seen.push(signal);
+      return new Promise<Response>((resolve, reject) => {
+        const timer = setTimeout(() => resolve(new Response(null, { status: 401 })), 300);
+        signal?.addEventListener('abort', () => {
+          clearTimeout(timer);
+          reject(new DOMException('aborted', 'AbortError'));
+        });
+      });
+    };
+  }
+
+  it('keeps a shared probe alive past one caller deadline', async () => {
+    const seen: AbortSignal[] = [];
+    const fetchSlow = slowGit(seen);
+    const options = {
+      baseUrl: 'http://git.test',
+      token: 'glpat-shared-deadline-01',
+      fetch: fetchSlow,
+    };
+    const short = new GitLabClient({ ...options, signal: AbortSignal.timeout(100) });
+    const long = new GitLabClient({ ...options, signal: AbortSignal.timeout(5000) });
+    const answers = await Promise.all([
+      short.canDownloadCode('data/pipeline', 'alice'),
+      long.canDownloadCode('data/pipeline', 'alice'),
+    ]);
+    expect(answers).toEqual([null, false]);
+    expect(seen).toHaveLength(1);
+  });
+
+  it('cancels a probe nobody waits for any more', async () => {
+    const seen: AbortSignal[] = [];
+    const client = new GitLabClient({
+      baseUrl: 'http://git.test',
+      token: 'glpat-shared-deadline-02',
+      fetch: slowGit(seen),
+      signal: AbortSignal.timeout(100),
+    });
+    expect(await client.canDownloadCode('data/pipeline', 'alice')).toBeNull();
+    expect(seen).toHaveLength(1);
+    expect(seen[0]?.aborted).toBe(true);
+  });
 });
