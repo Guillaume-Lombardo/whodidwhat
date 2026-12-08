@@ -319,7 +319,20 @@ export function readCube(
  * the database first: a purged analysis is never served from here.
  */
 const CACHE_BUDGET_BYTES = 96 * 1024 * 1024;
-const cache = new Map<number, { cube: ProjectCube; bytes: number }>();
+/** Analyses are purged after 7 days: their cached form (names, emails) goes as well. */
+const CACHE_RETENTION_MS = 7 * 24 * 3_600_000;
+
+interface CachedAnalysis {
+  id: number;
+  instance: string;
+  projectId: number;
+  branch: string;
+  sha: string;
+  createdAt: number;
+  projectPath: string | null;
+}
+
+const cache = new Map<number, { cube: ProjectCube; bytes: number; analysis: CachedAnalysis }>();
 let cachedBytes = 0;
 
 function sizeOf(cube: ProjectCube): number {
@@ -332,25 +345,45 @@ function sizeOf(cube: ProjectCube): number {
   );
 }
 
-export function cachedCube(
-  db: Db,
-  analysis: { id: number; projectId: number; branch: string; projectPath: string | null },
-): ProjectCube {
+function drop(id: number): void {
+  const entry = cache.get(id);
+  if (!entry) return;
+  cache.delete(id);
+  cachedBytes -= entry.bytes;
+}
+
+const sameAnalysis = (a: CachedAnalysis, b: CachedAnalysis) =>
+  a.instance === b.instance &&
+  a.projectId === b.projectId &&
+  a.branch === b.branch &&
+  a.sha === b.sha &&
+  a.createdAt === b.createdAt &&
+  a.projectPath === b.projectPath;
+
+export function cachedCube(db: Db, analysis: CachedAnalysis, now = Date.now()): ProjectCube {
+  for (const [id, entry] of cache)
+    if (entry.analysis.createdAt < now - CACHE_RETENTION_MS) drop(id);
   const hit = cache.get(analysis.id);
-  if (hit) {
+  // An id names one analysis for the life of a database file; a replaced file may reuse it.
+  if (hit && sameAnalysis(hit.analysis, analysis)) {
     cache.delete(analysis.id);
     cache.set(analysis.id, hit); // most recently used last
     return hit.cube;
   }
+  drop(analysis.id);
   const cube = readCube(db, analysis);
   const bytes = sizeOf(cube);
   if (bytes <= CACHE_BUDGET_BYTES) {
-    cache.set(analysis.id, { cube, bytes });
+    const { id, instance, projectId, branch, sha, createdAt, projectPath } = analysis;
+    cache.set(id, {
+      cube,
+      bytes,
+      analysis: { id, instance, projectId, branch, sha, createdAt, projectPath },
+    });
     cachedBytes += bytes;
-    for (const [id, entry] of cache) {
+    for (const [old] of cache) {
       if (cachedBytes <= CACHE_BUDGET_BYTES) break;
-      cache.delete(id);
-      cachedBytes -= entry.bytes;
+      drop(old);
     }
   }
   return cube;
@@ -615,15 +648,15 @@ export function aggregate(cubes: readonly ProjectCube[], opts: AggregateOptions)
       const day = churn.day[i] ?? 0;
       const added = churn.added[i] ?? 0;
       const removed = churn.removed[i] ?? 0;
+      // Only the period's days: a bucket straddling an edge shows what the table counts.
+      if (day < pStart || day > pEnd) continue;
       const s = seriesOf[e] ?? others;
       if (s === others) othersUsed = true;
       const at = s * nb + (bucketOfDay[day - firstDay] ?? 0);
       inc(addedM, at, added);
       inc(removedM, at, removed);
-      if (day >= pStart && day <= pEnd) {
-        inc(periodAdded, e, added);
-        inc(periodRemoved, e, removed);
-      }
+      inc(periodAdded, e, added);
+      inc(periodRemoved, e, removed);
     }
   });
   const info = (e: number): EntityInfo => entities[e] ?? { key: '', name: '', detail: null };

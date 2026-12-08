@@ -139,7 +139,7 @@ export function GroupDashboard({
   // Live statuses of the selection: progress of the missing projects, and a new read of the
   // aggregate whenever one more becomes ready.
   const statuses = useAnalysisStatuses(instance, entries, onSessionEnded);
-  const bulk = useBulkLaunch(statuses);
+  const bulk = useBulkLaunch(statuses, entries);
   const view = load.state === 'loaded' ? load.view : null;
   const liveStatus = useCallback(
     (p: AggregateProject): AggregateProject['status'] => {
@@ -149,14 +149,21 @@ export function GroupDashboard({
     },
     [statuses],
   );
-  const readyNow = entries.filter((e) => statuses.get(e.id, e.branch)?.state === 'ready').length;
-  const lastReady = useRef(0);
+  // Read the aggregate again when a project's readiness, head or access differs from the one
+  // read (once per difference: the two reads may briefly disagree).
+  const liveSig = entries.map((e) => accessSig(statuses.get(e.id, e.branch))).join('|');
+  const viewSig = view
+    ? view.projects
+        .map((p) => (p.included || p.status.state === 'denied' ? accessSig(p.status) : 'o'))
+        .join('|')
+    : null;
+  const requested = useRef<string | null>(null);
   useEffect(() => {
-    if (!view) return;
-    const included = view.projects.filter((p) => p.included).length;
-    if (readyNow > included && readyNow > lastReady.current) setRound((r) => r + 1);
-    lastReady.current = Math.max(lastReady.current, readyNow);
-  }, [readyNow, view]);
+    if (viewSig === null || liveSig.includes('?') || liveSig === viewSig) return;
+    if (liveSig === requested.current) return;
+    requested.current = liveSig;
+    setRound((r) => r + 1);
+  }, [liveSig, viewSig]);
 
   if (sessionEnded || load.state === 'session_ended')
     return (
@@ -252,6 +259,13 @@ export function GroupDashboard({
       )}
     </div>
   );
+}
+
+/** What the aggregate depends on in a status: ready at which head, refused, or neither. */
+function accessSig(s: BranchStatus | undefined): string {
+  if (!s) return '?';
+  if (s.state === 'ready') return `r:${s.sha}`;
+  return s.state === 'denied' ? 'd' : 'o';
 }
 
 type ProjectState = 'included' | 'computing' | 'to_compute' | 'failed' | 'denied' | 'checking';
@@ -724,10 +738,10 @@ function Charts({
                       </span>
                     </td>
                     <td className="px-4 py-1.5 text-right tabular-nums">
-                      +{whole.format(r.added)}
+                      {r.added > 0 ? `+${whole.format(r.added)}` : '0'}
                     </td>
                     <td className="px-4 py-1.5 text-right tabular-nums">
-                      −{whole.format(r.removed)}
+                      {r.removed > 0 ? `−${whole.format(r.removed)}` : '0'}
                     </td>
                   </tr>
                 );
@@ -793,7 +807,7 @@ function FilterMenu({
         else {
           setQuery('');
           // Applied on close: one server read for a set of choices.
-          if (draft.join('\n') !== selected.join('\n')) onChange(draft);
+          if (JSON.stringify(draft) !== JSON.stringify(selected)) onChange(draft);
         }
       }}
     >

@@ -309,8 +309,9 @@ export class Store {
       return { removed, orphans, oldJobs: this.sweepJobs(now) };
     });
     let freedPages = 0;
-    if (removed + orphans + oldJobs > 0) {
-      const client = this.db.$client;
+    const client = this.db.$client;
+    // Also pages freed since the last pass (the per-minute expiry of older heads deletes too).
+    if ((client.pragma('freelist_count', { simple: true }) as number) > 0) {
       const before = client.pragma('page_count', { simple: true }) as number;
       client.pragma('incremental_vacuum');
       freedPages = before - (client.pragma('page_count', { simple: true }) as number);

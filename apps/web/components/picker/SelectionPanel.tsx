@@ -1,7 +1,7 @@
 'use client';
 
 import Link from 'next/link';
-import { useMemo, useState } from 'react';
+import { useEffect, useMemo, useState } from 'react';
 import { type SelectionEntry, selectionSearch } from '@/lib/selection';
 import type { ProjectDto } from '@/lib/types';
 import {
@@ -52,7 +52,11 @@ export function SelectionPanel({
     [selection, projects, lookup],
   );
   const statuses = useAnalysisStatuses(instance, tracked, onSessionEnded);
-  const bulk = useBulkLaunch(statuses);
+  const bulk = useBulkLaunch(statuses, tracked);
+  const { running, stop } = bulk;
+  useEffect(() => {
+    if (count === 0 && running) stop();
+  }, [count, running, stop]);
 
   async function copyLink() {
     try {
@@ -186,7 +190,12 @@ function SelectionProgress({
     counts.failed > 0 && `${String(counts.failed)} failed`,
     counts.noAccess > 0 && `${String(counts.noAccess)} without access`,
   ].filter(Boolean);
-  const dashboard = `/dashboard${selectionSearch('', tracked, instance)}`;
+  // The whole selection: the combined dashboard reports the projects it cannot read.
+  const linked = selection.flatMap((e) => {
+    const branch = e.branch ?? projects.get(e.id)?.defaultBranch ?? null;
+    return branch === null ? [] : [{ id: e.id, branch }];
+  });
+  const dashboard = `/dashboard${selectionSearch('', linked, instance)}`;
   return (
     <div className="space-y-2.5 border-b border-zinc-200 px-4 py-3 dark:border-zinc-800">
       <div className="flex flex-wrap items-baseline justify-between gap-x-3 gap-y-1">
@@ -233,7 +242,7 @@ function SelectionProgress({
             Analyze selection{toLaunch.length > 0 && ` (${String(toLaunch.length)})`}
           </Button>
         )}
-        {tracked.length > 1 &&
+        {linked.length > 1 &&
           (counts.ready > 0 ? (
             <Link
               href={dashboard}

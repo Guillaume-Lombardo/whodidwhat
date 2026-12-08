@@ -19,7 +19,15 @@ const LANGS = ['TypeScript', 'Go', 'Python', 'Java', 'CSS', 'Markdown', 'YAML', 
 
 let dir: string;
 let db: Db;
-const analysesRows: { id: number; projectId: number; branch: string; projectPath: string }[] = [];
+const analysesRows: {
+  id: number;
+  instance: string;
+  projectId: number;
+  branch: string;
+  sha: string;
+  createdAt: number;
+  projectPath: string;
+}[] = [];
 
 /** Deterministic pseudo-random numbers. */
 function rng(seed: number): () => number {
@@ -69,7 +77,15 @@ function seed(): void {
           path,
         ).lastInsertRowid,
       );
-      analysesRows.push({ id, projectId: 1000 + p, branch: 'main', projectPath: path });
+      analysesRows.push({
+        id,
+        instance: 'https://gitlab.example.com',
+        projectId: 1000 + p,
+        branch: 'main',
+        sha: p.toString(16).padStart(40, '0'),
+        createdAt: now,
+        projectPath: path,
+      });
       const people = Array.from({ length: 40 }, (_, i) => (p * 13 + i * 7) % 300);
       people.forEach((person, i) =>
         insIdentity.run(id, i, `Person ${String(person)}`, `p${String(person)}@example.com`),

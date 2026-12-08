@@ -60,6 +60,7 @@ export function useAnalysisStatuses(
   const [statuses, setStatuses] = useState<Map<string, BranchStatus>>(new Map());
   const [error, setError] = useState<string | null>(null);
   const [pending, setPending] = useState<Set<string>>(new Set());
+  const [launchErrors, setLaunchErrors] = useState<Map<string, BranchStatus>>(new Map());
   const [round, setRound] = useState(0);
   const key = JSON.stringify(entries.map((e) => [e.id, e.branch]));
 
@@ -106,6 +107,12 @@ export function useAnalysisStatuses(
     ): Promise<LaunchOutcome> => {
       const k = entryKey(id, branch);
       setPending((prev) => new Set(prev).add(k));
+      setLaunchErrors((prev) => {
+        if (!prev.has(k)) return prev;
+        const next = new Map(prev);
+        next.delete(k);
+        return next;
+      });
       try {
         const status = await launchAnalysis(id, branch);
         setStatuses((prev) => new Map(prev).set(k, status));
@@ -116,13 +123,10 @@ export function useAnalysisStatuses(
           onSessionEnded();
           return 'session_ended';
         }
-        if (
-          opts.retryWhenBusy &&
-          err instanceof ApiError &&
-          (err.code === 'worker_busy' || err.status === 0 || err.status >= 500)
-        )
+        if (opts.retryWhenBusy && err instanceof ApiError && err.code === 'worker_busy')
           return 'busy';
-        setStatuses((prev) =>
+        // Kept over the next status reads: a refused launch (retry limit) leaves no job behind.
+        setLaunchErrors((prev) =>
           new Map(prev).set(k, {
             state: 'failed',
             sha: '',
@@ -144,12 +148,23 @@ export function useAnalysisStatuses(
 
   return useMemo(
     () => ({
-      get: (id, branch) => statuses.get(entryKey(id, branch)),
+      get: (id, branch) => {
+        const k = entryKey(id, branch);
+        const status = statuses.get(k);
+        // A failed launch stays shown until the branch is queued, ready or refused.
+        const failed = launchErrors.get(k);
+        return failed &&
+          !isActive(status) &&
+          status?.state !== 'ready' &&
+          status?.state !== 'denied'
+          ? failed
+          : status;
+      },
       error,
       launch,
       launching: (id, branch) => pending.has(entryKey(id, branch)),
     }),
-    [statuses, error, launch, pending],
+    [statuses, launchErrors, error, launch, pending],
   );
 }
 

@@ -1,7 +1,14 @@
+import { mkdtemp, rm } from 'node:fs/promises';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { ALGO_VERSION, DB_FILE, openDatabase, rulesHash } from '@whodidwhat/core/db';
+import { migrateDatabase } from '@whodidwhat/core/db/migrate';
 import { describe, expect, it } from 'vitest';
 import {
   aggregate,
   type AggregateOptions,
+  cachedCube,
+  clearCubeCache,
   MAX_BUCKETS,
   OTHERS_KEY,
   parentGroup,
@@ -202,6 +209,13 @@ describe('multi-project aggregation', () => {
       data.buckets.map((_, i) => data.series.reduce((a, s) => a + (s[k][i] ?? 0), 0));
     expect(sum('added')).toEqual([9, 3]);
     expect(sum('removed')).toEqual([1, 5]);
+    // A week straddling the period's start counts the period's days only, like the table.
+    const zoomed = aggregate([p1, p2], opts({ bucket: 'week', period: [D0 + 2, D0 + 9] }));
+    const zoomedSum = zoomed.buckets.map((_, i) =>
+      zoomed.series.reduce((a, s) => a + (s.added[i] ?? 0), 0),
+    );
+    expect(zoomedSum).toEqual([4, 3]);
+    expect(zoomed.rows.reduce((a, r) => a + r.added, 0)).toBe(7);
   });
 
   it('clamps nothing across projects: churn stays in its own project timeline', () => {
@@ -323,5 +337,47 @@ describe('multi-project aggregation', () => {
     const data = aggregate([a, none], opts({ groupBy: 'project' }));
     expect(data.facets.projects.map((f) => f.value)).toEqual([1, 9]);
     expect(data.rows.map((r) => r.key)).toEqual(['1']);
+  });
+});
+
+describe('cube cache', () => {
+  it('serves an analysis only to the same analysis row, and forgets it after the retention', async () => {
+    const dir = await mkdtemp(join(tmpdir(), 'wdw-cube-'));
+    const db = openDatabase(join(dir, DB_FILE));
+    try {
+      migrateDatabase(db);
+      const now = Date.now();
+      const id = Number(
+        db.$client
+          .prepare(
+            `insert into analyses (instance, project_id, branch, sha, algo_version, rules_hash,
+               state, git_version, first_parent_commits, created_at, published_at, project_path)
+             values ('https://gitlab.example.com', 7, 'main', ?, ?, ?, 'ready', 't', 0, ?, ?, 'g/p')`,
+          )
+          .run('a'.repeat(40), ALGO_VERSION, rulesHash(), now, now).lastInsertRowid,
+      );
+      const row = {
+        id,
+        instance: 'https://gitlab.example.com',
+        projectId: 7,
+        branch: 'main',
+        sha: 'a'.repeat(40),
+        createdAt: now,
+        projectPath: 'g/p',
+      };
+      clearCubeCache();
+      const first = cachedCube(db, row, now);
+      expect(cachedCube(db, row, now)).toBe(first);
+      // Same id, another analysis (a replaced database file): read again.
+      const other = cachedCube(db, { ...row, sha: 'b'.repeat(40) }, now);
+      expect(other).not.toBe(first);
+      // Past the 7-day retention the cached form is dropped.
+      expect(cachedCube(db, { ...row, sha: 'b'.repeat(40) }, now)).toBe(other);
+      expect(cachedCube(db, { ...row, sha: 'b'.repeat(40) }, now + 8 * 86_400_000)).not.toBe(other);
+    } finally {
+      clearCubeCache();
+      db.$client.close();
+      await rm(dir, { recursive: true, force: true });
+    }
   });
 });

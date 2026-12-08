@@ -38,11 +38,17 @@ export function needsLaunch(state: string | undefined): boolean {
   return state === 'missing' || state === 'interrupted';
 }
 
-export function useBulkLaunch(statuses: StatusesState): BulkLaunch {
+/** `current`: the branches still selected; the others are not started (and none when empty). */
+export function useBulkLaunch(statuses: StatusesState, current: BulkTarget[]): BulkLaunch {
   const latest = useRef(statuses);
   useEffect(() => {
     latest.current = statuses;
   }, [statuses]);
+  const selected = useRef(new Set<string>());
+  const currentKey = JSON.stringify(current.map(key));
+  useEffect(() => {
+    selected.current = new Set(JSON.parse(currentKey) as string[]);
+  }, [currentKey]);
   const run = useRef(0);
   const [state, setState] = useState({ running: false, left: 0, waiting: false });
   useEffect(
@@ -63,8 +69,8 @@ export function useBulkLaunch(statuses: StatusesState): BulkLaunch {
         const next = queue[0];
         if (!next) break;
         const s = latest.current;
-        if (!needsLaunch(s.get(next.id, next.branch)?.state)) {
-          queue.shift(); // started elsewhere meanwhile, or no longer needed
+        if (!selected.current.has(key(next)) || !needsLaunch(s.get(next.id, next.branch)?.state)) {
+          queue.shift(); // removed from the selection, started elsewhere, or no longer needed
           continue;
         }
         // Started here but not yet seen as queued by the statuses still holds a slot.
