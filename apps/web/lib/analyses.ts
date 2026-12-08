@@ -113,6 +113,18 @@ function readStatus(db: Db, ref: BranchRef, headSha: string): AnalysisStatus {
   }
 }
 
+/** A failed job the worker named (it refused to retry the head): its reason, not another job's. */
+export function failedJobStatus(db: Db, jobId: string, headSha: string): AnalysisStatus | null {
+  const job = db.select().from(jobs).where(eq(jobs.id, jobId)).get();
+  if (job?.state !== 'failed') return null;
+  return {
+    state: 'failed',
+    sha: headSha,
+    code: job.errorCode ?? 'failed',
+    message: job.errorMessage ?? 'The analysis failed.',
+  };
+}
+
 /** Everything the single-project dashboard draws, excluded (vendored/generated) lines left out. */
 export function dashboardData(db: Db, analysisId: number): Omit<DashboardData, 'analysis'> {
   const people = db

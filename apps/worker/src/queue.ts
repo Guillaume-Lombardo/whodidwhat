@@ -189,7 +189,7 @@ export class JobQueue {
     if (retry) this.retries.set(user, [...recent, now]);
     this.byKey.set(key, job);
     this.pending.push(job);
-    job.expiry = setTimeout(() => this.expire(job), wait);
+    job.expiry = setTimeout(() => this.expire(job), Math.max(0, job.deadline - Date.now()));
     job.expiry.unref();
     queueMicrotask(() => this.pump());
     return { jobId: job.id, state: 'queued', analysisId: null, deduplicated: false };

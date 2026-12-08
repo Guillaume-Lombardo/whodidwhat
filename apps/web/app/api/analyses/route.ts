@@ -14,7 +14,7 @@ import {
   deniedError,
   statusFor,
 } from '@/lib/analysis-api';
-import { analysisStatus } from '@/lib/analyses';
+import { analysisStatus, failedJobStatus } from '@/lib/analyses';
 import { getConfig } from '@/lib/config';
 import { mapLimit, MAX_SELECTION, toProject } from '@/lib/gitlab/api';
 import { withOriginCheck } from '@/lib/origin';
@@ -105,8 +105,9 @@ export const POST = withOriginCheck((request: Request): Promise<Response> =>
     if (before.state === 'ready') return before;
     // Clone URL built by the worker from the allowed instance and this path (never http_url_to_repo).
     const project = toProject(await client.get(`/projects/${String(projectId)}`));
+    let queued;
     try {
-      await enqueueAnalysis(worker, {
+      queued = await enqueueAnalysis(worker, {
         instance: session.instance,
         projectId,
         projectPath: project.pathWithNamespace,
@@ -121,6 +122,7 @@ export const POST = withOriginCheck((request: Request): Promise<Response> =>
         throw new RequestError(503, 'worker_unavailable', err.message);
       throw err;
     }
-    return analysisStatus(db, ref, granted.headSha);
+    const refused = queued.failedJobId && failedJobStatus(db, queued.failedJobId, granted.headSha);
+    return refused || analysisStatus(db, ref, granted.headSha);
   }),
 );

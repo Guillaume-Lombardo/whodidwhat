@@ -59,20 +59,35 @@ async function post(
   }
 }
 
-export async function enqueueAnalysis(worker: WorkerTarget, body: EnqueueBody): Promise<void> {
+/**
+ * Queues (or joins) the analysis. Returns the id of the failed job when the worker refused to
+ * retry a head that recently failed for good, else null.
+ */
+export async function enqueueAnalysis(
+  worker: WorkerTarget,
+  body: EnqueueBody,
+): Promise<{ failedJobId: string | null }> {
   const res = await post(worker, '/jobs', body, 10_000);
+  const text = await res.text().catch(() => '');
   if (res.status === 429) {
-    const text = await res.text().catch(() => '');
     throw new WorkerBusy(
       text.includes('busy_user') ? 'user' : text.includes('busy_retries') ? 'retries' : 'queue',
     );
   }
-  await res.body?.cancel();
   if (res.status !== 202) {
     throw new WorkerUnavailable(
       `The analysis worker refused the request (HTTP ${String(res.status)}).`,
     );
   }
+  try {
+    const reply = JSON.parse(text) as { state?: unknown; jobId?: unknown };
+    if (reply.state === 'failed' && typeof reply.jobId === 'string') {
+      return { failedJobId: reply.jobId };
+    }
+  } catch {
+    // Accepted all the same: the status read below tells the rest.
+  }
+  return { failedJobId: null };
 }
 
 /** Fire and forget: the head the viewer's check just returned (old analyses expire from it). */

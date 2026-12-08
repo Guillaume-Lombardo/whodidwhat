@@ -434,6 +434,14 @@ describe('POST /api/analyses', () => {
     job(101, 'main', S1, 'queued', 1); // maybe another user's job, with a token that may fail
     expect((await launch(cookie, { projectId: 101, branch: 'main' })).status).toBe(200);
     expect(workerCalls.find((c) => c.path === '/jobs')?.body).toMatchObject({ token: GOOD });
+    // The worker refused to retry a head that failed for good: that failure is shown, not the
+    // newer status of another job.
+    job(101, 'main', S1, 'failed', 2);
+    jobsReply = { status: 202, body: `{"jobId":"${S1.slice(0, 4)}-failed-2","state":"failed"}` };
+    expect(await (await launch(cookie, { projectId: 101, branch: 'main' })).json()).toMatchObject({
+      state: 'failed',
+      code: 'clone_denied',
+    });
     jobsReply = { status: 429, body: '{"error":"busy_retries"}' };
     const res = await launch(cookie, { projectId: 101, branch: 'main' });
     expect(res.status).toBe(429);
