@@ -412,6 +412,47 @@ describe('people & teams routes', () => {
     expect((await change(cookie, { revision: 2, op: 'undo' })).body).toMatchObject({ revision: 2 });
   });
 
+  it('deletes the whole configuration, undo copy included, for its owner only', async () => {
+    const good = await cookieFor(GOOD);
+    const bot = await cookieFor(BOT);
+    expect((await change(good, { revision: 0, op: 'createTeam', name: 'Core' })).status).toBe(200);
+    expect((await change(bot, { revision: 0, op: 'createTeam', name: 'Bots' })).status).toBe(200);
+    const erase = async (
+      cookie: string,
+      owner: string,
+      headers: Record<string, string> = ORIGIN,
+    ) => {
+      const res = await r.people.DELETE(
+        new Request(`${APP}/whodidwhat/api/people`, {
+          method: 'DELETE',
+          headers: { 'content-type': 'application/json', cookie, ...headers },
+          body: JSON.stringify({ owner }),
+        }),
+        {},
+      );
+      return { status: res.status, body: (await res.json()) as PeopleState };
+    };
+    const goodOwner = await ownerFor(good);
+    // No Origin, or a page of another user: refused, nothing deleted.
+    expect((await erase(good, goodOwner, {})).status).toBe(403);
+    expect((await erase(bot, goodOwner)).status).toBe(409);
+    expect(db.select().from(peopleConfigs).all()).toHaveLength(2);
+    const done = await erase(good, goodOwner);
+    expect(done.status).toBe(200);
+    expect(done.body).toMatchObject({
+      revision: 0,
+      canUndo: false,
+      doc: { people: [], teams: [] },
+    });
+    // The row is gone (no undo copy left); the bot user's configuration is untouched.
+    expect(db.select().from(peopleConfigs).all()).toHaveLength(1);
+    expect(readPeople(db, { instance: fake.url, userId: 2 }).doc.teams).toEqual([{ name: 'Bots' }]);
+    expect((await change(good, { revision: 0, op: 'undo' })).body).toMatchObject({
+      revision: 0,
+      doc: { teams: [] },
+    });
+  });
+
   it('exports and imports (merge or replace) with strict validation and a report', async () => {
     const cookie = await cookieFor(GOOD);
     await change(cookie, {

@@ -183,6 +183,29 @@ export function PeopleScreen() {
     [view, apply, failed],
   );
 
+  const erase = useCallback(async () => {
+    if (!view) return;
+    if (
+      !window.confirm(
+        'Delete all your people and teams on this instance? This cannot be undone: nothing of them stays on the server.',
+      )
+    )
+      return;
+    setBusy(true);
+    try {
+      const state = await apiFetch<PeopleState>('/api/people', {
+        method: 'DELETE',
+        headers: { 'content-type': 'application/json' },
+        body: JSON.stringify({ owner: view.owner }),
+      });
+      apply(state, 'Your people and teams were deleted.');
+    } catch (err) {
+      failed(err);
+    } finally {
+      setBusy(false);
+    }
+  }, [view, apply, failed]);
+
   const target = () => ({
     people: chosen.flatMap((e) => (e.kind === 'person' ? [e.person.name] : [])),
     identities: chosen.flatMap((e) =>
@@ -248,6 +271,13 @@ export function PeopleScreen() {
             Undo last change
           </Button>
           <ExportButton />
+          <Button
+            onClick={() => void erase()}
+            disabled={busy || (v.revision === 0 && !v.canUndo)}
+            title="Deletes your whole configuration from the server, the copy kept for undo included"
+          >
+            Delete all
+          </Button>
           <ImportForm
             owner={v.owner}
             revision={v.revision}

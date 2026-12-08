@@ -162,7 +162,7 @@ documented and versioned rules, not enterprise-critical. Repos < 10k commits eac
 - SQLite WAL on a local volume shared by web and worker (`/data/whodidwhat.sqlite`, Drizzle schema
   in `packages/core/src/db`); worker owns migrations and writes the analyses; web reads
   them through a read-only connection and writes only `people_configs` (the viewers' people and
-  teams, §5) through a second connection that never creates the file; `busy_timeout` on both sides; rows written in short batched transactions while the
+  teams, §5) through a second connection that never creates the file (a code convention: that connection could technically write any table); `busy_timeout` on both sides; rows written in short batched transactions while the
   analysis is `building`, published (`ready` + job `done`) in one transaction. **compose: same pinned UID/GID for both containers; web
   starts after worker is healthy (migrations done).**
 - Jobs: in-memory queue in the worker, status in SQLite, dedup by key and requester before the
@@ -192,7 +192,8 @@ documented and versioned rules, not enterprise-critical. Repos < 10k commits eac
   person are shown as they are; people and identities in no team count as "Unassigned".
 - One JSON document per (normalized instance, user id) in `people_configs`, with a revision
   (a change made from a stale page is refused with 409 and the page reloads) and the previous
-  document (one-step undo). The same document is the import/export format
+  document (one-step undo). *Delete all* (`DELETE /api/people`) removes the whole row, undo copy
+  included. The same document is the import/export format
   (`whodidwhat-people`, version 1, strict validation, limits and schema in the README). Import
   modes: merge (teams and people added by name; an identity already in another person stays
   there and is reported as a conflict) or replace.

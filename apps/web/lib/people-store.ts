@@ -106,3 +106,12 @@ export function undoPeople(db: Db, owner: PeopleOwner, expected: number): Stored
     { behavior: 'immediate' },
   );
 }
+
+/**
+ * Deletes the viewer's whole configuration, the document kept for undo included: nothing of it
+ * stays on the server, and the next read starts again from an empty document at revision 0.
+ */
+export function deletePeople(db: Db, owner: PeopleOwner): StoredPeople {
+  db.delete(peopleConfigs).where(where(owner)).run();
+  return { doc: emptyPeopleDoc(), revision: 0, canUndo: false };
+}

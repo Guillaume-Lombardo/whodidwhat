@@ -187,8 +187,9 @@ teams (0 to 20).
   in as someone else: the change is refused and the page reloads. A group or project access token signs in as its bot user, so every token of
   that bot user shares one configuration.
 - **Personal data:** the configuration holds git names and email addresses and is **not
-  purged** with the analyses (7 days): it stays until you delete its people and teams (or import
-  an empty file in *Replace* mode). Exporting it is an explicit action (*Export JSON*); the file
+  purged** with the analyses (7 days): it stays until you click *Delete all*, which erases the
+  whole configuration from the server (the copy kept for *Undo* included; deleting people one by
+  one, or importing an empty file in *Replace* mode, can still be undone, so it keeps that copy). Exporting it is an explicit action (*Export JSON*); the file
   holds the same personal data.
 
 ### JSON import and export
@@ -276,7 +277,7 @@ again gets a fresh analysis. People & teams configurations are not purged (see a
 | `BASE_PATH` | no | Sub-path behind a reverse proxy (see below). |
 | `WORKER_INTERNAL_SECRET` | for analyses | Shared with the worker, at least 32 characters (`openssl rand -base64 48`). Without it the web app runs, but analyses are disabled. Required by compose. |
 | `WORKER_URL` | no | Worker base URL, default `http://worker:8080` (the compose service). |
-| `WDW_DATA_DIR` | no | Directory of the shared volume holding `whodidwhat.sqlite` (the web app reads the analyses through a read-only connection and writes only the `people_configs` table), default `/data`. |
+| `WDW_DATA_DIR` | no | Directory of the shared volume holding `whodidwhat.sqlite` (the web app reads the analyses through a read-only connection; its second, writable connection is used only for the `people_configs` table, by convention in the code, not enforced by SQLite), default `/data`. |
 
 ## Configuration (worker)
 

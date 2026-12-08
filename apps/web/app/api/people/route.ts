@@ -14,7 +14,7 @@ import {
   seenIdentities,
   toState,
 } from '@/lib/people-api';
-import { changePeople, readPeople, undoPeople } from '@/lib/people-store';
+import { changePeople, deletePeople, readPeople, undoPeople } from '@/lib/people-store';
 
 export const dynamic = 'force-dynamic';
 
@@ -55,5 +55,18 @@ export const POST = withOriginCheck((request: Request): Promise<Response> =>
       peopleChange(() => changePeople(db, owner, revision, (doc) => applyPeopleOp(doc, op))),
       owner,
     );
+  }),
+);
+
+/**
+ * `DELETE {owner}`: erases the viewer's people & teams, the copy kept for undo included (it
+ * cannot be undone). Refused with 409 from a page of another user or instance.
+ */
+export const DELETE = withOriginCheck((request: Request): Promise<Response> =>
+  withGitLab(request, async (_client, session): Promise<PeopleState> => {
+    const body = await readJsonBody(request, 4 * 1024);
+    const owner = ownerOf(session);
+    checkOwner(owner, (body as { owner?: unknown } | null)?.owner);
+    return toState(deletePeople(peopleDatabase(), owner), owner);
   }),
 );
