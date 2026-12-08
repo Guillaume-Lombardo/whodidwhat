@@ -95,6 +95,7 @@ const CLI_IDENTITIES: Record<string, { author: string; email: string }> = {
 /** Bare repositories for the fake GitLab's projects (path = namespace/path.git). */
 export function createE2eRepos(dir: string): void {
   createBareRepo(dir, 'platform/api.git', 'main', apiHistory());
+  createBareRepo(dir, 'data/pipeline.git', 'main', apiHistory(28));
   createBareRepo(
     dir,
     'platform/tools/cli.git',

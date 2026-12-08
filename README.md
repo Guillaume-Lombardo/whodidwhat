@@ -74,6 +74,10 @@ whose `info/attributes` defines attributes: analyse a clean clone.
 ![Analysed projects (light)](docs/screenshots/home-light.png)
 ![Project picker (dark)](docs/screenshots/picker-dark.png)
 
+The same fictional data appears in [sign-in (light)](docs/screenshots/login-light.png),
+[sign-in (dark)](docs/screenshots/login-dark.png), [analysed projects (dark)](docs/screenshots/home-dark.png)
+and [project picker (light)](docs/screenshots/picker-light.png).
+
 - **Sign-in:** choose an allowed GitLab instance and paste a token (personal, group or project
   access token, classic or fine-grained) with `read_api` and `read_repository`. The token's user
   and rights are checked with `GET /user` and `GET /personal_access_tokens/self`; when that
@@ -101,7 +105,7 @@ whose `info/attributes` defines attributes: analyse a clean clone.
   (`?i=<instance>&p=<project id>:<branch>&p=...`). Each viewer opens the link with their own
   token. Links to another GitLab instance prompt the viewer to switch instances.
 - To **search**, type characters in order from a project or group name or full path.
-  For example, `wdw` matches `whodidwhat` and `g1/who` matches `g1lom/whodidwhat`.
+  For example, `pl/cl` matches `platform/tools/cli` in the project picker.
   Fuzzy search ignores case and accents, ranks matches and highlights matching characters.
   In *Groups*, search matches all loaded namespaces and the projects of expanded groups.
   The picker fetches up to 500 visible groups and 500 member projects per tab. Each expanded
@@ -346,9 +350,10 @@ notes that matter when deploying:
   served under a sub-path).
 - `pnpm test:e2e` builds the web app with `BASE_PATH=/whodidwhat` and the worker, and runs the
   Playwright suite (Chromium; `pnpm --filter @whodidwhat/web exec playwright install chromium`
-  once) against the same fake GitLab. `WDW_SCREENSHOTS_DIR=<dir>` also writes the light and dark
-  screenshots. The production builds carry no test mode: the fake GitLab is served over HTTPS with
-  a throwaway self-signed certificate and serves real bare repositories through
+  once) against the same fake GitLab. `WDW_SCREENSHOTS_DIR=<absolute dir>` also writes all 16
+  documentation screenshots using the fixtures in light and dark themes. The production builds
+  carry no test mode: the fake GitLab is served over HTTPS with a throwaway self-signed
+  certificate and serves real bare repositories through
   `git http-backend` (HTTP Basic with the token, like GitLab). The web app trusts that certificate
   through `NODE_EXTRA_CA_CERTS` and the worker through `WDW_GIT_CA_FILE` (the setting a GitLab
   behind a private CA needs), so the e2e run goes through the same HTTPS-only clone path as
