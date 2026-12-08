@@ -56,4 +56,19 @@ test.describe('combined dashboard', () => {
     await page.getByRole('radio', { name: 'Month' }).click();
     await expect(page.getByText('per month', { exact: true })).toBeVisible();
   });
+
+  test('keeps the theme chosen before hydration', async ({ page }) => {
+    // A hydration mismatch makes React render the whole document again, dropping `data-theme`.
+    const errors: string[] = [];
+    page.on('pageerror', (err) => errors.push(err.message));
+    await page.emulateMedia({ colorScheme: 'dark' });
+    await signIn(page);
+    for (let i = 0; i < 3; i++) {
+      await page.goto(`${BASE}/dashboard?p=101:main&p=102:main`);
+      await expect(page.getByRole('heading', { name: '2 projects combined' })).toBeVisible();
+      await page.waitForTimeout(500);
+      await expect(page.locator('html')).toHaveAttribute('data-theme', 'dark');
+    }
+    expect(errors).toEqual([]);
+  });
 });

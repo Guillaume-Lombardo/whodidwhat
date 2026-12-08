@@ -376,7 +376,9 @@ describe('cube cache', () => {
       expect(cachedCube(db, { ...row, sha: 'b'.repeat(40) }, now + 8 * 86_400_000)).not.toBe(other);
       // An analysis already past the retention is read but not kept.
       const old = { ...row, createdAt: now - 8 * 86_400_000 };
-      expect(cachedCube(db, old, now)).not.toBe(cachedCube(db, old, now));
+      const read = cachedCube(db, old, now);
+      // Seen from its own day it is not expired: a kept copy would be served here.
+      expect(cachedCube(db, old, old.createdAt)).not.toBe(read);
     } finally {
       clearCubeCache();
       db.$client.close();
