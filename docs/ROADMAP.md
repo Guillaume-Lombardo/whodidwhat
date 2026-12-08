@@ -15,4 +15,4 @@ Each lot is one pull request. Details and rules: [PLAN.md](PLAN.md).
 - [x] Lot 8 — UBI 10 base images for web, worker and engine tests.
 - [x] Lot 9 — Configurable analysis retention and purge schedule (or no purge).
 - [x] Lot 10 — Team hierarchy (sub-teams, roll-up by level, import/export v2).
-- [ ] Version 0.2.0.
+- [x] Version 0.2.0.

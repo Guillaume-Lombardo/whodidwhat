@@ -267,4 +267,4 @@ documented and versioned rules, not enterprise-critical. Repos < 10k commits eac
     at every level. Deleting a team moves its sub-teams to its parent. Import/export format
     version 2 (version 1 files still import).
 
-The version becomes 0.2.0 once lots 7–10 are merged.
+Lots 7–10 shipped as version 0.2.0.
