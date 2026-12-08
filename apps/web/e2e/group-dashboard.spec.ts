@@ -73,3 +73,67 @@ test.describe('combined dashboard', () => {
     expect(errors).toEqual([]);
   });
 });
+
+test('home opens analysed projects, a selected dashboard, and a group with its subgroups', async ({
+  page,
+}) => {
+  test.setTimeout(180_000);
+  await signIn(page, undefined, '', false);
+  // Make both analyses available even when this test runs on its own.
+  await page.goto(`${BASE}/dashboard?p=101:main&p=111:develop`);
+  const coverage = page.getByTestId('coverage');
+  await expect(coverage).toBeVisible();
+  const missing = page.getByRole('button', { name: /^Analyze missing/ });
+  if (await missing.isVisible()) await missing.click();
+  await expect(coverage).toContainText('2/2 projects in the charts', { timeout: 150_000 });
+
+  const dashboard = (path: string, branch: string) =>
+    page.getByRole('link', { name: `Open dashboard for ${path} (${branch})`, exact: true });
+  const home = async () => {
+    await page.goto(BASE);
+    await expect(dashboard('platform/api', 'main')).toBeVisible();
+  };
+  await home();
+  const toggle = page.getByRole('button', { name: 'Choose projects to analyse' });
+  await expect(toggle).toHaveAttribute('aria-expanded', 'false');
+  await expect(page.getByRole('tab', { name: 'Groups' })).toHaveCount(0);
+
+  await dashboard('platform/api', 'main').click();
+  await expect(page.getByRole('heading', { name: 'Platform / api' })).toBeVisible();
+  await expect(page.getByTestId('summary')).toBeVisible();
+
+  await home();
+  const search = page.getByRole('searchbox', { name: 'Search analysed projects' });
+  await search.fill('PL/CL');
+  await expect(dashboard('platform/api', 'main')).toHaveCount(0);
+  await expect(dashboard('platform/tools/cli', 'develop')).toBeVisible();
+  await expect(page.locator('mark').filter({ hasText: 'cl' }).first()).toBeVisible();
+  const selectAll = page.getByRole('checkbox', { name: 'Select all matching projects' });
+  await selectAll.click();
+  await expect(
+    page.getByRole('checkbox', { name: 'Select platform/tools/cli (develop)' }),
+  ).toBeChecked();
+  await search.clear();
+  await page.getByRole('checkbox', { name: 'Select platform/api (main)' }).click();
+  await page.getByRole('link', { name: 'Open combined dashboard' }).click();
+  await expect(coverage).toContainText('2/2 projects in the charts');
+
+  await home();
+  // Group links still include all readable projects when the display is filtered.
+  await search.fill('PL/AP');
+  await page.getByRole('link', { name: 'Open group dashboard for platform', exact: true }).click();
+  await expect(coverage).toContainText('2/2 projects in the charts');
+
+  await home();
+  await toggle.click();
+  await expect(toggle).toHaveAttribute('aria-expanded', 'true');
+  const tree = page.getByRole('tree', { name: 'Groups' });
+  await expect(tree).toBeVisible();
+  await page.getByRole('button', { name: 'Expand Platform', exact: true }).click();
+  await expect(tree.getByRole('button', { name: 'Expand Platform / Tools' })).toBeVisible();
+  await expect(page.getByRole('button', { name: 'Load more' })).toHaveCount(0);
+
+  await page.goto(`${BASE}?p=101:main`);
+  await expect(toggle).toHaveAttribute('aria-expanded', 'true');
+  await expect(page.getByRole('button', { name: 'Branch of Platform / api: main' })).toBeVisible();
+});

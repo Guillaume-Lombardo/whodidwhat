@@ -125,11 +125,24 @@ reclaims unused database pages. New clones are refused when free disk space drop
   Only line counts, commit metadata and author identities are kept.
 - File contents, file names from analysed repositories and commit messages are not stored.
 
-Who sees what: a dashboard or the *People & teams* list only ever shows data of branches the
-viewer's own GitLab token can read (checked with GitLab on every read; a check is reused for
-5 minutes, so access removed in GitLab can still show data for up to 5 minutes). Analyses are shared between viewers who can read the same branch; *People & teams*
+Dashboards, *Analysed projects* and *People & teams* only show data from
+branches the viewer's own GitLab token can read (the GitLab access check is reused for up to
+5 minutes). Analyses are shared between viewers who can read the same branch. *People & teams*
 are private to each GitLab user (every token of a group or project access token's bot user
 shares one).
+
+*Analysed projects* checks up to 200 distinct project and branch pairs with the most recent
+retained published analyses in the session's instance, six at a time, with a 15-second deadline.
+If the deadline is reached, the list only includes candidates whose checks finished in time.
+An older readable analysis may fall outside this window. GitLab project names
+and paths, analysed branches, dates and short commit IDs are returned only after access is
+confirmed. Links and counts use those same rows. The API emits no totals or truncation flag
+for the unchecked or unreadable candidates. A retained analysis of an older head can appear
+with *Update available*. Dashboards still independently verify access and require an analysis
+of the current head and rules. Purged analyses disappear from the list.
+The window is shared by the whole instance: a viewer who watches their own analyses drop out of
+it can infer roughly how many other branches were analysed since, never which ones. Project names
+and paths read for a viewer are reused for that viewer for up to 5 minutes, like access checks.
 
 **Export:** *Export JSON* on the *People & teams* page downloads the viewer's configuration (the
 same names and emails); it is only created on that explicit click. Administrators can back up

@@ -224,10 +224,11 @@ documented and versioned rules, not enterprise-critical. Repos < 10k commits eac
 
 ## 6. UX
 1. Login: instance (from allowlist) + token; detected scopes shown.
-2. Selection: searchable group/project tree (server-side search, pagination); group check selects its
-   projects; per project status; branch selector (default branch preselected). The selection lives
-   in the URL (`?p=<project id>:<branch>`, at most 200 projects) to be shared; each viewer re-reads
-   it with their own token.
+2. Home: analysed projects with single, selection and namespace dashboard links. The picker below
+   them browses groups and projects, supports fuzzy search and opens for shared selections. A group
+   check selects its projects. Each project shows its status and has a branch selector with the
+   default branch preselected. A shareable URL holds up to 200 projects
+   (`?i=<instance>&p=<project id>:<branch>`). Every viewer opens it with their own token.
 3. Dashboard: stacked area of surviving lines over time; group by person / team / language /
    project / parent group; cross filters; period zoom shared by both charts; summary table; churn
    chart below (time mode). Several projects: "Analyze selection" starts the missing ones within
@@ -268,3 +269,19 @@ documented and versioned rules, not enterprise-critical. Repos < 10k commits eac
     version 2 (version 1 files still import).
 
 Lots 7–10 shipped as version 0.2.0.
+
+
+### Version 0.3 (lot 11)
+
+11. **Analysed projects on the home page.** `GET /api/analyses/recent` checks up to the 200 most
+    recently analysed project and branch pairs for the signed-in instance. It uses six concurrent
+    checks, a 15-second deadline and the shared branch access cache. Only retained analyses with confirmed access are
+    returned, with the current GitLab project name and path, branch, publication date and short
+    commit. The list opens project dashboards and combines selected projects or an entire GitLab
+    namespace with its subgroups. Dashboard links keep one branch per project and use the existing
+    project count and URL length limits. A retained analysis of an older head is marked for update.
+    The picker opens on an empty home or when a shared selection is present.
+    Fuzzy matching runs locally for names and full paths with case and accent folding, subsequence
+    scoring and highlights. Member projects, visible groups and each expanded group's subgroups
+    and projects load in batches of at most 500, using GitLab pages of 100. Lists with further
+    results can also search GitLab and load another batch.

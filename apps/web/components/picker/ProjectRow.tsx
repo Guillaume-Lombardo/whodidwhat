@@ -1,17 +1,23 @@
 'use client';
 
+import type { FuzzyMatch } from '@/lib/fuzzy';
 import type { ProjectDto } from '@/lib/types';
 import { Badge, Checkbox } from '../ui';
+import { Highlighted } from './Highlighted';
 import type { PickerApi } from './Picker';
 
 export function ProjectRow({
   project,
   api,
   showNamespace,
+  nameMatch,
+  pathMatch,
 }: {
   project: ProjectDto;
   api: PickerApi;
   showNamespace: boolean;
+  nameMatch?: FuzzyMatch | null;
+  pathMatch?: FuzzyMatch | null;
 }) {
   const empty = project.defaultBranch === null;
   const selected = api.isSelected(project.id);
@@ -33,9 +39,13 @@ export function ProjectRow({
         />
       </svg>
       <div className="min-w-0 flex-1">
-        <div className="truncate text-sm">{project.name}</div>
+        <div className="truncate text-sm">
+          <Highlighted text={project.name} match={nameMatch} />
+        </div>
         {showNamespace && (
-          <div className="truncate text-xs text-zinc-500">{project.pathWithNamespace}</div>
+          <div className="truncate text-xs text-zinc-500">
+            <Highlighted text={project.pathWithNamespace} match={pathMatch} />
+          </div>
         )}
       </div>
       {project.archived && <Badge>Archived</Badge>}

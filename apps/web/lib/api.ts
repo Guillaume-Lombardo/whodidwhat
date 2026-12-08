@@ -49,11 +49,12 @@ export async function sessionFromRequest(
 /** A GitLab-backed route never waits longer than this (a shared selection makes ~2 calls per project). */
 export const ROUTE_DEADLINE_MS = 20_000;
 
-export function clientFor(session: SessionData): GitLabClient {
+export function clientFor(session: SessionData, signal?: AbortSignal): GitLabClient {
+  const deadline = AbortSignal.timeout(ROUTE_DEADLINE_MS);
   return new GitLabClient({
     baseUrl: session.instance,
     token: session.token,
-    signal: AbortSignal.timeout(ROUTE_DEADLINE_MS),
+    signal: signal ? AbortSignal.any([signal, deadline]) : deadline,
   });
 }
 
@@ -101,7 +102,7 @@ export async function withGitLab(
   const session = await sessionFromRequest(request, config);
   if (!session) return errorResponse(401, 'no_session', 'You are not signed in.');
   try {
-    return jsonResponse(await fn(clientFor(session), session));
+    return jsonResponse(await fn(clientFor(session, request.signal), session));
   } catch (err) {
     if (err instanceof GitLabError) return gitlabErrorResponse(err, config);
     // An access check GitLab answered 401: the token was revoked or expired, end the session.
@@ -140,9 +141,9 @@ export function positiveInt(value: string | null | undefined, name: string): num
   return Number(value);
 }
 
-export function pageParam(url: URL): number {
-  const value = url.searchParams.get('page');
-  return value === null ? 1 : Math.min(positiveInt(value, 'page'), 10_000);
+export function pageParam(url: URL, name = 'page'): number {
+  const value = url.searchParams.get(name);
+  return value === null ? 1 : Math.min(positiveInt(value, name), 10_000);
 }
 
 export function searchParam(url: URL): string {

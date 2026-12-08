@@ -53,18 +53,22 @@ test.describe('project picker', () => {
     await expect.poll(() => selectionParams(page)).toEqual(['201:main']);
   });
 
-  test('server-side search for groups and projects, with empty states', async ({ page }) => {
+  test('fuzzy search for groups and projects, with highlights and no pagination', async ({
+    page,
+  }) => {
     await signIn(page);
-    await page.getByLabel('Search groups').fill('too');
+    await page.getByLabel('Search groups').fill('PL/TLS');
     const tree = page.getByRole('tree', { name: 'Groups' });
     await expect(tree.getByText('platform/tools')).toBeVisible();
+    await expect(tree.locator('mark').filter({ hasText: '/t' })).toBeVisible();
     await expect(tree.getByText('Data', { exact: true })).toHaveCount(0);
     await page.getByLabel('Search groups').fill('zzz');
     await expect(page.getByText('No group matches “zzz”.')).toBeVisible();
 
     await page.getByRole('tab', { name: 'Your projects' }).click();
-    await page.getByLabel('Search projects').fill('dot');
+    await page.getByLabel('Search projects').fill('AL/DTF');
     await expect(page.getByText('alice/dotfiles')).toBeVisible();
+    await expect(page.getByRole('button', { name: 'Load more' })).toHaveCount(0);
     await page.getByRole('checkbox', { name: 'Select project Alice Martin / dotfiles' }).click();
     await expect.poll(() => selectionParams(page)).toEqual(['401:main']);
   });
@@ -136,4 +140,57 @@ test.describe('project picker', () => {
     await expect(page.getByText('evil.example')).toHaveCount(0);
     await expect(page.getByText('No project selected yet.')).toBeVisible();
   });
+});
+
+test('overflow uses GitLab search and continues only the large list in an expanded group', async ({
+  page,
+}) => {
+  const calls: { groups: string | null; projects: string | null; search: string | null }[] = [];
+  const project = (id: number, name: string) => ({
+    id,
+    name,
+    pathWithNamespace: `platform/${name}`,
+    nameWithNamespace: `Platform / ${name}`,
+    defaultBranch: 'main',
+    webUrl: null,
+    archived: false,
+  });
+  await page.route('**/api/gitlab/groups/10/children?*', (route) => {
+    const params = new URL(route.request().url()).searchParams;
+    const search = params.get('search');
+    const groups = params.get('groups');
+    const projects = params.get('projects');
+    calls.push({ groups, projects, search });
+    return route.fulfill({
+      json: {
+        groups: { items: [], nextPage: null },
+        projects: {
+          items: !search
+            ? Array.from({ length: 500 }, (_, i) => project(3000 + i, `seed-${String(i)}`))
+            : projects === '1'
+              ? [project(4001, 'extra-one')]
+              : [project(4002, 'extra-two')],
+          nextPage: projects === '1' ? 6 : null,
+        },
+      },
+    });
+  });
+  await signIn(page);
+  await page.getByRole('button', { name: 'Expand Platform', exact: true }).click();
+  await expect(
+    page.getByText('More than 500 subgroups or projects.', { exact: false }),
+  ).toBeVisible();
+  await page.getByLabel('Search groups').fill('extra');
+  await expect(
+    page.getByRole('checkbox', { name: 'Select project Platform / extra-one' }),
+  ).toBeVisible();
+  await page.getByRole('button', { name: 'Load more' }).click();
+  await expect(
+    page.getByRole('checkbox', { name: 'Select project Platform / extra-two' }),
+  ).toBeVisible();
+  expect(calls).toEqual([
+    { groups: '1', projects: '1', search: '' },
+    { groups: '0', projects: '1', search: 'extra' },
+    { groups: '0', projects: '6', search: 'extra' },
+  ]);
 });

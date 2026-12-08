@@ -1,7 +1,7 @@
 'use client';
 
 import Link from 'next/link';
-import { useEffect, useMemo, useState } from 'react';
+import { useEffect, useMemo, useRef, useState } from 'react';
 import { type SelectionEntry, selectionSearch } from '@/lib/selection';
 import type { ProjectDto } from '@/lib/types';
 import {
@@ -27,6 +27,7 @@ export function SelectionPanel({
   api,
   onClear,
   onSessionEnded,
+  onPublished,
 }: {
   instance: string;
   selection: SelectionEntry[];
@@ -37,6 +38,7 @@ export function SelectionPanel({
   api: PickerApi;
   onClear: () => void;
   onSessionEnded: () => void;
+  onPublished: () => void;
 }) {
   const [copied, setCopied] = useState(false);
   const count = selection.length;
@@ -52,6 +54,21 @@ export function SelectionPanel({
     [selection, projects, lookup],
   );
   const statuses = useAnalysisStatuses(instance, tracked, onSessionEnded);
+  const previous = useRef(new Map<string, string>());
+  useEffect(() => {
+    const observed = new Map<string, string>();
+    let published = false;
+    for (const { id, branch } of tracked) {
+      const status = statuses.get(id, branch);
+      if (!status) continue;
+      const key = `${String(id)}:${branch}`;
+      const state = previous.current.get(key);
+      if (state && state !== 'ready' && status.state === 'ready') published = true;
+      observed.set(key, status.state);
+    }
+    previous.current = observed;
+    if (published) onPublished();
+  }, [tracked, statuses, onPublished]);
   const bulk = useBulkLaunch(statuses, tracked);
   const { running, stop } = bulk;
   useEffect(() => {

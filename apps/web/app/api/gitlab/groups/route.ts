@@ -7,6 +7,10 @@ export const dynamic = 'force-dynamic';
 export function GET(request: Request): Promise<Response> {
   const url = new URL(request.url);
   return withGitLab(request, (client) =>
-    listGroups(client, { search: searchParam(url), page: pageParam(url) }),
+    listGroups(client, {
+      search: searchParam(url),
+      page: pageParam(url),
+      all: url.searchParams.get('all') === '1',
+    }),
   );
 }

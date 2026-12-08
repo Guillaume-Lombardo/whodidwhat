@@ -268,9 +268,9 @@ describe('session and GitLab routes', () => {
 
     const children = (await (
       await r.children.GET(get('/api/gitlab/groups/10/children', cookie), params('10'))
-    ).json()) as { groups: { name: string }[]; projects: { name: string }[] };
-    expect(children.groups.map((g) => g.name)).toEqual(['Infra', 'Tools']);
-    expect(children.projects.map((p) => p.name)).toEqual(['api', 'web']);
+    ).json()) as { groups: { items: { name: string }[] }; projects: { items: { name: string }[] } };
+    expect(children.groups.items.map((g) => g.name)).toEqual(['Infra', 'Tools']);
+    expect(children.projects.items.map((p) => p.name)).toEqual(['api', 'web']);
 
     const all = (await (
       await r.groupProjects.GET(get('/api/gitlab/groups/10/projects', cookie), params('10'))
