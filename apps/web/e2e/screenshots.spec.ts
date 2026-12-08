@@ -46,7 +46,11 @@ for (const scheme of ['light', 'dark'] as const) {
     test.skip(!dir, 'WDW_SCREENSHOTS_DIR not set');
     test.setTimeout(180_000);
     const shot = (name: string, fullPage = false) =>
-      page.screenshot({ path: join(dir ?? '', `${name}-${scheme}.png`), fullPage });
+      page.screenshot({
+        path: join(dir ?? '', `${name}-${scheme}.png`),
+        fullPage,
+        animations: 'disabled',
+      });
     const chart = page.getByRole('img', { name: /Stacked area chart/ }).locator('canvas');
     const summary = page.getByTestId('summary');
     const toggle = page.getByRole('button', { name: 'Choose projects to analyse' });
@@ -56,6 +60,7 @@ for (const scheme of ['light', 'dark'] as const) {
     await page.goto(BASE);
     await expect(page.getByRole('heading', { name: 'Sign in with a GitLab token' })).toBeVisible();
     await expect(page.getByLabel('Access token')).toBeEmpty();
+    await expect(page.getByRole('button', { name: 'Sign in' })).toBeEnabled();
     await shot('login');
 
     // Publish the demo analyses even when this spec runs by itself.
