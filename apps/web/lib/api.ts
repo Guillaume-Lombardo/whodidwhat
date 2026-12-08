@@ -1,0 +1,122 @@
+import { basePath } from './base-path';
+import { type AppConfig, getConfig } from './config';
+import { GitLabClient, GitLabError } from './gitlab/client';
+import {
+  type CookieOptions,
+  clearSessionCookieHeader,
+  readCookie,
+  SESSION_COOKIE,
+  type SessionData,
+  unsealSession,
+} from './session';
+
+/** Helpers shared by the API route handlers. */
+
+export const NO_STORE = { 'Cache-Control': 'no-store' } as const;
+
+export function jsonResponse(body: unknown, status = 200, headers: HeadersInit = {}): Response {
+  const h = new Headers(headers);
+  h.set('Cache-Control', 'no-store');
+  return Response.json(body, { status, headers: h });
+}
+
+export function errorResponse(
+  status: number,
+  code: string,
+  message: string,
+  headers: HeadersInit = {},
+): Response {
+  return jsonResponse({ error: { code, message } }, status, headers);
+}
+
+export function cookieOptions(config: AppConfig): CookieOptions {
+  return { basePath, secure: !config.allowHttp };
+}
+
+/** The session of a request, or null; a session for an instance no longer allowed is ignored. */
+export async function sessionFromRequest(
+  request: Request,
+  config: AppConfig,
+): Promise<SessionData | null> {
+  const session = await unsealSession(
+    readCookie(request.headers.get('cookie'), SESSION_COOKIE),
+    config.sessionKey,
+  );
+  if (!session || !config.allowedInstances.includes(session.instance)) return null;
+  return session;
+}
+
+export function clientFor(session: SessionData): GitLabClient {
+  return new GitLabClient({ baseUrl: session.instance, token: session.token });
+}
+
+const GITLAB_STATUS: Record<GitLabError['code'], number> = {
+  unauthorized: 401,
+  forbidden: 403,
+  not_found: 404,
+  redirect: 502,
+  timeout: 504,
+  unreachable: 502,
+  rate_limited: 503,
+  server_error: 502,
+  bad_response: 502,
+};
+
+/** Normalized GitLab error → JSON response (messages never contain the token). */
+export function gitlabErrorResponse(err: GitLabError, config: AppConfig): Response {
+  if (err.code === 'unauthorized') {
+    // The token was revoked or expired: end the session.
+    return errorResponse(401, 'token_rejected', 'GitLab rejected your token. Sign in again.', {
+      'Set-Cookie': clearSessionCookieHeader(cookieOptions(config)),
+    });
+  }
+  return errorResponse(GITLAB_STATUS[err.code], `gitlab_${err.code}`, err.message);
+}
+
+export function configErrorResponse(): Response {
+  return errorResponse(500, 'server_misconfigured', 'The server configuration is invalid.');
+}
+
+/**
+ * Runs a read-only GitLab call for the signed-in user. No session → 401; GitLab errors are
+ * normalized; unexpected errors become a generic 500 (details never reach the browser).
+ */
+export async function withGitLab(
+  request: Request,
+  fn: (client: GitLabClient, session: SessionData) => Promise<unknown>,
+): Promise<Response> {
+  let config: AppConfig;
+  try {
+    config = getConfig();
+  } catch {
+    return configErrorResponse();
+  }
+  const session = await sessionFromRequest(request, config);
+  if (!session) return errorResponse(401, 'no_session', 'You are not signed in.');
+  try {
+    return jsonResponse(await fn(clientFor(session), session));
+  } catch (err) {
+    if (err instanceof GitLabError) return gitlabErrorResponse(err, config);
+    if (err instanceof BadRequest) return errorResponse(400, 'bad_request', err.message);
+    console.error('whodidwhat: unexpected error in a GitLab route:', (err as Error).name);
+    return errorResponse(500, 'internal_error', 'Unexpected server error.');
+  }
+}
+
+export class BadRequest extends Error {}
+
+export function positiveInt(value: string | null | undefined, name: string): number {
+  if (!value || !/^[1-9]\d{0,15}$/.test(value) || !Number.isSafeInteger(Number(value))) {
+    throw new BadRequest(`${name} must be a positive integer.`);
+  }
+  return Number(value);
+}
+
+export function pageParam(url: URL): number {
+  const value = url.searchParams.get('page');
+  return value === null ? 1 : Math.min(positiveInt(value, 'page'), 10_000);
+}
+
+export function searchParam(url: URL): string {
+  return (url.searchParams.get('search') ?? '').trim().slice(0, 100);
+}

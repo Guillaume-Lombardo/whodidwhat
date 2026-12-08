@@ -41,6 +41,14 @@ services:
     environment:
       # Sub-path behind a reverse proxy, e.g. /whodidwhat (empty = served at the root).
       BASE_PATH: ${BASE_PATH:-}
+      # Session cookie key: random, at least 32 characters (e.g. openssl rand -base64 48).
+      SESSION_SECRET: ${SESSION_SECRET:?SESSION_SECRET must be set (openssl rand -base64 48)}
+      # GitLab instance preselected at sign-in, e.g. https://gitlab.example.com (sub-path allowed).
+      GITLAB_DEFAULT_URL: ${GITLAB_DEFAULT_URL:?GITLAB_DEFAULT_URL must be set}
+      # Instances users may sign in to (hosts or base URLs); default: GITLAB_DEFAULT_URL only.
+      GITLAB_ALLOWED_HOSTS: ${GITLAB_ALLOWED_HOSTS:-}
+      # Development only: accept http:// instances and drop the cookie Secure attribute.
+      WDW_DEV_ALLOW_HTTP: ${WDW_DEV_ALLOW_HTTP:-false}
       WDW_DATA_DIR: /data
       WORKER_URL: http://worker:8080
     ports:

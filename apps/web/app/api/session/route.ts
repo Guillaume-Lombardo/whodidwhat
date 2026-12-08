@@ -1,0 +1,109 @@
+import {
+  configErrorResponse,
+  cookieOptions,
+  errorResponse,
+  jsonResponse,
+  sessionFromRequest,
+} from '@/lib/api';
+import { type AppConfig, getConfig } from '@/lib/config';
+import { GitLabClient, GitLabError } from '@/lib/gitlab/client';
+import { inspectToken, TokenRejected } from '@/lib/gitlab/token';
+import { InstanceError, resolveInstance } from '@/lib/instance';
+import { withOriginCheck } from '@/lib/origin';
+import {
+  clearSessionCookieHeader,
+  sealSession,
+  sessionCookieHeader,
+  toPublicSession,
+} from '@/lib/session';
+
+export const dynamic = 'force-dynamic';
+
+const MAX_BODY_BYTES = 4096;
+/** Printable ASCII without spaces: every GitLab token format. */
+const TOKEN_FORMAT = /^[\x21-\x7e]{8,512}$/;
+
+function config(): AppConfig | Response {
+  try {
+    return getConfig();
+  } catch {
+    return configErrorResponse();
+  }
+}
+
+/** Current session (without the token). */
+export async function GET(request: Request): Promise<Response> {
+  const cfg = config();
+  if (cfg instanceof Response) return cfg;
+  const session = await sessionFromRequest(request, cfg);
+  if (!session) return errorResponse(401, 'no_session', 'You are not signed in.');
+  return jsonResponse(toPublicSession(session));
+}
+
+async function readBody(request: Request): Promise<{ instance?: unknown; token?: unknown } | null> {
+  const text = await request.text();
+  if (text.length > MAX_BODY_BYTES) return null;
+  try {
+    const body: unknown = JSON.parse(text);
+    return typeof body === 'object' && body !== null ? body : null;
+  } catch {
+    return null;
+  }
+}
+
+/** Sign in: allowed instance + token with read_api and read_repository. */
+export const POST = withOriginCheck(async (request: Request): Promise<Response> => {
+  const cfg = config();
+  if (cfg instanceof Response) return cfg;
+  if (!(request.headers.get('content-type') ?? '').startsWith('application/json')) {
+    return errorResponse(415, 'bad_request', 'Expected a JSON body.');
+  }
+  const body = await readBody(request);
+  if (!body) return errorResponse(400, 'bad_request', 'Malformed request.');
+
+  let instance: string;
+  try {
+    const raw = typeof body.instance === 'string' ? body.instance : cfg.defaultInstance;
+    instance = resolveInstance(raw, cfg.allowedInstances, cfg.allowHttp);
+  } catch (err) {
+    if (err instanceof InstanceError) return errorResponse(400, err.code, err.message);
+    throw err;
+  }
+  const token = typeof body.token === 'string' ? body.token.trim() : '';
+  if (!TOKEN_FORMAT.test(token)) {
+    return errorResponse(400, 'invalid_token_format', 'Paste a GitLab access token.');
+  }
+
+  try {
+    const info = await inspectToken(new GitLabClient({ baseUrl: instance, token }));
+    const session = { instance, token, user: info.user, rights: info.rights };
+    const sealed = await sealSession(session, cfg.sessionKey);
+    return jsonResponse(toPublicSession(session), 200, {
+      'Set-Cookie': sessionCookieHeader(sealed, cookieOptions(cfg)),
+    });
+  } catch (err) {
+    if (err instanceof TokenRejected) {
+      return errorResponse(err.code === 'invalid_token' ? 401 : 403, err.code, err.message);
+    }
+    if (err instanceof GitLabError) {
+      return errorResponse(502, `gitlab_${err.code}`, err.message);
+    }
+    console.error('whodidwhat: unexpected error during sign-in:', (err as Error).name);
+    return errorResponse(500, 'internal_error', 'Unexpected server error.');
+  }
+});
+
+/** Sign out. */
+export const DELETE = withOriginCheck((): Promise<Response> => {
+  const cfg = config();
+  if (cfg instanceof Response) return Promise.resolve(cfg);
+  return Promise.resolve(
+    new Response(null, {
+      status: 204,
+      headers: {
+        'Cache-Control': 'no-store',
+        'Set-Cookie': clearSessionCookieHeader(cookieOptions(cfg)),
+      },
+    }),
+  );
+});

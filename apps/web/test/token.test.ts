@@ -1,0 +1,83 @@
+import { afterAll, beforeAll, describe, expect, it } from 'vitest';
+import { GitLabClient } from '../lib/gitlab/client';
+import { inspectToken, TokenRejected } from '../lib/gitlab/token';
+import { type FakeGitLab, startFakeGitLab } from './support/fake-gitlab';
+
+let fake: FakeGitLab;
+beforeAll(async () => {
+  fake = await startFakeGitLab();
+});
+afterAll(() => fake.close());
+
+const inspect = (token: string) => inspectToken(new GitLabClient({ baseUrl: fake.url, token }));
+
+async function rejection(token: string): Promise<TokenRejected> {
+  try {
+    await inspect(token);
+  } catch (err) {
+    if (err instanceof TokenRejected) return err;
+    throw err;
+  }
+  throw new Error('expected a rejection');
+}
+
+describe('inspectToken', () => {
+  it('accepts read_api + read_repository from the self endpoint', async () => {
+    const info = await inspect('glpat-good-token-0001');
+    expect(info.user).toMatchObject({ id: 1, username: 'alice', bot: false });
+    expect(info.rights).toEqual({
+      source: 'token_self',
+      scopes: ['read_api', 'read_repository'],
+      readApi: true,
+      readRepository: true,
+      expiresAt: '2027-01-31',
+    });
+  });
+
+  it('accepts the api scope', async () => {
+    expect((await inspect('glpat-api-token-00001')).rights).toMatchObject({
+      readApi: true,
+      readRepository: true,
+    });
+  });
+
+  it('accepts a group/project access token (bot user)', async () => {
+    expect((await inspect('glpat-project-bot-tok')).user.bot).toBe(true);
+  });
+
+  it('refuses a token without read_repository and says so', async () => {
+    const err = await rejection('glpat-no-repo-token-1');
+    expect(err.code).toBe('missing_scope');
+    expect(err.missing).toEqual(['read_repository']);
+    expect(err.message).toMatch(/missing the read_repository \(to download the code\) scope/);
+  });
+
+  it('refuses a read_user token: no API read, no code download', async () => {
+    const err = await rejection('glpat-read-user-only1');
+    expect(err.missing).toEqual(['read_api', 'read_repository']);
+    expect(err.message).toMatch(/read_api .* and read_repository .* scopes/);
+  });
+
+  it('refuses a token without API access', async () => {
+    const err = await rejection('glpat-repo-only-token');
+    expect(err.missing).toEqual(['read_api']);
+  });
+
+  it('refuses invalid and inactive tokens', async () => {
+    expect((await rejection('glpat-does-not-exist')).code).toBe('invalid_token');
+    expect((await rejection('glpat-revoked-token-1')).code).toBe('invalid_token');
+  });
+
+  it('falls back to probing when the self endpoint is unavailable (fine-grained tokens)', async () => {
+    const info = await inspect('glpat-fine-grained-ok');
+    expect(info.rights).toEqual({
+      source: 'probe',
+      scopes: [],
+      readApi: true,
+      readRepository: true,
+      expiresAt: null,
+    });
+    const err = await rejection('glpat-fine-grained-no');
+    expect(err.missing).toEqual(['read_repository']);
+  });
+});
