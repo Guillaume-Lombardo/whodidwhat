@@ -221,7 +221,9 @@ export function PeopleScreen() {
   const peopleSelected = chosen.length - looseSelected;
 
   return (
-    <div className="space-y-5">
+    // Keyed by owner: every open form (new team, rename, import) is dropped when the view reloads
+    // for another user or instance.
+    <div key={v.owner} className="space-y-5">
       <div className="flex flex-wrap items-start gap-3">
         <div className="min-w-0 flex-1">
           <h1 className="text-xl font-semibold tracking-tight">People &amp; teams</h1>
@@ -247,7 +249,6 @@ export function PeopleScreen() {
           </Button>
           <ExportButton />
           <ImportForm
-            key={v.owner}
             owner={v.owner}
             revision={v.revision}
             onDone={(state, report) =>
