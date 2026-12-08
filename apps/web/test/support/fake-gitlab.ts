@@ -300,12 +300,8 @@ function handle(
     const colon = decoded.indexOf(':');
     const token = TOKENS[decoded.slice(colon + 1)];
     const project = PROJECTS.find((p) => `${p.namespace}/${p.path}` === git[1]);
-    // Another username would be tried as a password login first: the app must send the token's.
-    if (
-      !token ||
-      token.active === false ||
-      decoded.slice(0, colon) !== USERS[token.user]?.username
-    ) {
+    // Like GitLab, a token is accepted with any non-empty username.
+    if (!token || token.active === false || colon < 1) {
       res.writeHead(401, { 'WWW-Authenticate': 'Basic realm="GitLab"' });
       return res.end();
     }

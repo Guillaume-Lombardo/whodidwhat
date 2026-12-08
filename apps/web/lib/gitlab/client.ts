@@ -52,6 +52,8 @@ const CODE_DOWNLOAD_CACHE_SIZE = 1000;
 /** Per-process key: cache entries are keyed by an HMAC, never by the token itself. */
 const CACHE_KEY = randomBytes(32);
 const codeDownloadCache = new Map<string, { value: boolean | null; expires: number }>();
+/** Probes in flight, shared by concurrent callers so one answer costs one git request. */
+const codeDownloadInFlight = new Map<string, Promise<boolean | null>>();
 const MAX_PER_PAGE = 100;
 
 function statusError(response: Response): GitLabError {
@@ -174,7 +176,14 @@ export class GitLabClient {
   async #json(response: Response): Promise<unknown> {
     try {
       return (await response.json()) as unknown;
-    } catch {
+    } catch (err) {
+      // The body is read under the same signals as the request.
+      if (
+        this.#deadline?.aborted ||
+        (err instanceof Error && (err.name === 'TimeoutError' || err.name === 'AbortError'))
+      ) {
+        throw new GitLabError('timeout', 'The GitLab instance is too slow: try again later.');
+      }
       throw new GitLabError('bad_response', 'GitLab returned a response that is not JSON.');
     }
   }
@@ -227,10 +236,10 @@ export class GitLabClient {
    * clients only with a token holding a code scope; the token itself is known valid). null =
    * inconclusive, including 403/404: a refusal for this project (role, protocol restricted to
    * SSH, IP restriction...) says nothing about the token's scopes.
-   * `username` is the token's user (from `/user`): with any other name GitLab would first try it
-   * as a password login (lockout of that account, LDAP bind with the token).
-   * Answers are cached a few minutes: every refused attempt counts against the instance's git
-   * authentication ban (Rack::Attack) for this server's IP.
+   * Sent as the token's user (`username` from `/user`, as GitLab documents for git over HTTPS),
+   * never as a fixed account name.
+   * Answers are cached a few minutes and concurrent probes are shared: every refused attempt
+   * counts against the instance's git authentication ban (Rack::Attack) for this server's IP.
    */
   async canDownloadCode(projectPath: string, username: string): Promise<boolean | null> {
     if (!/^[\w.-]+(?:\/[\w.-]+)+$/.test(projectPath) || projectPath.includes('..')) return null;
@@ -243,6 +252,26 @@ export class GitLabClient {
     if (cached && cached.expires > now) return cached.value;
     codeDownloadCache.delete(key);
 
+    let probe = codeDownloadInFlight.get(key);
+    if (!probe) {
+      probe = this.#probeCode(projectPath, username, key).finally(() =>
+        codeDownloadInFlight.delete(key),
+      );
+      codeDownloadInFlight.set(key, probe);
+    }
+    // A caller joining a probe still stops at its own deadline.
+    const deadline = this.#deadline;
+    if (!deadline) return probe;
+    if (deadline.aborted) return null;
+    return Promise.race([
+      probe,
+      new Promise<null>((resolve) => {
+        deadline.addEventListener('abort', () => resolve(null), { once: true });
+      }),
+    ]);
+  }
+
+  async #probeCode(projectPath: string, username: string, key: string): Promise<boolean | null> {
     const url = new URL(`${this.baseUrl}/${projectPath}.git/info/refs`);
     url.searchParams.set('service', 'git-upload-pack');
     const basic = Buffer.from(`${username}:${this.#token}`).toString('base64');
@@ -261,7 +290,7 @@ export class GitLabClient {
       const oldest = codeDownloadCache.keys().next();
       if (!oldest.done) codeDownloadCache.delete(oldest.value);
     }
-    codeDownloadCache.set(key, { value, expires: now + CODE_DOWNLOAD_CACHE_MS });
+    codeDownloadCache.set(key, { value, expires: Date.now() + CODE_DOWNLOAD_CACHE_MS });
     return value;
   }
 }

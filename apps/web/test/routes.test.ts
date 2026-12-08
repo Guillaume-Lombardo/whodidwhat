@@ -141,14 +141,17 @@ describe('POST /api/session (sign in)', () => {
 
   it('limits sign-in attempts per client, then globally (429)', async () => {
     setEnv({ WDW_TRUSTED_PROXY_HOPS: '1' });
-    // Cheap attempts (malformed token): the limit is checked before anything else.
+    const xff = (ip: string) => ({ ...ORIGIN, 'x-forwarded-for': `198.51.100.9, ${ip}` });
     const attempt = (ip: string) =>
-      login(
-        { instance: fake.url, token: 'x' },
-        { ...ORIGIN, 'x-forwarded-for': `198.51.100.9, ${ip}` },
+      login({ instance: fake.url, token: 'glpat-not-a-real-token' }, xff(ip));
+    // Malformed requests never reach GitLab and are not counted.
+    for (let i = 0; i < GLOBAL_LIMIT + 5; i++) {
+      expect((await login({ instance: fake.url, token: 'x' }, xff('203.0.113.1'))).status).toBe(
+        400,
       );
+    }
     for (let i = 0; i < PER_CLIENT_LIMIT; i++)
-      expect((await attempt('203.0.113.1')).status).toBe(400);
+      expect((await attempt('203.0.113.1')).status).toBe(401);
     const limited = await attempt('203.0.113.1');
     expect(limited.status).toBe(429);
     expect(limited.headers.get('retry-after')).toMatch(/^\d+$/);
@@ -156,19 +159,20 @@ describe('POST /api/session (sign in)', () => {
       /^Too many sign-in attempts\. Try again in \d+ s\.$/,
     );
     // Another client still may, until the global budget is spent.
-    let n = PER_CLIENT_LIMIT;
-    while (n < GLOBAL_LIMIT) {
-      expect((await attempt(`203.0.113.${String(100 + n)}`)).status).toBe(400);
-      n += 1;
+    for (let n = PER_CLIENT_LIMIT; n < GLOBAL_LIMIT; n++) {
+      expect((await attempt(`203.0.113.${String(100 + n)}`)).status).toBe(401);
     }
     expect((await attempt('203.0.113.250')).status).toBe(429);
   });
 
   it('does not trust X-Forwarded-For without a trusted proxy', async () => {
     const attempt = (ip: string) =>
-      login({ instance: fake.url, token: 'x' }, { ...ORIGIN, 'x-forwarded-for': ip });
+      login(
+        { instance: fake.url, token: 'glpat-not-a-real-token' },
+        { ...ORIGIN, 'x-forwarded-for': ip },
+      );
     for (let i = 0; i < PER_CLIENT_LIMIT; i++) {
-      expect((await attempt(`203.0.113.${String(i)}`)).status).toBe(400);
+      expect((await attempt(`203.0.113.${String(i)}`)).status).toBe(401);
     }
     // Forged addresses do not buy new attempts.
     expect((await attempt('203.0.113.99')).status).toBe(429);

@@ -80,15 +80,6 @@ async function readBody(request: Request): Promise<{ instance?: unknown; token?:
 export const POST = withOriginCheck(async (request: Request): Promise<Response> => {
   const cfg = config();
   if (cfg instanceof Response) return cfg;
-  const wait = takeSignInAttempt(clientKey(request, cfg.trustedProxyHops));
-  if (wait !== null) {
-    return errorResponse(
-      429,
-      'rate_limited',
-      `Too many sign-in attempts. Try again in ${String(wait)} s.`,
-      { 'Retry-After': String(wait) },
-    );
-  }
   if (!(request.headers.get('content-type') ?? '').startsWith('application/json')) {
     return errorResponse(415, 'bad_request', 'Expected a JSON body.');
   }
@@ -112,6 +103,17 @@ export const POST = withOriginCheck(async (request: Request): Promise<Response> 
   const token = typeof body.token === 'string' ? body.token.trim() : '';
   if (!TOKEN_FORMAT.test(token)) {
     return errorResponse(400, 'invalid_token_format', 'Paste a GitLab access token.');
+  }
+
+  // Counted once the request is valid, right before GitLab is called: only calls to GitLab cost.
+  const wait = takeSignInAttempt(clientKey(request, cfg.trustedProxyHops));
+  if (wait !== null) {
+    return errorResponse(
+      429,
+      'rate_limited',
+      `Too many sign-in attempts. Try again in ${String(wait)} s.`,
+      { 'Retry-After': String(wait) },
+    );
   }
 
   try {

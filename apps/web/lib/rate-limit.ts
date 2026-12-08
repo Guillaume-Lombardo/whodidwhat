@@ -44,9 +44,12 @@ function hit(window: Window, limit: number, now: number): Window | number {
 /** Counts one attempt; returns the seconds to wait when a limit is reached, else null. */
 export function takeSignInAttempt(key: string, now = Date.now()): number | null {
   const g = hit(global, GLOBAL_LIMIT, now);
-  if (typeof g === 'number') return Math.ceil(g / 1000);
   const c = hit(clients.get(key) ?? { count: 0, resetAt: 0 }, PER_CLIENT_LIMIT, now);
-  if (typeof c === 'number') return Math.ceil(c / 1000);
+  if (typeof g === 'number' || typeof c === 'number') {
+    // Both budgets may be spent: announce the longer wait.
+    const wait = Math.max(typeof g === 'number' ? g : 0, typeof c === 'number' ? c : 0);
+    return Math.ceil(wait / 1000);
+  }
   global = g;
   if (clients.size >= MAX_CLIENTS) {
     for (const [k, w] of clients) if (w.resetAt <= now) clients.delete(k);

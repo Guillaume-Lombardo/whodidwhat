@@ -93,7 +93,7 @@ whose `info/attributes` defines attributes: analyse a clean clone.
 | `GITLAB_ALLOWED_HOSTS` | no | Instances users may sign in to, comma or space separated hosts or base URLs. Default: `GITLAB_DEFAULT_URL` only; when set it must contain it. |
 | `WDW_ALLOW_HTTP_GITLAB` | no | `true` for tests and local development only: accepts `http://` GitLab instances. Default `false` (HTTPS only). |
 | `WDW_INSECURE_COOKIE` | no | `true` for local development over `http://` only: drops the session cookie `Secure` attribute. Default `false`. |
-| `WDW_TRUSTED_PROXY_HOPS` | no | Number of reverse proxies in front of the app that append to `X-Forwarded-For` (default `0`). Used to tell clients apart for the sign-in rate limit; with `0` the header is ignored (client-controlled) and all clients share one budget. |
+| `WDW_TRUSTED_PROXY_HOPS` | no | Number of reverse proxies in front of the app that append to `X-Forwarded-For` (default `0`). Used to tell clients apart for the sign-in rate limit; with `0` the header is ignored (client-controlled) and all clients share one budget. When set, only the proxies may reach the web port (`WDW_WEB_BIND=127.0.0.1` with a local proxy, or a firewall), otherwise a client connecting directly chooses its own address. |
 | `BASE_PATH` | no | Sub-path behind a reverse proxy (see below). |
 
 Behind a reverse proxy, forward `Host` (or `X-Forwarded-Host`) and `X-Forwarded-Proto`: the
@@ -159,7 +159,8 @@ which browsers treat as secure.
 
 Variables: the web configuration above (`SESSION_SECRET` and `GITLAB_DEFAULT_URL` are required by
 compose), `BASE_PATH` (sub-path behind a reverse proxy, read at container start; empty or
-`/segment(/segment)*` with `[A-Za-z0-9._-]`), `WDW_WEB_PORT` (host port, default 3000), `WDW_UID` /
+`/segment(/segment)*` with `[A-Za-z0-9._-]`), `WDW_WEB_PORT` (host port, default 3000), `WDW_WEB_BIND` (host
+interface of that port, default `0.0.0.0`; `127.0.0.1` when the reverse proxy runs on the same host), `WDW_UID` /
 `WDW_GID` (UID/GID of both containers, default 10001). Both services use the `data` volume mounted
 at `/data`; the web service starts once the worker is healthy.
 

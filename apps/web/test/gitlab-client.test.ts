@@ -8,6 +8,8 @@ const TOKEN = 'glpat-good-token-0001';
 let fake: FakeGitLab;
 let hang: Server;
 let hangUrl: string;
+let slowBody: Server;
+let slowBodyUrl: string;
 
 beforeAll(async () => {
   fake = await startFakeGitLab();
@@ -16,11 +18,20 @@ beforeAll(async () => {
   });
   await new Promise<void>((r) => hang.listen(0, '127.0.0.1', r));
   hangUrl = `http://127.0.0.1:${String((hang.address() as AddressInfo).port)}`;
+  slowBody = createServer((_req, res) => {
+    // Headers at once, then a body that never ends.
+    res.writeHead(200, { 'Content-Type': 'application/json' });
+    res.write('{"id":');
+  });
+  await new Promise<void>((r) => slowBody.listen(0, '127.0.0.1', r));
+  slowBodyUrl = `http://127.0.0.1:${String((slowBody.address() as AddressInfo).port)}`;
 });
 afterAll(async () => {
   await fake.close();
   hang.closeAllConnections();
   await new Promise((r) => hang.close(r));
+  slowBody.closeAllConnections();
+  await new Promise((r) => slowBody.close(r));
 });
 
 async function failure(promise: Promise<unknown>): Promise<GitLabError> {
@@ -105,8 +116,6 @@ describe('GitLabClient', () => {
     expect(await ok.canDownloadCode('platform/api', 'alice')).toBe(true);
     const auth = fake.requests.at(-1)?.authorization ?? '';
     expect(Buffer.from(auth.replace(/^Basic /, ''), 'base64').toString()).toBe(`alice:${TOKEN}`);
-    // The fake, like a password login, refuses another username.
-    expect(await ok.canDownloadCode('platform/api', 'whodidwhat')).toBe(false);
     const no = new GitLabClient({ baseUrl: fake.url, token: 'glpat-no-repo-token-1' });
     expect(await no.canDownloadCode('platform/api', 'alice')).toBe(false);
     expect(await ok.canDownloadCode('../etc/passwd', 'alice')).toBeNull();
@@ -136,5 +145,28 @@ describe('GitLabClient', () => {
     expect(Date.now() - started).toBeLessThan(2000);
     // Later calls fail at once.
     expect((await failure(client.get('/groups'))).code).toBe('timeout');
+  });
+
+  it('reports a body cut by the deadline or the request timeout as a timeout', async () => {
+    const deadline = new GitLabClient({
+      baseUrl: slowBodyUrl,
+      token: TOKEN,
+      timeoutMs: 10_000,
+      signal: AbortSignal.timeout(200),
+    });
+    expect((await failure(deadline.get('/user'))).code).toBe('timeout');
+    const slow = new GitLabClient({ baseUrl: slowBodyUrl, token: TOKEN, timeoutMs: 200 });
+    expect((await failure(slow.get('/user'))).code).toBe('timeout');
+  });
+
+  it('shares a code download probe between concurrent callers', async () => {
+    const client = new GitLabClient({ baseUrl: fake.url, token: 'glpat-fine-grained-ok' });
+    const before = fake.requests.length;
+    const answers = await Promise.all([
+      client.canDownloadCode('data/pipeline', 'alice'),
+      client.canDownloadCode('data/pipeline', 'alice'),
+    ]);
+    expect(answers).toEqual([true, true]);
+    expect(fake.requests.length - before).toBe(1);
   });
 });

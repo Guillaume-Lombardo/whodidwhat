@@ -52,11 +52,13 @@ services:
       # Local development over http only: drop the session cookie Secure attribute.
       WDW_INSECURE_COOKIE: ${WDW_INSECURE_COOKIE:-false}
       # Reverse proxies in front of the app that append to X-Forwarded-For (sign-in rate limit).
+      # When > 0, only those proxies may reach the web port (WDW_WEB_BIND=127.0.0.1 or a firewall):
+      # a client reaching it directly would choose its own X-Forwarded-For.
       WDW_TRUSTED_PROXY_HOPS: ${WDW_TRUSTED_PROXY_HOPS:-0}
       WDW_DATA_DIR: /data
       WORKER_URL: http://worker:8080
     ports:
-      - '${WDW_WEB_PORT:-3000}:3000'
+      - '${WDW_WEB_BIND:-0.0.0.0}:${WDW_WEB_PORT:-3000}:3000'
     volumes:
       - data:/data
     depends_on:
