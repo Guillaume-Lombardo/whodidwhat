@@ -1,67 +1,144 @@
 import { join } from 'node:path';
 import { BASE, expect, signIn, test } from './helpers';
 
-/** Screenshots for documentation and reviews: `WDW_SCREENSHOTS_DIR=<dir> pnpm test:e2e`. */
+/** Screenshots for documentation and reviews: `WDW_SCREENSHOTS_DIR=<absolute dir> pnpm test:e2e`. */
 const dir = process.env.WDW_SCREENSHOTS_DIR;
+const combined = `${BASE}/dashboard?p=101:main&p=111:develop&p=201:main`;
+
+const people = {
+  format: 'whodidwhat-people',
+  version: 2,
+  teams: [
+    { name: 'Engineering', parent: null },
+    { name: 'Backend', parent: 'Engineering' },
+    { name: 'Frontend', parent: 'Engineering' },
+    { name: 'Design', parent: null },
+  ],
+  people: [
+    {
+      name: 'Alice Martin',
+      teams: ['Backend'],
+      identities: [{ name: 'Alice Martin', email: 'alice@example.com' }],
+    },
+    {
+      name: 'Bob Durand',
+      teams: ['Frontend'],
+      identities: [
+        { name: 'Bob Durand', email: 'bob@example.com' },
+        { name: 'bob durand', email: 'bob.durand@corp.example' },
+      ],
+    },
+    {
+      name: 'Chloé Petit',
+      teams: ['Engineering'],
+      identities: [{ name: 'Chloé Petit', email: 'chloe@example.com' }],
+    },
+    {
+      name: 'Emma Leroy',
+      teams: ['Design'],
+      identities: [{ name: 'Emma Leroy', email: 'emma@example.com' }],
+    },
+  ],
+};
 
 for (const scheme of ['light', 'dark'] as const) {
   test(`screenshots (${scheme})`, async ({ page }) => {
     test.skip(!dir, 'WDW_SCREENSHOTS_DIR not set');
-    const out = dir ?? '';
+    test.setTimeout(180_000);
+    const shot = (name: string, fullPage = false) =>
+      page.screenshot({
+        path: join(dir ?? '', `${name}-${scheme}.png`),
+        fullPage,
+        animations: 'disabled',
+      });
+    const chart = page.getByRole('img', { name: /Stacked area chart/ }).locator('canvas');
+    const summary = page.getByTestId('summary');
+    const toggle = page.getByRole('button', { name: 'Choose projects to analyse' });
+
     await page.setViewportSize({ width: 1280, height: 800 });
     await page.emulateMedia({ colorScheme: scheme });
     await page.goto(BASE);
     await expect(page.getByRole('heading', { name: 'Sign in with a GitLab token' })).toBeVisible();
-    await page.screenshot({ path: join(out, `login-${scheme}.png`) });
+    await expect(page.getByLabel('Access token')).toBeEmpty();
+    await expect(page.getByRole('button', { name: 'Sign in' })).toBeEnabled();
+    await shot('login');
 
-    await signIn(page);
-    await page.getByRole('button', { name: 'Expand Platform' }).click();
-    await page.getByRole('button', { name: 'Expand Platform / Tools' }).click();
-    await page.getByRole('checkbox', { name: 'Select all projects of Platform / Tools' }).click();
-    await page.getByRole('checkbox', { name: 'Select project Platform / api' }).click();
-    await expect(page.getByText('3 projects', { exact: true })).toBeVisible();
-    await page.getByRole('button', { name: 'Branch of Platform / api: main' }).click();
-    await expect(page.getByRole('option', { name: 'release/1.0' })).toBeVisible();
-    await page.screenshot({ path: join(out, `picker-${scheme}.png`) });
+    // Publish the demo analyses even when this spec runs by itself.
+    await signIn(page, undefined, '', false);
+    await page.goto(combined);
+    const coverage = page.getByTestId('coverage');
+    await expect(coverage).toBeVisible();
+    const missing = page.getByRole('button', { name: /^Analyze missing/ });
+    if (await missing.isVisible()) await missing.click();
+    await expect(coverage).toHaveText('3/3 projects in the charts', { timeout: 150_000 });
 
-    // Dashboard of platform/api (analysed by analysis.spec.ts, or here when run alone).
-    test.setTimeout(180_000);
+    await page.goto(BASE);
+    for (const name of ['platform/api (main)', 'platform/tools/cli (develop)']) {
+      const checkbox = page.getByRole('checkbox', { name: `Select ${name}` });
+      await checkbox.check();
+      await expect(checkbox).toBeChecked();
+    }
+    await expect(page.getByRole('checkbox', { name: 'Select data/pipeline (main)' })).toBeVisible();
+    await expect(page.getByRole('link', { name: 'Open combined dashboard' })).toBeVisible();
+    await expect(toggle).toHaveAttribute('aria-expanded', 'false');
+    await shot('home');
+
+    await toggle.click();
+    await page.getByRole('tab', { name: 'Your projects' }).click();
+    const search = page.getByRole('searchbox', { name: 'Search projects' });
+    await search.fill('PL/CL');
+    const cli = page.getByRole('checkbox', { name: 'Select project Platform / Tools / cli' });
+    await cli.check();
+    await expect(
+      page.getByRole('tabpanel', { name: 'Your projects' }).locator('mark').first(),
+    ).toBeVisible();
+    await expect(page.getByTestId('selection-ready')).toHaveText('1/1 ready');
+    await page.setViewportSize({ width: 1280, height: 1000 });
+    await shot('picker', true);
+
+    // Replace any configuration left by an earlier People & teams test or screenshot.
+    const current = await page.request.get(`${BASE}/api/people`);
+    expect(current.ok()).toBe(true);
+    const { owner, revision } = (await current.json()) as { owner: string; revision: number };
+    const imported = await page.request.post(
+      `${BASE}/api/people/import?mode=replace&owner=${encodeURIComponent(owner)}&revision=${String(revision)}`,
+      { data: people, headers: { origin: new URL(page.url()).origin } },
+    );
+    expect(imported.ok()).toBe(true);
+
+    await page.goto(`${BASE}/people`);
+    const engineering = page
+      .getByTestId('teams')
+      .locator(':scope > li')
+      .filter({ hasText: 'Engineering' });
+    await expect(engineering.getByText('Backend', { exact: true })).toBeVisible();
+    await expect(engineering.getByText('Frontend', { exact: true })).toBeVisible();
+    await expect(page.getByTestId('suggestions')).toContainText(/alice martin/i);
+    await expect(page.getByTestId('people-list').getByText('Backend · main')).toBeVisible();
+    await shot('people', true);
+
     await page.setViewportSize({ width: 1280, height: 1400 });
     await page.goto(`${BASE}/dashboard?p=101:main`);
-    const analyze = page.getByRole('button', { name: 'Analyze', exact: true });
-    const table = page.getByTestId('summary');
-    await expect(analyze.or(table)).toBeVisible();
-    if (await analyze.isVisible()) await analyze.click();
-    await expect(table).toBeVisible({ timeout: 150_000 });
-    const chart = page.getByRole('img', { name: /Stacked area chart/ });
-    await chart.hover({ position: { x: 760, y: 200 } });
-    await page.waitForTimeout(300); // tooltip fade-in
-    await page.screenshot({ path: join(out, `dashboard-${scheme}.png`), fullPage: true });
+    await expect(summary.getByText('Alice Martin', { exact: true })).toBeVisible();
+    await expect(chart).toBeVisible();
+    await shot('dashboard', true);
 
-    // Combined dashboard (projects analysed by group-dashboard.spec.ts; otherwise shown as left out).
-    await page.goto(`${BASE}/dashboard?p=101:main&p=111:develop&p=102:main`);
-    await expect(page.getByTestId('coverage')).toBeVisible({ timeout: 30_000 });
-    const combined = page.getByRole('img', { name: /Stacked area chart/ });
-    if (await combined.isVisible()) {
-      await combined.hover({ position: { x: 760, y: 200 } });
-      await page.waitForTimeout(300);
-    }
-    await page.screenshot({ path: join(out, `group-dashboard-${scheme}.png`), fullPage: true });
+    await page.goto(combined);
+    await expect(coverage).toHaveText('3/3 projects in the charts');
+    await expect(summary.getByText('Bob Durand', { exact: true })).toBeVisible();
+    await expect(chart).toBeVisible();
+    await shot('group-dashboard', true);
 
-    // People & teams (set up by people.spec.ts), and the combined dashboard by team.
-    await page.setViewportSize({ width: 1280, height: 1000 });
-    await page.goto(`${BASE}/people`);
-    await expect(page.getByTestId('people-list')).toBeVisible({ timeout: 30_000 });
-    await page.screenshot({ path: join(out, `people-${scheme}.png`), fullPage: true });
-    await page.setViewportSize({ width: 1280, height: 1400 });
-    await page.goto(`${BASE}/dashboard?p=101:main&p=111:develop`);
-    await expect(page.getByTestId('coverage')).toBeVisible({ timeout: 30_000 });
     await page.getByRole('radio', { name: 'Teams' }).click();
-    await expect(
-      page.getByTestId('summary').getByText('Engineering', { exact: true }),
-    ).toBeVisible();
-    await page.getByRole('combobox', { name: 'Team level' }).selectOption({ label: 'Engineering' });
-    await expect(page.getByTestId('summary').getByText('Frontend', { exact: true })).toBeVisible();
-    await page.screenshot({ path: join(out, `team-dashboard-${scheme}.png`), fullPage: true });
+    const teamLevel = page.getByRole('combobox', { name: 'Team level' });
+    await expect(teamLevel).toHaveValue('');
+    await expect(summary.getByText('Engineering', { exact: true })).toBeVisible();
+    await expect(summary.getByText('Design', { exact: true })).toBeVisible();
+    await shot('team-dashboard-root', true);
+
+    await teamLevel.selectOption({ label: 'Engineering' });
+    for (const name of ['Backend', 'Frontend', 'Engineering (direct)'])
+      await expect(summary.getByText(name, { exact: true })).toBeVisible();
+    await shot('team-dashboard', true);
   });
 }
