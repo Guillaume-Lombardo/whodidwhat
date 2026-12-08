@@ -66,6 +66,7 @@ secret has a default, so nothing starts until you set them.
 | `WDW_WEB_PORT` | compose | `3000` | Host port of the web container. |
 | `WDW_IMAGE_TAG` | compose | `latest` | Image tag to run: a release (`1.2.0`, `1.2`, `1`), `latest` (last release), `main` or `sha-<short>` (see [Images](#images)). |
 | `WDW_IMAGE_PREFIX` | compose | `ghcr.io/guillaume-lombardo/whodidwhat` | Registry and name prefix of the images (`-web`, `-worker` are appended): change it for a mirror. |
+| `WDW_LOCAL_IMAGE_TAG` | build overlay | `local` | Tag for the images built with `compose.build.yaml`. |
 | `WDW_UID`, `WDW_GID` | compose | `10001` | UID and GID of both containers, owner of the data volume (see [UID and GID](#uid-and-gid)). |
 | `WDW_WORKER_CONCURRENCY` | worker | `1` | Analyses at the same time, `1` or `2`. |
 | `WDW_JOB_TIMEOUT_MINUTES` | worker | `30` | Time limit of one job, clone and analysis (1–1440). |
@@ -146,7 +147,45 @@ docker compose -f compose.yaml -f compose.build.yaml up -d --build --wait
 ```
 
 It tags them `whodidwhat-web:local` and `whodidwhat-worker:local`, built with `WDW_UID`/`WDW_GID`
-as the owner of `/data`.
+as the owner of `/data`. Set `WDW_LOCAL_IMAGE_TAG` to give these local builds a separate tag.
+
+### Base image and updates
+
+The web, worker and engine-test builds use [Red Hat UBI 10 Node.js 24 Minimal][ubi-node]
+on both architectures. This supplies Node.js and the system CA bundle in a smaller base
+than the standard Node.js 24 builder image. The build stages install Corepack to run the
+workspace's pinned pnpm. The worker and engine-test also install the UBI RPM
+`git-core-2.52.1-1.el10_3` with `microdnf` and check for `git version 2.52.1` during the build.
+
+All stages use the same release tag and multi-platform index digest:
+
+```text
+registry.access.redhat.com/ubi10/nodejs-24-minimal:10.3-1796662504@sha256:5b57e7c21c0bc05aa91c17c0029b38a95becde7b8db853e18e78dbfb21847102
+```
+
+To update the base, select a release tag in the catalog and run
+`docker buildx imagetools inspect registry.access.redhat.com/ubi10/nodejs-24-minimal:<release-tag>`.
+Check that the index has `linux/amd64` and `linux/arm64` manifests, then update the tag and index
+digest together in both Dockerfiles. If the UBI repositories have replaced the pinned RPM, check
+the available `git-core` release with `microdnf repoquery git-core` on both architectures and
+update the worker's RPM pin. If the Git version changes, update `PINNED_GIT_VERSION` and bump
+`ALGO_VERSION` in `packages/core/src/version.ts`. Add an `ALGO_FINGERPRINTS` entry for the new
+version and reuse the previous fingerprint if the git commands are unchanged. Run
+`pnpm test:engine:image`, `scripts/smoke-compose.sh` and the multi-platform builds before
+releasing the update.
+
+The public base image can be pulled anonymously. For builds behind a corporate proxy, allow
+`registry.access.redhat.com` for base image pulls, Docker Hub for the BuildKit frontend
+(`docker/dockerfile:1`), `cdn-ubi.redhat.com` for UBI packages and `registry.npmjs.org` for
+Node.js dependencies. Configure the proxy for the container engine and the builder. For HTTPS
+inspection, make the proxy CA trusted by the host and builder for image pulls and by the
+build stages that download RPMs and npm packages. See [Docker's CA certificate guide][docker-ca].
+If your organization mirrors the Red Hat registry, pass
+`--build-arg NODE_IMAGE=<mirror-image>:<release-tag>@<index-digest>` with the verified index in
+your mirror. Keep proxy credentials out of the Dockerfiles and image layers.
+
+[docker-ca]: https://docs.docker.com/engine/network/ca-certs/
+[ubi-node]: https://catalog.redhat.com/en/software/containers/ubi10/nodejs-24-minimal/67f6293d54e0fce2e7d33535
 
 ## Docker Compose and Podman
 

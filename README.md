@@ -347,7 +347,7 @@ notes that matter when deploying:
   `WDW_TEST_GITLAB_TOKEN` is set to a read-only token (`read_api`, `read_repository`) of
   `WDW_TEST_GITLAB_URL` (default `https://gitlab.g1lom.xyz`); they are skipped otherwise and
   never run in CI. They print counts only. Engine and oracle tests compare with `git blame`
-  and only run when the local git is the pinned version (2.47.3); otherwise they are skipped.
+  and only run when the local git is the pinned version (2.52.1); otherwise they are skipped.
 - The authoritative engine run is in the worker image, with the pinned git:
 
   ```sh
@@ -376,7 +376,10 @@ Served on `http://localhost:3000` (`BASE_PATH=/whodidwhat` serves it under that 
 session cookie carries `Secure`: browse over HTTPS (a TLS reverse proxy, see `deploy/`) or on
 `localhost` (the port is published on the host's loopback only, `WDW_WEB_BIND`). Details: [docs/deployment.md](docs/deployment.md).
 
-Images: `.github/workflows/images.yml` builds `ghcr.io/guillaume-lombardo/whodidwhat-web` and
+The web, worker and engine-test images use digest-pinned Red Hat UBI 10 Node.js 24 Minimal.
+See the [base image and update instructions](docs/deployment.md#base-image-and-updates).
+
+`.github/workflows/images.yml` builds `ghcr.io/guillaume-lombardo/whodidwhat-web` and
 `-worker` for `linux/amd64` and `linux/arm64` on every pull request (build only), publishes them
 as `main` and `sha-<short>` on every push to `main`, and as `<version>`, `<major>.<minor>`,
 `<major>` and `latest` for a `v*` tag.

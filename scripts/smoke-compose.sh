@@ -5,7 +5,8 @@
 # closed without WORKER_INTERNAL_SECRET and unpublished, version and rules in the health route; and
 # that the web image refuses to start without SESSION_SECRET or with an invalid BASE_PATH, and the
 # worker image without WORKER_INTERNAL_SECRET.
-# Usage: scripts/smoke-compose.sh [--no-build]   (COMPOSE_PROJECT_NAME and WDW_WEB_PORT honoured)
+# Usage: scripts/smoke-compose.sh [--no-build]
+# Honours COMPOSE_PROJECT_NAME, WDW_WEB_PORT, and WDW_LOCAL_IMAGE_TAG.
 # Runs the images built from this checkout (compose.build.yaml), not the published ones.
 set -euo pipefail
 cd "$(dirname "$0")/.."
@@ -24,6 +25,9 @@ cleanup() { docker compose down -v --remove-orphans >/dev/null 2>&1 || true; }
 trap cleanup EXIT
 
 if [ "${1:-}" != "--no-build" ]; then docker compose build; fi
+images="$(docker compose config --images)"
+web_image="$(grep '^whodidwhat-web:' <<<"$images")"
+worker_image="$(grep '^whodidwhat-worker:' <<<"$images")"
 
 check() {
   local bp="$1"
@@ -94,7 +98,7 @@ echo "== web refuses to start without SESSION_SECRET"
 set +e
 nosecret="${COMPOSE_PROJECT_NAME}-no-secret"
 out="$(timeout 60 docker run --rm --name "$nosecret" -e GITLAB_DEFAULT_URL=https://gitlab.example.com \
-  whodidwhat-web:local 2>&1)"
+  "$web_image" 2>&1)"
 status=$?
 docker rm -f "$nosecret" >/dev/null 2>&1
 set -e
@@ -108,7 +112,7 @@ echo "== worker refuses to start without WORKER_INTERNAL_SECRET"
 set +e
 nosecret="${COMPOSE_PROJECT_NAME}-no-worker-secret"
 out="$(timeout 60 docker run --rm --name "$nosecret" -e GITLAB_DEFAULT_URL=https://gitlab.example.com \
-  whodidwhat-worker:local 2>&1)"
+  "$worker_image" 2>&1)"
 status=$?
 docker rm -f "$nosecret" >/dev/null 2>&1
 set -e
@@ -123,7 +127,7 @@ set +e
 badpath="${COMPOSE_PROJECT_NAME}-bad-base-path"
 out="$(timeout 60 docker run --rm --name "$badpath" -e BASE_PATH=whodidwhat/ \
   -e SESSION_SECRET="$SESSION_SECRET" -e GITLAB_DEFAULT_URL=https://gitlab.example.com \
-  whodidwhat-web:local 2>&1)"
+  "$web_image" 2>&1)"
 status=$?
 docker rm -f "$badpath" >/dev/null 2>&1
 set -e
