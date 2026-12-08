@@ -1,5 +1,6 @@
 import type { Metadata } from 'next';
 import type { ReactNode } from 'react';
+import { Footer } from '@/components/Footer';
 import { THEME_SCRIPT } from '@/components/ThemeToggle';
 import './globals.css';
 
@@ -16,6 +17,7 @@ export default function RootLayout({ children }: { children: ReactNode }) {
             head, and a mismatch there makes React render the whole document again (theme lost). */}
         <script dangerouslySetInnerHTML={{ __html: THEME_SCRIPT }} />
         {children}
+        <Footer />
       </body>
     </html>
   );

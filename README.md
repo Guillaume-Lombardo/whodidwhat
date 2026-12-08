@@ -3,8 +3,14 @@
 Self-hosted web app to see quickly who wrote what in GitLab repositories and groups:
 surviving lines (line ownership) over time per author, team, language and project, plus churn.
 
-Status: under construction. See [docs/PLAN.md](docs/PLAN.md) for the design and
-[docs/ROADMAP.md](docs/ROADMAP.md) for progress.
+Status: feature-complete for its first version (all lots of [docs/ROADMAP.md](docs/ROADMAP.md)
+done). Documentation:
+
+- [docs/deployment.md](docs/deployment.md): install, configuration (every variable), images,
+  Docker/Podman, backup, upgrade, reverse proxy, GitLab side, troubleshooting;
+- [docs/accuracy-and-privacy.md](docs/accuracy-and-privacy.md): what the numbers mean, what is
+  stored and for how long;
+- [docs/PLAN.md](docs/PLAN.md): the design.
 
 ## Layout
 
@@ -13,7 +19,12 @@ Status: under construction. See [docs/PLAN.md](docs/PLAN.md) for the design and
 | `packages/core` | Replay engine (ownership per line, churn, rules, `git blame` oracle) and the `wdw-replay` CLI |
 | `apps/worker` | Worker service: internal API, job queue, hardened clone, analysis, SQLite storage (owns the migrations); its image pins git |
 | `apps/web` | Next.js App Router web app: GitLab sign-in, group/project picker, branch selector, analysis status and launch, single-project dashboard |
-| `compose.yaml` | web + worker, shared data volume, same UID/GID |
+| `compose.yaml` | web + worker from the published images, shared data volume, same UID/GID |
+| `compose.build.yaml` | Overlay building the images locally instead |
+| `deploy/` | Reverse proxy examples under `/whodidwhat` (Caddy, nginx, Traefik) as compose overlays |
+| `.env.example` | Every compose variable, secrets left empty |
+| `.github/workflows` | `ci.yml` (lint, types, tests, e2e, engine, compose smoke), `images.yml` (multi-arch images to GHCR) |
+| `docs/` | Plan, roadmap, deployment, accuracy and privacy |
 
 Requirements: Node 24, pnpm (via `corepack enable`), git, Docker or Podman for the images.
 
@@ -166,7 +177,7 @@ teams (0 to 20).
 
 - **What you see:** the identities of every analysed branch of the instance your token can read
   (each branch passes the same access check as a dashboard, at most the 200 most recently
-  analysed), with their surviving lines. Identities of projects you cannot read never leave the
+  analysed; refusals are remembered 5 minutes too), with their surviving lines. Identities of projects you cannot read never leave the
   server. People whose identities are in no analysis you can read right now stay in your list,
   marked *not seen*.
 - **Actions:** select rows (search ignores accents and case), then *Merge into one person* or
@@ -191,6 +202,8 @@ teams (0 to 20).
   whole configuration from the server (the copy kept for *Undo* included; deleting people one by
   one, or importing an empty file in *Replace* mode, can still be undone, so it keeps that copy). Exporting it is an explicit action (*Export JSON*); the file
   holds the same personal data.
+- **Rate limit:** 60 changes per minute per GitLab user (undo, import and *Delete all*
+  included), 600 overall; beyond it `429` with `Retry-After`. Reading is not limited.
 
 ### JSON import and export
 
@@ -264,58 +277,27 @@ again gets a fresh analysis. People & teams configurations are not purged (see a
   directory is wiped when the worker starts, and jobs left `queued` or `running` by a restart
   become `interrupted`.
 
-## Configuration (web)
+## Configuration and deployment
 
-| Variable | Required | Meaning |
-|---|---|---|
-| `SESSION_SECRET` | yes | Random string of at least 32 characters (`openssl rand -base64 48`). The web app refuses to start without it. Changing it signs everybody out. |
-| `GITLAB_DEFAULT_URL` | yes | Instance preselected at sign-in: `https://gitlab.example.com`, a bare host, or a base URL with a sub-path (`https://example.com/gitlab`). |
-| `GITLAB_ALLOWED_HOSTS` | no | Instances users may sign in to, comma or space separated hosts or base URLs. Default: `GITLAB_DEFAULT_URL` only; when set it must contain it. |
-| `WDW_ALLOW_HTTP_GITLAB` | no | `true` for tests and local development only: accepts `http://` GitLab instances. Default `false` (HTTPS only). |
-| `WDW_INSECURE_COOKIE` | no | `true` for local development over `http://` only: drops the session cookie `Secure` attribute. Default `false`. |
-| `WDW_TRUSTED_PROXY_HOPS` | no | Number of reverse proxies in front of the app that append to `X-Forwarded-For` (default `0`). Used to tell clients apart for the sign-in rate limit; with `0` the header is ignored (client-controlled) and all clients share one budget. When set, only the proxies may reach the web port (`WDW_WEB_BIND=127.0.0.1` with a local proxy, or a firewall), otherwise a client connecting directly chooses its own address. |
-| `BASE_PATH` | no | Sub-path behind a reverse proxy (see below). |
-| `WORKER_INTERNAL_SECRET` | for analyses | Shared with the worker, at least 32 characters (`openssl rand -base64 48`). Without it the web app runs, but analyses are disabled. Required by compose. |
-| `WORKER_URL` | no | Worker base URL, default `http://worker:8080` (the compose service). |
-| `WDW_DATA_DIR` | no | Directory of the shared volume holding `whodidwhat.sqlite` (the web app reads the analyses through a read-only connection; its second, writable connection is used only for the `people_configs` table, by convention in the code, not enforced by SQLite), default `/data`. |
-
-## Configuration (worker)
-
-| Variable | Required | Meaning |
-|---|---|---|
-| `WORKER_INTERNAL_SECRET` | yes | Same value as the web app; the worker refuses to start without it. |
-| `GITLAB_DEFAULT_URL`, `GITLAB_ALLOWED_HOSTS` | yes / no | Same values as the web app: the only instances the worker clones from (HTTPS only). |
-| `WDW_DATA_DIR` | no | Data volume (`whodidwhat.sqlite` in WAL mode, `clones/`), default `/data`. |
-| `WORKER_PORT` | no | Internal API port, default `8080`. |
-| `WDW_WORKER_CONCURRENCY` | no | Analyses at the same time, `1` (default) or `2`. |
-| `WDW_JOB_TIMEOUT_MINUTES` | no | Limit for one job (clone and analysis), default `30`. |
-| `WDW_MAX_REPO_MB` | no | Largest clone on disk, default `2048`. |
-| `WDW_MIN_FREE_MB` | no | Free space to keep on the data volume, default `1024`; a clone is refused or stopped below it. |
-| `WDW_BLAME_JOBS` | no | Concurrent `git blame` processes per analysis, default `4`. |
-| `WDW_WORKER_MEM_LIMIT` | no | Compose only: memory limit of the worker container, default `2g`. |
-| `WDW_GIT_CA_FILE` | no | PEM bundle trusted by git for a GitLab behind a private CA (mount it in the container). |
-| `WDW_ALLOW_UNPINNED_GIT` | no | `1` accepts a git version other than the image's pinned one (local development and tests only). |
-
-Behind a reverse proxy, forward `Host` (or `X-Forwarded-Host`) and `X-Forwarded-Proto`: the
-Origin check compares the browser's `Origin` with them.
-
-Deployment notes:
+Every setting (web, worker and compose), the images, Docker/Podman, backup, upgrade, reverse
+proxy, GitLab side and troubleshooting: [docs/deployment.md](docs/deployment.md). Security
+notes that matter when deploying:
 
 - Sessions are stateless: signing out clears the cookie in that browser, but a copy of the cookie
   stays valid until it expires (8 h). Revoke the GitLab token to cut access immediately; rotating
   `SESSION_SECRET` signs everybody out.
 - The cookie is scoped to `BASE_PATH` (a path, not an origin boundary): give whodidwhat its own
   host, or share the host only with applications you trust.
-- Pages are sent with `X-Frame-Options: DENY`, `frame-ancestors 'none'` and
-  `Referrer-Policy: same-origin`.
-- Sign-in is rate limited in memory: 10 attempts per minute per client, 30 per minute overall
-  (`429` with `Retry-After`). Every GitLab call is made from the server's IP, and the sign-in may
-  check code access over git HTTP (at most 3 repositories, answers cached 5 minutes per token).
-  GitLab bans IPs after repeated failed git authentications (Rack::Attack), which would also
-  break the worker's clones: add the server's IP to `gitlab_rails['rack_attack_git_basic_auth']`
-  `ip_whitelist` (Omnibus `gitlab.rb`, or `rack_attack.git_basic_auth.ip_whitelist` in
-  `gitlab.yml`).
+- Sign-in is rate limited in memory (10 attempts per minute per client, 30 overall). The sign-in
+  may check code access over git HTTP (at most 3 repositories, answers cached 5 minutes per
+  token), and every clone comes from the server's IP: allow it in GitLab's Rack::Attack
+  `git_basic_auth` settings.
 - GitLab calls are bounded: 10 s per request, 20 s per sign-in or API route overall.
+- The web app reads the analyses through a read-only connection; its second, writable
+  connection is used only for the `people_configs` table (by convention in the code, not
+  enforced by SQLite).
+- Every page footer and `<BASE_PATH>/api/health` show the build's version and commit, the
+  engine's `algoVersion` and the exclusion rules' `rulesHash`.
 
 ## Tests
 
@@ -358,28 +340,25 @@ Deployment notes:
 ## Running with Docker / Podman Compose
 
 ```sh
-export SESSION_SECRET="$(openssl rand -base64 48)" WORKER_INTERNAL_SECRET="$(openssl rand -base64 48)"
-export GITLAB_DEFAULT_URL=https://gitlab.example.com
-docker compose up -d --build --wait      # or: podman compose up -d --build
-# http://localhost:3000
-BASE_PATH=/whodidwhat docker compose up -d --wait   # served under http://localhost:3000/whodidwhat
+cp .env.example .env        # fill in SESSION_SECRET, WORKER_INTERNAL_SECRET, GITLAB_DEFAULT_URL
+docker compose up -d --wait # published images (private: docker login ghcr.io first)
+# or build them here:
+docker compose -f compose.yaml -f compose.build.yaml up -d --build --wait
 ```
 
-The session cookie carries `Secure`: browse over HTTPS (a TLS reverse proxy), or `localhost`,
-which browsers treat as secure.
+Served on `http://localhost:3000` (`BASE_PATH=/whodidwhat` serves it under that path). The
+session cookie carries `Secure`: browse over HTTPS (a TLS reverse proxy, see `deploy/`) or on
+`localhost` (the port is published on the host's loopback only, `WDW_WEB_BIND`). Details: [docs/deployment.md](docs/deployment.md).
 
-Variables: the web and worker configuration above (`SESSION_SECRET`, `WORKER_INTERNAL_SECRET`
-and `GITLAB_DEFAULT_URL` are required by compose), `BASE_PATH` (sub-path behind a reverse proxy, read at container start; empty or
-`/segment(/segment)*` with `[A-Za-z0-9._-]`), `WDW_WEB_PORT` (host port, default 3000), `WDW_WEB_BIND` (host
-interface of that port, default `0.0.0.0`; `127.0.0.1` when the reverse proxy runs on the same host), `WDW_UID` /
-`WDW_GID` (UID/GID of both containers, default 10001). Both services use the `data` volume mounted
-at `/data`: the SQLite database `whodidwhat.sqlite` (created and migrated by the worker, read by
-the web app) and the worker's temporary `clones/`. Keep it on a local disk (SQLite WAL needs one);
-the web service starts once the worker is healthy, migrations done. The worker port is not
-published.
+Images: `.github/workflows/images.yml` builds `ghcr.io/guillaume-lombardo/whodidwhat-web` and
+`-worker` for `linux/amd64` and `linux/arm64` on every pull request (build only), publishes them
+as `main` and `sha-<short>` on every push to `main`, and as `<version>`, `<major>.<minor>`,
+`<major>` and `latest` for a `v*` tag.
 
-`scripts/smoke-compose.sh` starts the stack at the root and under `BASE_PATH=/whodidwhat` and checks
-health, the sign-in page, its `_next` assets, the trailing-slash redirect, the Origin and allowlist
-checks of the sign-in route, the shared database, the worker API refusing calls without the
-secret (from inside the network) and its unpublished port, and that the web image refuses to start
-without `SESSION_SECRET` and the worker without `WORKER_INTERNAL_SECRET` (run in CI).
+`scripts/smoke-compose.sh` builds the images (`compose.build.yaml`), starts the stack at the root
+and under `BASE_PATH=/whodidwhat` and checks health (with the build's version, `algoVersion` and
+`rulesHash`), the sign-in page, its `_next` assets, the trailing-slash redirect, the Origin and
+allowlist checks of the sign-in route, the shared database, the worker API refusing calls without
+the secret (from inside the network) and its unpublished port, and that the web image refuses to
+start without `SESSION_SECRET` or with an invalid `BASE_PATH`, and the worker without
+`WORKER_INTERNAL_SECRET` (run in CI).

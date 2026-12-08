@@ -66,8 +66,12 @@ export function loadConfig(env: Record<string, string | undefined>): AppConfig {
       `WORKER_INTERNAL_SECRET must be at least ${String(MIN_SECRET_LENGTH)} characters (the same value as the worker's).`,
     );
   }
+  if (workerSecret === secret) {
+    // Each secret protects something else: one leaked value must not unlock both.
+    throw new ConfigError('WORKER_INTERNAL_SECRET must differ from SESSION_SECRET.');
+  }
   const workerUrl = (env.WORKER_URL ?? '').trim() || 'http://worker:8080';
-  if (!/^https?:\/\/[^/?#@]+$/.test(workerUrl)) {
+  if (!/^https?:\/\/[^/\\?#@]+$/.test(workerUrl) || !URL.canParse(workerUrl)) {
     throw new ConfigError(`WORKER_URL must be an http(s) origin such as http://worker:8080.`);
   }
   const rawDefault = env.GITLAB_DEFAULT_URL ?? '';

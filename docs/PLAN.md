@@ -148,13 +148,19 @@ documented and versioned rules, not enterprise-critical. Repos < 10k commits eac
   deadline for all); a refused, failed or late check leaves that project out of the data and lists
   it with its reason, never counted silently; a token GitLab refuses ends the session (401).
 - **Personal data:** analyses (git names/emails) purged after 7 days; alias/team configurations
-  contain names/emails and are NOT purged — documented (README); exporting them is an explicit
+  contain names/emails and are NOT purged — documented ([accuracy-and-privacy.md](accuracy-and-privacy.md)); exporting them is an explicit
   action whose button says the file holds personal data.
 - **People & teams:** every mutation (change, undo, import) passes the Origin check; request
   bodies are size-limited (512 kB change, 1 MB import) and the stored document too (1 MB, counts
   per kind). The identity list only holds identities of analyses the viewer's token can read
   (each analysed branch of the instance passes the access check above). A configuration is only
-  ever read or written for the signed-in (instance, user id).
+  ever read or written for the signed-in (instance, user id). Refused branches are remembered
+  for the same 5 minutes (per viewer, cleared on logout or by a later grant) so a reload does not
+  ask GitLab again. Mutations are rate limited in memory: 60/min per GitLab user, 600/min overall
+  (429 with `Retry-After`).
+- **Configuration validated at start:** the web app exits (78) and the worker exits (1) with a
+  message naming the variable; no secret has a default; `WORKER_INTERNAL_SECRET` must differ from
+  `SESSION_SECRET`. Every variable: [deployment.md](deployment.md#configuration).
 
 ## 4. Architecture
 - pnpm monorepo: `apps/web` (Next.js App Router, UI + API/BFF), `apps/worker` (Node/TS: clone +
@@ -169,6 +175,14 @@ documented and versioned rules, not enterprise-critical. Repos < 10k commits eac
   clone, by analysed sha after it; on worker start, `queued`/`running` → `interrupted`; finished
   jobs deleted after 7 days.
 - Charts: ECharts. One image per app + `compose.yaml` (Docker & Podman).
+- **Images:** `ghcr.io/guillaume-lombardo/whodidwhat-{web,worker}` (private, `linux/amd64` +
+  `linux/arm64`), built by GitHub Actions on every PR (no push), published on push to `main`
+  (`main`, `sha-<short>`) and on `v*` tags (semver tags, `latest` for releases), with OCI labels;
+  only the publishing job has `packages: write`. `compose.yaml` runs the published images
+  (`WDW_IMAGE_TAG`); `compose.build.yaml` builds them locally. The build passes `WDW_VERSION` and
+  `WDW_REVISION`, shown with `algoVersion` and `rulesHash` in the page footer and `/api/health`.
+  Operations: [deployment.md](deployment.md); user-facing rules and privacy:
+  [accuracy-and-privacy.md](accuracy-and-privacy.md).
 - **No test hooks in production builds:** end-to-end tests serve a fake GitLab over HTTPS with a
   throwaway certificate and real repositories through `git http-backend`; the apps trust it
   through standard settings (`NODE_EXTRA_CA_CERTS`, `WDW_GIT_CA_FILE`). No `file://` clone, no
@@ -224,4 +238,5 @@ documented and versioned rules, not enterprise-critical. Repos < 10k commits eac
    read, stacked area + churn.
 4. Groups & multi-project: time-bucket aggregation, filters, purge.
 5. Aliases & teams: merge/assign, suggestions, JSON import/export.
-6. Polish: docs (rules, privacy), configuration, image publication.
+6. Polish: docs (rules, privacy, deployment, troubleshooting), configuration validation,
+   image publication, footer version.

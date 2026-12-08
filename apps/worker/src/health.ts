@@ -11,6 +11,8 @@ export interface HealthConfig {
 
 export interface HealthReport {
   status: 'ok' | 'error';
+  /** Image version (WDW_VERSION, set by the image build), `dev` otherwise. */
+  version: string;
   algoVersion: number;
   gitVersion: string | null;
   checks: { git: boolean; dataDir: boolean };
@@ -39,6 +41,9 @@ export async function checkHealth(config: HealthConfig): Promise<HealthReport> {
   const dataDir = await dataDirWritable(config.dataDir);
   return {
     status: git && dataDir ? 'ok' : 'error',
+    version: /^[A-Za-z0-9._+-]{1,64}$/.test(process.env.WDW_VERSION ?? '')
+      ? (process.env.WDW_VERSION ?? 'dev')
+      : 'dev',
     algoVersion: ALGO_VERSION,
     gitVersion: version,
     checks: { git, dataDir },

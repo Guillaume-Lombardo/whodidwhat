@@ -10,4 +10,4 @@ Each lot is one pull request. Details and rules: [PLAN.md](PLAN.md).
   access check on every read, stacked area + churn charts.
 - [x] Lot 4 — Groups & multi-project: time-bucket aggregation, language/project filters, 7-day purge.
 - [x] Lot 5 — Aliases & teams: merge identities / assign to team, suggestions, JSON import/export.
-- [ ] Lot 6 — Polish: docs (rules, privacy), configuration, image publication.
+- [x] Lot 6 — Polish: docs (rules, privacy, deployment), configuration, image publication.

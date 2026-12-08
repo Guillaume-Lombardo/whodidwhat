@@ -1,18 +1,13 @@
 # whodidwhat: web + worker sharing a local data volume (Docker Compose and Podman Compose).
 # Both containers run with the same UID/GID; web starts once the worker is healthy.
+# Uses the published images (docs/deployment.md). Build them from this checkout instead with
+#   docker compose -f compose.yaml -f compose.build.yaml up -d --build
+# Every variable: docs/deployment.md#configuration (copy .env.example to .env).
 name: whodidwhat
-
-x-app-build-args: &app-build-args
-  APP_UID: ${WDW_UID:-10001}
-  APP_GID: ${WDW_GID:-10001}
 
 services:
   worker:
-    build:
-      context: .
-      dockerfile: apps/worker/Dockerfile
-      args: *app-build-args
-    image: whodidwhat-worker:local
+    image: ${WDW_IMAGE_PREFIX:-ghcr.io/guillaume-lombardo/whodidwhat}-worker:${WDW_IMAGE_TAG:-latest}
     user: '${WDW_UID:-10001}:${WDW_GID:-10001}'
     environment:
       WDW_DATA_DIR: /data
@@ -27,6 +22,8 @@ services:
       WDW_JOB_TIMEOUT_MINUTES: ${WDW_JOB_TIMEOUT_MINUTES:-30}
       WDW_MAX_REPO_MB: ${WDW_MAX_REPO_MB:-2048}
       WDW_MIN_FREE_MB: ${WDW_MIN_FREE_MB:-1024}
+      # Concurrent `git blame` processes per analysis (1-16).
+      WDW_BLAME_JOBS: ${WDW_BLAME_JOBS:-4}
       # Optional PEM bundle (mounted in the container) for a GitLab behind a private CA.
       WDW_GIT_CA_FILE: ${WDW_GIT_CA_FILE:-}
     volumes:
@@ -35,11 +32,12 @@ services:
     mem_limit: ${WDW_WORKER_MEM_LIMIT:-2g}
     pids_limit: 256
     healthcheck:
+      # No spaces in the script: Podman's Docker-compatible API splits health commands on spaces.
       test:
         - CMD
         - node
         - -e
-        - "fetch('http://127.0.0.1:8080/health').then(r => process.exit(r.ok ? 0 : 1), () => process.exit(1))"
+        - "fetch('http://127.0.0.1:8080/health').then(r=>process.exit(r.ok?0:1),()=>process.exit(1))"
       interval: 10s
       timeout: 5s
       retries: 5
@@ -47,11 +45,7 @@ services:
     restart: unless-stopped
 
   web:
-    build:
-      context: .
-      dockerfile: apps/web/Dockerfile
-      args: *app-build-args
-    image: whodidwhat-web:local
+    image: ${WDW_IMAGE_PREFIX:-ghcr.io/guillaume-lombardo/whodidwhat}-web:${WDW_IMAGE_TAG:-latest}
     user: '${WDW_UID:-10001}:${WDW_GID:-10001}'
     environment:
       # Sub-path behind a reverse proxy, e.g. /whodidwhat (empty = served at the root).
@@ -73,19 +67,22 @@ services:
       WDW_DATA_DIR: /data
       WORKER_URL: http://worker:8080
       WORKER_INTERNAL_SECRET: ${WORKER_INTERNAL_SECRET:?WORKER_INTERNAL_SECRET must be set (openssl rand -base64 48)}
+    # Loopback by default: plain http only works on localhost (Secure cookie), and a proxy on the
+    # same host or in this project needs nothing more. 0.0.0.0 for a proxy on another host.
     ports:
-      - '${WDW_WEB_BIND:-0.0.0.0}:${WDW_WEB_PORT:-3000}:3000'
+      - '${WDW_WEB_BIND:-127.0.0.1}:${WDW_WEB_PORT:-3000}:3000'
     volumes:
       - data:/data
     depends_on:
       worker:
         condition: service_healthy
     healthcheck:
+      # No spaces in the script: Podman's Docker-compatible API splits health commands on spaces.
       test:
         - CMD
         - node
         - -e
-        - "fetch('http://127.0.0.1:3000' + (process.env.BASE_PATH || '') + '/api/health').then(r => process.exit(r.ok ? 0 : 1), () => process.exit(1))"
+        - "fetch('http://127.0.0.1:3000'+(process.env.BASE_PATH||'')+'/api/health').then(r=>process.exit(r.ok?0:1),()=>process.exit(1))"
       interval: 10s
       timeout: 5s
       retries: 5

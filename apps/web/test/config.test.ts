@@ -75,6 +75,47 @@ describe('loadConfig', () => {
     expect(() => loadConfig({ ...env, WDW_TRUSTED_PROXY_HOPS: 'x' })).toThrow(ConfigError);
   });
 
+  it('refuses a short or reused worker secret, a bad worker URL and bad flags', () => {
+    const env = { SESSION_SECRET: SECRET, GITLAB_DEFAULT_URL: 'a.example' };
+    expect(() => loadConfig({ ...env, WORKER_INTERNAL_SECRET: 'short' })).toThrow(
+      /WORKER_INTERNAL_SECRET must be at least 32/,
+    );
+    expect(() => loadConfig({ ...env, WORKER_INTERNAL_SECRET: SECRET })).toThrow(
+      /must differ from SESSION_SECRET/,
+    );
+    expect(loadConfig({ ...env, WORKER_INTERNAL_SECRET: 'w'.repeat(32) }).worker).toEqual({
+      url: 'http://worker:8080',
+      secret: 'w'.repeat(32),
+    });
+    expect(loadConfig(env).worker).toBeNull();
+    for (const url of [
+      'ftp://worker',
+      'http://worker:8080/path',
+      'http://user@worker',
+      'http://worker:65536',
+      'http://worker:8080\\internal',
+    ])
+      expect(() =>
+        loadConfig({ ...env, WORKER_INTERNAL_SECRET: 'w'.repeat(32), WORKER_URL: url }),
+      ).toThrow(/WORKER_URL/);
+    expect(() => loadConfig({ ...env, WDW_INSECURE_COOKIE: 'yes' })).toThrow(
+      /WDW_INSECURE_COOKIE must be "true" or "false"/,
+    );
+    expect(() => loadConfig({ ...env, WDW_TRUSTED_PROXY_HOPS: '10' })).toThrow(
+      /WDW_TRUSTED_PROXY_HOPS must be a number from 0 to 9/,
+    );
+  });
+
+  it('names the default instance missing from the allowlist', () => {
+    expect(() =>
+      loadConfig({
+        SESSION_SECRET: SECRET,
+        GITLAB_DEFAULT_URL: 'https://gitlab.example.com',
+        GITLAB_ALLOWED_HOSTS: 'https://other.example.com',
+      }),
+    ).toThrow(/GITLAB_DEFAULT_URL \(https:\/\/gitlab.example.com\) is not in GITLAB_ALLOWED_HOSTS/);
+  });
+
   it('derives different keys from different secrets', () => {
     const a = loadConfig({ SESSION_SECRET: SECRET, GITLAB_DEFAULT_URL: 'a.example' });
     const b = loadConfig({ SESSION_SECRET: `${SECRET}y`, GITLAB_DEFAULT_URL: 'a.example' });

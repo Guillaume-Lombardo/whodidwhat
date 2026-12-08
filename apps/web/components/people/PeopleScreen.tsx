@@ -7,6 +7,7 @@ import {
   identityKey,
   type IdentityRef,
   type ImportReport,
+  MAX_PEOPLE_BRANCHES,
   nameMatchKey,
   PEOPLE_LIMITS,
   type PeopleOp,
@@ -259,7 +260,9 @@ export function PeopleScreen() {
           <p className="mt-1 text-xs text-zinc-500" data-testid="coverage">
             Identities of {whole.format(v.coverage.readable)} analysed{' '}
             {v.coverage.readable === 1 ? 'branch' : 'branches'} your token can read
-            {v.coverage.truncated && '; only the most recent analysed branches are looked at'}.
+            {v.coverage.truncated &&
+              `; only the ${String(MAX_PEOPLE_BRANCHES)} most recently analysed branches are looked at`}
+            .
           </p>
         </div>
         <div className="flex flex-wrap items-center gap-2">

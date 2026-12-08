@@ -12,6 +12,7 @@ import {
   readJsonBody,
   revisionParam,
   seenIdentities,
+  takeChange,
   toState,
 } from '@/lib/people-api';
 import { changePeople, deletePeople, readPeople, undoPeople } from '@/lib/people-store';
@@ -40,8 +41,9 @@ export function GET(request: Request): Promise<Response> {
  */
 export const POST = withOriginCheck((request: Request): Promise<Response> =>
   withGitLab(request, async (_client, session): Promise<PeopleState> => {
-    const body = await readJsonBody(request, MAX_CHANGE_BYTES);
     const owner = ownerOf(session);
+    takeChange(owner);
+    const body = await readJsonBody(request, MAX_CHANGE_BYTES);
     checkOwner(owner, (body as { owner?: unknown } | null)?.owner);
     const revision = revisionParam((body as { revision?: unknown }).revision);
     const db = peopleDatabase();
@@ -64,8 +66,9 @@ export const POST = withOriginCheck((request: Request): Promise<Response> =>
  */
 export const DELETE = withOriginCheck((request: Request): Promise<Response> =>
   withGitLab(request, async (_client, session): Promise<PeopleState> => {
-    const body = await readJsonBody(request, 4 * 1024);
     const owner = ownerOf(session);
+    takeChange(owner);
+    const body = await readJsonBody(request, 4 * 1024);
     checkOwner(owner, (body as { owner?: unknown } | null)?.owner);
     return toState(deletePeople(peopleDatabase(), owner), owner);
   }),

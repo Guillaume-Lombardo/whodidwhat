@@ -1,0 +1,24 @@
+# Local build of both images from this checkout, on top of compose.yaml:
+#   docker compose -f compose.yaml -f compose.build.yaml up -d --build
+# (or COMPOSE_FILE=compose.yaml:compose.build.yaml). The images are built with WDW_UID/WDW_GID as
+# the owner of /data, so a fresh volume belongs to the user the containers run as.
+x-app-build-args: &app-build-args
+  APP_UID: ${WDW_UID:-10001}
+  APP_GID: ${WDW_GID:-10001}
+  WDW_VERSION: ${WDW_VERSION:-dev}
+  WDW_REVISION: ${WDW_REVISION:-}
+
+services:
+  worker:
+    build:
+      context: .
+      dockerfile: apps/worker/Dockerfile
+      args: *app-build-args
+    image: whodidwhat-worker:local
+
+  web:
+    build:
+      context: .
+      dockerfile: apps/web/Dockerfile
+      args: *app-build-args
+    image: whodidwhat-web:local

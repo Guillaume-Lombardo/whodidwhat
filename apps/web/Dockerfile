@@ -36,8 +36,16 @@ COPY apps/web/docker/prepare.mjs /opt/wdw/docker/
 COPY --chmod=0755 apps/web/docker/entrypoint.sh /opt/wdw/entrypoint.sh
 ENV NODE_ENV=production NEXT_TELEMETRY_DISABLED=1 HOSTNAME=0.0.0.0 PORT=3000 \
   WDW_DATA_DIR=/data WDW_WEB_RUNTIME_DIR=/tmp/wdw-web BASE_PATH=
+# Version shown in the web footer and /api/health (set by the image workflow; "dev" otherwise).
+ARG WDW_VERSION=dev
+ARG WDW_REVISION=
+ENV WDW_VERSION=${WDW_VERSION} WDW_REVISION=${WDW_REVISION}
+LABEL org.opencontainers.image.title="whodidwhat-web" \
+  org.opencontainers.image.description="whodidwhat web app: GitLab sign-in, picker, dashboards, people and teams" \
+  org.opencontainers.image.version="${WDW_VERSION}" \
+  org.opencontainers.image.revision="${WDW_REVISION}"
 USER wdw
 EXPOSE 3000
 HEALTHCHECK --interval=10s --timeout=5s --start-period=15s --retries=5 \
-  CMD ["node", "-e", "fetch('http://127.0.0.1:3000' + (process.env.BASE_PATH || '') + '/api/health').then(r => process.exit(r.ok ? 0 : 1), () => process.exit(1))"]
+  CMD ["node", "-e", "fetch('http://127.0.0.1:3000'+(process.env.BASE_PATH||'')+'/api/health').then(r=>process.exit(r.ok?0:1),()=>process.exit(1))"]
 ENTRYPOINT ["/opt/wdw/entrypoint.sh"]

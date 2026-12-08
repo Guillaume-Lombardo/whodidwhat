@@ -1,0 +1,22 @@
+# Traefik dynamic configuration (file provider): whodidwhat under
+# https://whodidwhat.example.com/whodidwhat (BASE_PATH=/whodidwhat, WDW_TRUSTED_PROXY_HOPS=1).
+# The path is forwarded unchanged: no StripPrefix middleware.
+http:
+  routers:
+    whodidwhat:
+      rule: Host(`whodidwhat.example.com`) && (Path(`/whodidwhat`) || PathPrefix(`/whodidwhat/`))
+      entryPoints: [websecure]
+      service: whodidwhat
+      tls:
+        certResolver: le
+      # middlewares: [hsts]
+  services:
+    whodidwhat:
+      loadBalancer:
+        servers:
+          # The compose service; http://127.0.0.1:3000 when Traefik runs on the host.
+          - url: http://web:3000
+  # middlewares:
+  #   hsts:
+  #     headers:
+  #       stsSeconds: 31536000

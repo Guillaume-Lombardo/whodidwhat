@@ -1,0 +1,431 @@
+# Deploying and running whodidwhat
+
+For whoever installs whodidwhat for a team. What the numbers mean and what is stored:
+[accuracy-and-privacy.md](accuracy-and-privacy.md). Design: [PLAN.md](PLAN.md).
+
+- [Overview](#overview)
+- [Quick start](#quick-start)
+- [Configuration](#configuration)
+- [Images](#images)
+- [Docker Compose and Podman](#docker-compose-and-podman)
+- [Data volume, backup and restore](#data-volume-backup-and-restore)
+- [Upgrading](#upgrading)
+- [Reverse proxy and HTTPS](#reverse-proxy-and-https)
+- [GitLab side](#gitlab-side)
+- [Troubleshooting](#troubleshooting)
+
+## Overview
+
+Two containers share one local volume:
+
+- **web** (port 3000): the Next.js app. It signs users in with their own GitLab token, calls the
+  GitLab API with it, reads the analyses and stores each user's *People & teams*.
+- **worker** (internal port 8080, never published): clones a branch over HTTPS with the
+  requesting user's token, replays its history with a pinned git and writes the analysis.
+- **`/data`** volume: the SQLite database `whodidwhat.sqlite` (WAL mode) and temporary clones.
+
+Both talk to GitLab from the server's IP. Users need nothing but a browser and a GitLab token.
+
+## Quick start
+
+```sh
+mkdir whodidwhat && cd whodidwhat
+# compose.yaml and .env.example from the repository (or a release)
+cp .env.example .env
+# Fill in .env: two different secrets, and your GitLab:
+#   SESSION_SECRET=$(openssl rand -base64 48)
+#   WORKER_INTERNAL_SECRET=$(openssl rand -base64 48)
+#   GITLAB_DEFAULT_URL=https://gitlab.example.com
+# and, until the first release is published, WDW_IMAGE_TAG=main
+docker login ghcr.io            # the images are private: see Images
+docker compose up -d --wait     # or: podman compose up -d
+curl -fsS http://127.0.0.1:3000/api/health
+```
+
+The web port is published on the host's loopback only (`WDW_WEB_BIND`). Put it behind HTTPS (the
+session cookie is `Secure`): see [Reverse proxy and HTTPS](#reverse-proxy-and-https). Without a
+proxy, browse it on `http://localhost:3000` from that host only (browsers treat `localhost` as
+secure).
+
+## Configuration
+
+Every setting is an environment variable, read once at start. Compose reads them from `.env`
+(template: [`.env.example`](../.env.example)) or the shell. The apps check them at start and
+refuse to run with a clear message (see [Troubleshooting](#the-stack-does-not-start)): no
+secret has a default, so nothing starts until you set them.
+
+| Variable | Used by | Default | Meaning |
+|---|---|---|---|
+| `SESSION_SECRET` | web | **required, secret** | Key of the session cookie: random, at least 32 characters (`openssl rand -base64 48`). Changing it signs everybody out. |
+| `WORKER_INTERNAL_SECRET` | web, worker | **required, secret** | Shared by web and worker to authenticate web's calls to the worker; at least 32 characters, different from `SESSION_SECRET`. Without it the worker refuses to start (and the web app alone runs with analyses disabled). |
+| `GITLAB_DEFAULT_URL` | web, worker | **required** | GitLab instance preselected at sign-in: `https://gitlab.example.com`, a bare host, or a base URL with a sub-path (`https://example.com/gitlab`). HTTPS only. |
+| `GITLAB_ALLOWED_HOSTS` | web, worker | `GITLAB_DEFAULT_URL` | Instances users may sign in to and the worker may clone from: hosts or base URLs separated by commas or spaces, matched exactly (scheme, host, port, path). When set it must contain `GITLAB_DEFAULT_URL`. A session on an instance removed from the list is ignored. |
+| `BASE_PATH` | web | empty (root) | Sub-path behind a reverse proxy, e.g. `/whodidwhat`: empty or `/segment(/segment)*` with `[A-Za-z0-9._-]`, no trailing slash. Read at container start (one image serves any path). |
+| `WDW_TRUSTED_PROXY_HOPS` | web | `0` | Number of reverse proxies in front of the web port that append the client address to `X-Forwarded-For` (`1` behind one proxy). Used only to tell clients apart for the sign-in rate limit; with `0` the header is ignored and all clients share one budget. When set, only the proxies may reach the web port, otherwise a client connecting directly chooses its own address (processes on the host and containers of the compose network can reach it too: like the proxy, they are trusted, and could spend the sign-in budget of any address they name). |
+| `WDW_WEB_BIND` | compose | `127.0.0.1` | Host interface of the published web port. `0.0.0.0` only for a reverse proxy on another host, with the port firewalled to that proxy: plain http does not keep users signed in anywhere but on `localhost`, and sends their token in clear. |
+| `WDW_WEB_PORT` | compose | `3000` | Host port of the web container. |
+| `WDW_IMAGE_TAG` | compose | `latest` | Image tag to run: a release (`1.2.0`, `1.2`, `1`), `latest` (last release), `main` or `sha-<short>` (see [Images](#images)). |
+| `WDW_IMAGE_PREFIX` | compose | `ghcr.io/guillaume-lombardo/whodidwhat` | Registry and name prefix of the images (`-web`, `-worker` are appended): change it for a mirror. |
+| `WDW_UID`, `WDW_GID` | compose | `10001` | UID and GID of both containers, owner of the data volume (see [UID and GID](#uid-and-gid)). |
+| `WDW_WORKER_CONCURRENCY` | worker | `1` | Analyses at the same time, `1` or `2`. |
+| `WDW_JOB_TIMEOUT_MINUTES` | worker | `30` | Time limit of one job, clone and analysis (1–1440). |
+| `WDW_MAX_REPO_MB` | worker | `2048` | Largest clone on disk; the clone is stopped beyond it. |
+| `WDW_MIN_FREE_MB` | worker | `1024` | Free space to keep on the data volume; a clone is refused or stopped below it. |
+| `WDW_BLAME_JOBS` | worker | `4` | Concurrent `git blame` processes per analysis (1–16). |
+| `WDW_WORKER_MEM_LIMIT` | compose | `2g` | Memory limit of the worker container (its process count is capped at 256). |
+| `WDW_GIT_CA_FILE` | worker | empty | PEM bundle trusted by git for a GitLab behind a private CA (path inside the container; mount the file). Verification is never disabled. |
+| `NODE_EXTRA_CA_CERTS` | web | empty | Same for the web app's API calls (standard Node.js variable; not in `compose.yaml`: add it with an override, see [private CA](#gitlab-behind-a-private-ca)). |
+| `WDW_ALLOW_HTTP_GITLAB` | web | `false` | Tests and local development only: accept `http://` instances at sign-in. The worker never clones over http. |
+| `WDW_INSECURE_COOKIE` | web | `false` | Local development over plain http only: drops the cookie's `Secure` attribute. |
+| `WDW_DATA_DIR` | web, worker | `/data` | Data directory inside the containers. Leave as is with compose. |
+| `WORKER_URL` | web | `http://worker:8080` | Worker address. Leave as is with compose. |
+| `WORKER_PORT` | worker | `8080` | Worker's internal port. Leave as is with compose. |
+| `WDW_ALLOW_UNPINNED_GIT` | worker | unset | `1` accepts a git other than the image's pinned version. Development outside the image only (not passed by compose). |
+| `WDW_VERSION`, `WDW_REVISION` | images | set by the build | Version and commit shown in the footer and `/api/health`. Build arguments of the images, not settings. |
+| `WDW_PROXY_HTTP_PORT`, `WDW_PROXY_HTTPS_PORT` | proxy overlays | `80`, `443` | Host ports of the example proxy (`deploy/`). |
+| `WDW_SITE_ADDRESS` | Caddy overlay | `whodidwhat.example.com` | Site address Caddy serves and gets a certificate for. |
+| `WDW_UPSTREAM` | Caddy overlay | `web:3000` | Address of the web app as Caddy sees it. |
+| `WDW_NGINX_TLS_DIR` | nginx overlay | `./deploy/nginx/tls` | Directory holding `fullchain.pem` and `privkey.pem`. |
+| `WDW_ACME_EMAIL` | Traefik overlay | empty | Contact address for Let's Encrypt. |
+
+The proxy overlays also default `BASE_PATH` to `/whodidwhat` and `WDW_TRUSTED_PROXY_HOPS` to `1`
+(a value in `.env` wins: leave them empty there, or set exactly those).
+
+The secrets are `SESSION_SECRET`, `WORKER_INTERNAL_SECRET` and, if you write one in a
+`docker login` helper, your registry token. Keep `.env` readable by its owner only
+(`chmod 600 .env`) and out of version control.
+
+Limits that are not settings: sign-in 10 attempts per minute per client and 30 overall;
+*People & teams* changes (including undo, import and *Delete all*) 60 per minute per GitLab user
+and 600 overall; 50 queued analyses, 3 per GitLab user; 10 retries of failed analyses per user
+and hour. Beyond them the app answers `429` (with `Retry-After` for sign-in and *People &
+teams*).
+
+## Images
+
+Published by the [Images workflow](../.github/workflows/images.yml) to the GitHub Container
+Registry, for `linux/amd64` and `linux/arm64`:
+
+| Image | Tags |
+|---|---|
+| `ghcr.io/guillaume-lombardo/whodidwhat-web` | `1.2.0`, `1.2`, `1`, `latest` for a release tag `v1.2.0` (pre-releases such as `v1.3.0-rc.1` get only their own tag); `main` and `sha-<short>` for commits on `main` (when several land during one build, the ones in between may get no `sha-` tag) |
+| `ghcr.io/guillaume-lombardo/whodidwhat-worker` | the same |
+
+Run the same tag for both images. Pin a release (`WDW_IMAGE_TAG=1.2.0`) in production;
+`main` follows the development branch. Before the first release, only `main` and `sha-…` exist.
+
+The packages are **private** (like the repository): pulling needs `docker login ghcr.io` (or
+`podman login ghcr.io`) with a GitHub account that can read the repository and a personal access
+token (classic) with the `read:packages` scope.
+
+**Building the images yourself** (any architecture, or a fork) uses the overlay
+[`compose.build.yaml`](../compose.build.yaml):
+
+```sh
+docker compose -f compose.yaml -f compose.build.yaml up -d --build --wait
+```
+
+It tags them `whodidwhat-web:local` and `whodidwhat-worker:local`, built with `WDW_UID`/`WDW_GID`
+as the owner of `/data`.
+
+## Docker Compose and Podman
+
+[`compose.yaml`](../compose.yaml) works with Docker Compose v2 and with `podman compose`
+(Podman 4.7+ with the `docker-compose` provider, or `podman-compose`):
+
+- web starts once the worker is healthy (the worker creates and migrates the database first);
+- the worker's port is never published; web reaches it on the compose network with
+  `WORKER_INTERNAL_SECRET`;
+- both containers run as the same non-root UID/GID; the worker has a memory and process limit.
+
+Useful commands:
+
+```sh
+docker compose ps                     # health of both services
+docker compose logs -f web worker     # logs (never contain tokens)
+curl -fsS http://127.0.0.1:3000/whodidwhat/api/health   # with BASE_PATH=/whodidwhat
+docker compose down                   # stop (keeps the data volume)
+```
+
+### Podman (rootless)
+
+Tested rootless with Podman 5 and the `docker-compose` provider:
+
+```sh
+systemctl --user enable --now podman.socket   # the docker-compose provider talks to it
+podman login ghcr.io
+podman compose up -d --wait
+```
+
+- The containers' UID 10001 maps to a subordinate UID of your user (`/etc/subuid` needs a range
+  of at least 10002 IDs, 65536 by default). A named volume just works.
+- A bind mount instead of the named volume must belong to that mapped UID:
+  `podman unshare chown 10001:10001 ./data` (and add `:Z` to the mount on SELinux hosts).
+- To start at boot, use `loginctl enable-linger <user>` and a systemd user unit or Quadlet that
+  runs `podman compose up -d`.
+
+### UID and GID
+
+The published images run as UID/GID 10001 and own `/data` as such; a new named volume takes that
+ownership. To run as another UID/GID (`WDW_UID`/`WDW_GID`, e.g. to match a bind-mounted
+directory's owner), either build the images yourself (above), or give the volume to that user
+once:
+
+```sh
+docker compose run --rm --no-deps --user 0 worker chown -R "${WDW_UID}:${WDW_GID}" /data
+```
+
+Web and worker must always run with the same UID/GID (web writes the *People & teams* table and
+SQLite's WAL files in the same directory).
+
+## Data volume, backup and restore
+
+The `data` volume holds `whodidwhat.sqlite` (plus `-wal` and `-shm` files while running) and
+`clones/` (temporary). Keep it on a **local disk**: SQLite in WAL mode needs shared memory and
+file locks that network file systems (NFS, SMB, some cloud volumes) do not provide.
+
+What is worth backing up: *People & teams* (the work of your users; analyses can be recomputed
+and expire after 7 days anyway). Each user can also export their own with *Export JSON*.
+
+**Backup** (online, consistent, while the stack runs):
+
+```sh
+docker compose exec -T worker node -e "new (require('node:sqlite').DatabaseSync)('/data/whodidwhat.sqlite',{readOnly:true}).exec(\"VACUUM INTO '/data/backup.sqlite'\")"
+docker compose cp worker:/data/backup.sqlite "./whodidwhat-$(date +%F).sqlite"
+chmod 600 "./whodidwhat-$(date +%F).sqlite"   # it holds names and email addresses
+docker compose exec -T worker rm /data/backup.sqlite
+```
+
+The backup holds personal data (names and emails): store it accordingly. With the stack
+stopped, copying `whodidwhat.sqlite` out of the volume is also a valid backup.
+
+**Restore** (replaces the current database):
+
+```sh
+docker compose stop web worker
+docker compose run --rm --no-deps -T -v "$PWD/whodidwhat-2026-12-08.sqlite:/restore.sqlite:ro" \
+  worker sh -c 'rm -f /data/whodidwhat.sqlite-wal /data/whodidwhat.sqlite-shm && cp /restore.sqlite /data/whodidwhat.sqlite'
+docker compose up -d --wait
+```
+
+The worker migrates a restored older database at start. Restoring into a version older than the
+one that made the backup is not supported.
+
+## Upgrading
+
+```sh
+docker compose pull            # with WDW_IMAGE_TAG set to the new release
+docker compose up -d --wait
+```
+
+- Back up first: the worker migrates the database when it starts (forward only), before web
+  starts. Read the release notes for anything else.
+- Sessions survive an upgrade (same `SESSION_SECRET`); running analyses are marked *Interrupted*
+  and can be started again.
+- When a release changes `algoVersion` or `rulesHash` (shown in the footer), existing analyses
+  are no longer shown; branches are analysed again on demand and the old analyses expire within
+  7 days. *People & teams* are unaffected.
+- To go back, run the previous tag with the backup taken before upgrading.
+
+## Reverse proxy and HTTPS
+
+Serve whodidwhat over HTTPS: the session cookie is `Secure` (browsers drop it over plain http,
+except on `localhost`), `HttpOnly`, `SameSite=Lax` and limited to `Path=<BASE_PATH>`.
+
+**What the app expects from the proxy:**
+
+- **Forward the path unchanged** (`/whodidwhat/...` stays `/whodidwhat/...`): do not strip the
+  prefix. Set `BASE_PATH` to that prefix. The app answers `<BASE_PATH>` itself and redirects
+  `<BASE_PATH>/` to it.
+- **`Host` or `X-Forwarded-Host` = the host the browser sees, port included**, and
+  **`X-Forwarded-Proto` = the scheme the browser sees** (`https`). Every change (sign-in,
+  sign-out, analysis, *People & teams*) checks that the browser's `Origin` equals them; with
+  chained proxies the first value of each header is used.
+- **`X-Forwarded-For`** appended by the proxy, with `WDW_TRUSTED_PROXY_HOPS` = number of proxies,
+  and the web port reachable by the proxy only (`WDW_WEB_BIND=127.0.0.1` with a local proxy, the
+  compose network with a proxy in the same project, or a firewall).
+- Request bodies up to about 1 MB (*People & teams* import) and responses that may take 20 s (a
+  combined dashboard waiting on GitLab).
+- Give whodidwhat its own host name if you can: the cookie path scopes the cookie, but other
+  applications on the same host share the origin.
+
+The app sends `X-Frame-Options: DENY`, `frame-ancestors 'none'`, `Referrer-Policy: same-origin`
+and `X-Content-Type-Options: nosniff`; add HSTS at the proxy if you want it.
+
+Examples, runnable as compose overlays: the proxy joins the compose network and reaches
+`web:3000`, the web port stays on the host's loopback, and the overlay sets
+`BASE_PATH=/whodidwhat` and `WDW_TRUSTED_PROXY_HOPS=1` unless `.env` sets them. HSTS lines are
+included, commented out: uncomment them once HTTPS works for the whole host (browsers then
+refuse plain http for it). None of them gets access to the Docker socket.
+
+| Proxy | Files | Run |
+|---|---|---|
+| Caddy (automatic HTTPS) | [`deploy/caddy/Caddyfile`](../deploy/caddy/Caddyfile), [`compose.caddy.yaml`](../deploy/caddy/compose.caddy.yaml) | `WDW_SITE_ADDRESS=whodidwhat.example.com docker compose -f compose.yaml -f deploy/caddy/compose.caddy.yaml up -d` |
+| nginx | [`deploy/nginx/whodidwhat.conf`](../deploy/nginx/whodidwhat.conf), [`compose.nginx.yaml`](../deploy/nginx/compose.nginx.yaml) | certificate in `deploy/nginx/tls/`, then `docker compose -f compose.yaml -f deploy/nginx/compose.nginx.yaml up -d` |
+| Traefik v3 (Let's Encrypt) | [`deploy/traefik/whodidwhat.yaml`](../deploy/traefik/whodidwhat.yaml) (route, file provider), [`compose.traefik.yaml`](../deploy/traefik/compose.traefik.yaml) | host name in `whodidwhat.yaml`, then `WDW_ACME_EMAIL=you@example.com docker compose -f compose.yaml -f deploy/traefik/compose.traefik.yaml up -d` |
+
+`WDW_PROXY_HTTP_PORT` / `WDW_PROXY_HTTPS_PORT` change the host ports (default 80 and 443). With a
+proxy already running on the host, use its part only:
+
+**nginx** (on the host, web published on `127.0.0.1:3000`):
+
+```nginx
+location = /whodidwhat { proxy_pass http://127.0.0.1:3000; }
+location /whodidwhat/  { proxy_pass http://127.0.0.1:3000; }   # no trailing slash: keeps the prefix
+proxy_set_header Host              $http_host;                  # $http_host keeps the port
+proxy_set_header X-Forwarded-Host  $http_host;
+proxy_set_header X-Forwarded-Proto $scheme;
+proxy_set_header X-Forwarded-For   $proxy_add_x_forwarded_for;
+client_max_body_size 2m;
+```
+
+**Caddy** (defaults already forward the right headers):
+
+```caddy
+whodidwhat.example.com {
+	@whodidwhat path /whodidwhat /whodidwhat/*
+	reverse_proxy @whodidwhat 127.0.0.1:3000
+}
+```
+
+**Traefik**: add [`deploy/traefik/whodidwhat.yaml`](../deploy/traefik/whodidwhat.yaml) to its
+file provider, with the service URL `http://127.0.0.1:3000`, and the names of your HTTPS entry
+point (`entryPoints`, `websecure` in the example) and certificate resolver (`tls.certResolver`,
+`le`); no `StripPrefix` middleware. With
+the Docker provider instead, the same rule goes in labels of the `web` service; prefer a socket
+proxy that only allows reading containers to mounting the Docker socket in an internet-facing
+container (`:ro` does not limit the API).
+
+Behind a second proxy or a load balancer that terminates TLS before nginx, make sure the
+`X-Forwarded-Proto` that reaches the app says `https` (nginx: forward the incoming header instead
+of `$scheme`), and count both proxies in `WDW_TRUSTED_PROXY_HOPS`.
+
+## GitLab side
+
+### Tokens
+
+Each user signs in with their own token; it decides what they see. Accepted: personal, group or
+project access tokens, classic or fine-grained, with:
+
+- `read_api`: list groups, projects and branches, check access on every read;
+- `read_repository`: download the code (the worker clones with the user's token).
+
+`api` implies both for personal tokens. The rights are read from
+`GET /personal_access_tokens/self`; when that is unavailable (fine-grained tokens, older GitLab),
+they are probed (list a project, then read its git refs). A token missing one is refused with a
+message naming it. Group and project access tokens act as their bot user: every token of that bot
+shares one *People & teams* configuration. Advise users to give the token an expiry date; a
+revoked token ends the session at the next call.
+
+### Allow the server's IP (Rack::Attack)
+
+All git clones (and the sign-in's code-access probe) come from the server's IP with HTTP Basic
+authentication. If GitLab's failed-authentication ban for git over HTTP is enabled, a few refused
+clones (expired token, missing `read_repository`) can ban that IP for everyone, for the ban
+duration. Add the server's IP to the allowlist:
+
+- Omnibus (`/etc/gitlab/gitlab.rb`), then `gitlab-ctl reconfigure`:
+
+  ```ruby
+  gitlab_rails['rack_attack_git_basic_auth'] = {
+    'enabled' => true,
+    'ip_whitelist' => ['127.0.0.1', '203.0.113.10'],   # add the whodidwhat server's IP
+    'maxretry' => 10, 'findtime' => 60, 'bantime' => 3600
+  }
+  ```
+
+- Source installs: `rack_attack.git_basic_auth.ip_whitelist` in `gitlab.yml`; Helm chart:
+  `global.rackAttack.gitBasicAuth` (or the equivalent setting of your version).
+
+The IP GitLab sees is the server's outbound address (or that of a NAT or proxy in between).
+
+### API rate limits
+
+Every API call is made with the viewer's own token from the server's IP, so GitLab's
+*authenticated API rate limit* applies per user, and any per-IP limit applies to all users
+together. whodidwhat keeps the volume low: access checks are cached 5 minutes per user, project
+and branch (refusals too, for *People & teams*), a combined dashboard checks at most 6 projects
+at a time, and a sign-in makes about 3–6 calls. A user opening *People & teams* on an instance
+with many analysed branches triggers up to 200 checks the first time. If GitLab answers `429`,
+the app says "GitLab is rate limiting requests; retry later."; raise the limits in
+*Admin → Settings → Network → User and IP rate limits*, or exempt the server's IP if your GitLab
+allows it.
+
+### GitLab behind a private CA
+
+Mount the CA bundle in both containers and point both apps at it, with an override file next to
+`compose.yaml` (`compose.override.yaml` is read automatically):
+
+```yaml
+services:
+  web:
+    environment:
+      NODE_EXTRA_CA_CERTS: /etc/whodidwhat/ca.pem
+    volumes:
+      - ./ca.pem:/etc/whodidwhat/ca.pem:ro
+  worker:
+    environment:
+      WDW_GIT_CA_FILE: /etc/whodidwhat/ca.pem
+    volumes:
+      - ./ca.pem:/etc/whodidwhat/ca.pem:ro
+```
+
+## Troubleshooting
+
+Start with `docker compose ps`, `docker compose logs web worker` and
+`curl http://127.0.0.1:3000<BASE_PATH>/api/health` (version, `algoVersion` and `rulesHash` of the
+running build: give them when you report a problem).
+
+### The stack does not start
+
+| Symptom | Cause and fix |
+|---|---|
+| `required variable SESSION_SECRET is missing a value` (or `WORKER_INTERNAL_SECRET`, `GITLAB_DEFAULT_URL`) from compose | Set it in `.env`. |
+| web exits with `whodidwhat: invalid configuration: …` (exit 78) | The message names the variable: a secret shorter than 32 characters or equal to the other one, an invalid URL, `GITLAB_DEFAULT_URL … is not in GITLAB_ALLOWED_HOSTS`, an `http://` instance without the development flag, a bad flag or number. |
+| web exits with `BASE_PATH must be empty or /segment(/segment)* …` (exit 64) | Use `/whodidwhat`, not `whodidwhat` or `/whodidwhat/`. |
+| worker exits with `worker: WORKER_INTERNAL_SECRET must be set …` or `… must be an integer from …` | Fix the named variable. |
+| worker unhealthy, `/health` shows `"dataDir": false` | `/data` not writable by `WDW_UID`/`WDW_GID`: see [UID and GID](#uid-and-gid). |
+| web waits forever for the worker | The worker is unhealthy: `docker compose logs worker`. |
+| `pull access denied` / `unauthorized` from ghcr.io | Log in to ghcr.io (see [Images](#images)), or the tag does not exist (`latest` exists only after the first release: use `main`). |
+| Podman: containers unhealthy although the apps run | Use the `compose.yaml` of this version (its health checks avoid spaces, which Podman's Docker-compatible API splits). |
+
+### Sign-in and access
+
+| Symptom | Cause and fix |
+|---|---|
+| "… is not an allowed GitLab instance on this server." | Add the instance to `GITLAB_ALLOWED_HOSTS`, exactly as users type it (sub-path included); restart both containers. |
+| "This token is missing the read_api / read_repository scope." | Create a token with both scopes (see [Tokens](#tokens)). |
+| "GitLab rejected the token: it is invalid, expired or revoked." | New token. |
+| "The GitLab instance answered with a redirect …" | `GITLAB_DEFAULT_URL` is not the exact base URL (http vs https, missing or extra sub-path, old host name). |
+| "Could not reach the GitLab instance …" / "too slow" | DNS, firewall or proxy between the server and GitLab; for a private CA see above. |
+| `403 bad_origin`, "Request refused: cross-origin request." on sign-in or any change | The proxy does not forward `Host`/`X-Forwarded-Host` with the port the browser uses, or `X-Forwarded-Proto` says `http` while the browser uses https (TLS terminated by another proxy). See [Reverse proxy](#reverse-proxy-and-https). |
+| Signed in, then immediately signed out (or every page asks to sign in again) | The cookie is not sent back: plain http without `localhost` (use HTTPS), or `BASE_PATH` differs from the path the browser uses. |
+| `429` "Too many sign-in attempts" for everyone | Behind a proxy with `WDW_TRUSTED_PROXY_HOPS=0` all clients share one budget: set it to the number of proxies. |
+
+### Analyses
+
+| Symptom | Cause and fix |
+|---|---|
+| "GitLab refused to let the token download the code (read_repository needed)." for every user and project | The server's IP is probably banned by GitLab's Rack::Attack after failed git authentications: allow it (see [above](#allow-the-servers-ip-rackattack)) and wait for the ban to expire (or clear it on GitLab). For a single user: their token lacks `read_repository` or code access. |
+| "The repository is larger than the size this server accepts." / "Not enough free disk space …" / "… longer than the time limit." | Raise `WDW_MAX_REPO_MB`, free space (or lower `WDW_MIN_FREE_MB`), raise `WDW_JOB_TIMEOUT_MINUTES`. Such a failure is not retried for 15 minutes. |
+| `429 worker_busy` or `retry_limit` when starting an analysis | 50 jobs waiting at most, 3 per user, 10 retries of failed analyses per user and hour: wait, or raise `WDW_WORKER_CONCURRENCY` to 2 if the server has the CPU and memory. |
+| Analyses disabled (`worker_not_configured`) | `WORKER_INTERNAL_SECRET` is not set for web. |
+| *Interrupted* | The worker restarted (upgrade, out of memory: check `WDW_WORKER_MEM_LIMIT`); start it again. |
+| "GitLab is rate limiting requests; retry later." | See [API rate limits](#api-rate-limits). |
+
+### Database
+
+| Symptom | Cause and fix |
+|---|---|
+| `database is locked` / `SQLITE_BUSY` in the logs, or "not available yet" errors | The volume is on a network file system (move it to a local disk), two stacks share the same volume (use one `COMPOSE_PROJECT_NAME` per stack), or another process holds a write transaction on the file (a `sqlite3` shell left open): close it. Waits up to 5 s are normal. |
+| "Analyses are not available yet: the worker has not started." | The database file does not exist yet: the worker is not healthy, or web and worker do not share the volume. |
+| `worker: vacuum skipped: …` at start | Harmless: the one-time switch to incremental vacuum is retried at the next start. |
+
+### Sub-path
+
+| Symptom | Cause and fix |
+|---|---|
+| `404` at `https://host/whodidwhat` | `BASE_PATH` is empty while the proxy forwards `/whodidwhat`, or the proxy routes only `/whodidwhat/` (add the exact path too). |
+| Page loads without styles or scripts, `/_next/...` requests in `404` | The proxy strips the prefix (nginx `proxy_pass http://upstream/;` with a trailing slash, Traefik `StripPrefix`, Caddy `handle_path`): forward the path unchanged. |
+| Redirect loop on `/whodidwhat/` | The proxy itself redirects `/whodidwhat` to `/whodidwhat/`: remove that rule, the app does it the other way. |
+| Health check fails after changing `BASE_PATH` | Recreate the container (`docker compose up -d`): the path is applied at start. |
