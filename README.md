@@ -183,8 +183,8 @@ teams (0 to 20).
   as the other views. Identities and people in no team count as *Unassigned*.
 - **Storage:** one configuration per GitLab user per instance (normalized instance URL, numeric
   user id), on the server in the shared SQLite database (table `people_configs`, written by the
-  web app only), never in the browser. Two tabs editing at once: the second change is refused and
-  the page reloads. A group or project access token signs in as its bot user, so every token of
+  web app only), never in the browser. Two tabs editing at once, or a page left open after signing
+  in as someone else: the change is refused and the page reloads. A group or project access token signs in as its bot user, so every token of
   that bot user shares one configuration.
 - **Personal data:** the configuration holds git names and email addresses and is **not
   purged** with the analyses (7 days): it stays until you delete its people and teams (or import

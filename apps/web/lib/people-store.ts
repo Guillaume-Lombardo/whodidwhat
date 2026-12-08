@@ -80,7 +80,10 @@ export function changePeople(
     () => {
       const current = readPeople(db, owner);
       if (current.revision !== expected) throw new StaleRevision(current);
-      return save(db, owner, current.revision, change(current.doc), current.doc);
+      const next = change(current.doc);
+      // Nothing changed (the same import again, a repeated assignment): keep the undo state.
+      if (JSON.stringify(next) === JSON.stringify(current.doc)) return current;
+      return save(db, owner, current.revision, next, current.doc);
     },
     { behavior: 'immediate' },
   );

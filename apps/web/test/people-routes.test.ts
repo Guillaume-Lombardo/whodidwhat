@@ -30,6 +30,7 @@ import {
   setBranchHead,
   setProjectAccess,
   startFakeGitLab,
+  TOKENS,
 } from './support/fake-gitlab';
 
 /**
@@ -117,13 +118,19 @@ async function cookieFor(token: string, instance = fake.url): Promise<string> {
 type Person = { name: string; email: string; lines: number };
 
 /** A published analysis whose identities own `lines` each (one commit, one churn day each). */
-function publish(projectId: number, sha: string, people: Person[], instance = fake.url): void {
+function publish(
+  projectId: number,
+  sha: string,
+  people: Person[],
+  instance = fake.url,
+  branch = 'main',
+): void {
   const id = db
     .insert(analyses)
     .values({
       instance,
       projectId,
-      branch: 'main',
+      branch,
       sha,
       algoVersion: ALGO_VERSION,
       rulesHash: rulesHash(),
@@ -188,11 +195,18 @@ async function view(cookie: string): Promise<{ status: number; body: PeopleView 
   return { status: res.status, body: (await res.json()) as PeopleView };
 }
 
+/** The owner a page of this session shows (sent back with every change, like the browser). */
+async function ownerFor(cookie: string): Promise<string> {
+  return (await view(cookie)).body.owner;
+}
+
 async function change(
   cookie: string,
   body: unknown,
   headers: Record<string, string> = ORIGIN,
 ): Promise<{ status: number; body: PeopleState & { error?: { code: string } } }> {
+  if (typeof body === 'object' && body !== null && !('owner' in body))
+    body = { owner: await ownerFor(cookie), ...body };
   const res = await r.people.POST(
     new Request(`${APP}/whodidwhat/api/people`, {
       method: 'POST',
@@ -213,6 +227,8 @@ async function importDoc(
   status: number;
   body: PeopleState & { report: ImportReport; error?: { code: string; message: string } };
 }> {
+  if (!query.includes('owner=') && headers === ORIGIN)
+    query += `&owner=${encodeURIComponent(await ownerFor(cookie))}`;
   const res = await r.importRoute.POST(
     new Request(`${APP}/whodidwhat/api/people/import?${query}`, {
       method: 'POST',
@@ -252,7 +268,7 @@ describe('people & teams routes', () => {
     const cookie = await cookieFor(GOOD);
     const all = await view(cookie);
     expect(all.status).toBe(200);
-    expect(all.body.coverage).toEqual({ branches: 2, readable: 2, truncated: false });
+    expect(all.body.coverage).toEqual({ readable: 2, truncated: false });
     expect(all.body.identities.map((i) => [i.name, i.lines, i.projects])).toEqual([
       ['Alice Martin', 30, 1],
       ['alice', 20, 1],
@@ -264,13 +280,36 @@ describe('people & teams routes', () => {
     setProjectAccess(GOOD, 111, false);
     resetAccessCache();
     const limited = await view(cookie);
-    expect(limited.body.coverage).toEqual({ branches: 2, readable: 1, truncated: false });
+    expect(limited.body.coverage).toEqual({ readable: 1, truncated: false });
     expect(limited.body.identities.map((i) => [i.name, i.lines])).toEqual([
       ['Alice Martin', 30],
       ['Bob', 10],
     ]);
     expect(JSON.stringify(limited.body)).not.toContain('secret@hidden.example');
     expect(JSON.stringify(limited.body)).not.toContain('Alice.Martin@corp.example');
+  });
+
+  it('counts the projects of an identity, not its branches, and ends a rejected session', async () => {
+    publish(101, S1, [ALICE]);
+    setBranchHead(101, 'develop', S2);
+    publish(101, S2, [ALICE], fake.url, 'develop');
+    const cookie = await cookieFor(OTHER);
+    expect((await view(cookie)).body.identities.map((i) => [i.name, i.projects])).toEqual([
+      ['Alice Martin', 1],
+    ]);
+    resetAccessCache();
+    const token = TOKENS[OTHER];
+    if (!token) throw new Error('no token');
+    token.active = false; // revoked after sign-in: the access checks get 401
+    try {
+      const res = await r.people.GET(
+        new Request(`${APP}/whodidwhat/api/people`, { headers: { cookie } }),
+      );
+      expect(res.status).toBe(401);
+      expect(res.headers.get('set-cookie')).toMatch(/Max-Age=0/i);
+    } finally {
+      token.active = undefined;
+    }
   });
 
   it('keeps one configuration per GitLab user and instance', async () => {
@@ -308,6 +347,36 @@ describe('people & teams routes', () => {
     expect(db.select().from(peopleConfigs).all()).toHaveLength(3);
   });
 
+  it('refuses a change from a page of another user or instance (signed in again elsewhere)', async () => {
+    const goodPage = await ownerFor(await cookieFor(GOOD));
+    const bot = await cookieFor(BOT);
+    const elsewhere = await cookieFor(GOOD, second.url);
+    expect(goodPage).toBe(`${fake.url} 1`);
+    for (const cookie of [bot, elsewhere]) {
+      const merged = await change(cookie, {
+        owner: goodPage,
+        revision: 0,
+        op: 'merge',
+        identities: [ref(ALICE), ref(ALICE2)],
+        people: [],
+      });
+      expect(merged.status).toBe(409);
+      expect(merged.body.error?.code).toBe('stale');
+      const file = JSON.stringify({
+        format: 'whodidwhat-people',
+        version: 1,
+        teams: [],
+        people: [],
+      });
+      const q = `mode=replace&revision=0&owner=${encodeURIComponent(goodPage)}`;
+      expect((await importDoc(cookie, q, file)).status).toBe(409);
+      expect((await change(cookie, { owner: undefined, revision: 0, op: 'undo' })).status).toBe(
+        409,
+      );
+    }
+    expect(db.select().from(peopleConfigs).all()).toHaveLength(0);
+  });
+
   it('refuses a stale revision, bad changes and oversized bodies; undoes once', async () => {
     const cookie = await cookieFor(GOOD);
     expect((await change(cookie, { revision: 0, op: 'createTeam', name: 'Core' })).status).toBe(
@@ -326,6 +395,17 @@ describe('people & teams routes', () => {
     ] as const) {
       expect((await change(cookie, body)).status, JSON.stringify(body).slice(0, 60)).toBe(status);
     }
+    // A change that changes nothing keeps the revision and the undo state.
+    expect((await change(cookie, { revision: 1, op: 'createTeam', name: 'Core' })).status).toBe(
+      409,
+    ); // name taken
+    const same = await change(cookie, {
+      revision: 1,
+      op: 'renameTeam',
+      team: 'Core',
+      name: 'Core',
+    });
+    expect(same.body).toMatchObject({ revision: 1, canUndo: true });
     const undone = await change(cookie, { revision: 1, op: 'undo' });
     expect(undone.body).toMatchObject({ revision: 2, canUndo: false, doc: { teams: [] } });
     // Nothing left to undo: unchanged.

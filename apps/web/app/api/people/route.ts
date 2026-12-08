@@ -3,6 +3,7 @@ import { database } from '@/lib/analysis-api';
 import { withOriginCheck } from '@/lib/origin';
 import { applyPeopleOp, parsePeopleOp } from '@/lib/people';
 import {
+  checkOwner,
   ownerOf,
   peopleChange,
   peopleDatabase,
@@ -26,27 +27,33 @@ const MAX_CHANGE_BYTES = 512 * 1024;
  */
 export function GET(request: Request): Promise<Response> {
   return withGitLab(request, async (client, session): Promise<PeopleView> => {
-    const state = toState(readPeople(peopleDatabase(), ownerOf(session)));
+    const owner = ownerOf(session);
+    const state = toState(readPeople(peopleDatabase(), owner), owner);
     const seen = await seenIdentities(client, session, database());
     return { ...state, ...seen };
   });
 }
 
 /**
- * `POST {revision, op, ...}`: one change (see `PeopleOp`), or `{revision, op: "undo"}`. Refused
+ * `POST {owner, revision, op, ...}`: one change (see `PeopleOp`), or `{revision, op: "undo"}`. Refused
  * with 409 when the configuration changed since `revision` was read.
  */
 export const POST = withOriginCheck((request: Request): Promise<Response> =>
   withGitLab(request, async (_client, session): Promise<PeopleState> => {
     const body = await readJsonBody(request, MAX_CHANGE_BYTES);
-    const revision = revisionParam((body as { revision?: unknown } | null)?.revision);
-    const db = peopleDatabase();
     const owner = ownerOf(session);
+    checkOwner(owner, (body as { owner?: unknown } | null)?.owner);
+    const revision = revisionParam((body as { revision?: unknown }).revision);
+    const db = peopleDatabase();
     if ((body as { op?: unknown }).op === 'undo')
-      return toState(peopleChange(() => undoPeople(db, owner, revision)));
+      return toState(
+        peopleChange(() => undoPeople(db, owner, revision)),
+        owner,
+      );
     const op = peopleChange(() => parsePeopleOp(body));
     return toState(
       peopleChange(() => changePeople(db, owner, revision, (doc) => applyPeopleOp(doc, op))),
+      owner,
     );
   }),
 );

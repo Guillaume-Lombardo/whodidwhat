@@ -164,7 +164,7 @@ export function PeopleScreen() {
         const state = await apiFetch<PeopleState>('/api/people', {
           method: 'POST',
           headers: { 'content-type': 'application/json' },
-          body: JSON.stringify({ revision: view.revision, ...op }),
+          body: JSON.stringify({ owner: view.owner, revision: view.revision, ...op }),
         });
         apply(state, done);
       } catch (err) {
@@ -227,8 +227,6 @@ export function PeopleScreen() {
           <p className="mt-1 text-xs text-zinc-500" data-testid="coverage">
             Identities of {whole.format(v.coverage.readable)} analysed{' '}
             {v.coverage.readable === 1 ? 'branch' : 'branches'} your token can read
-            {v.coverage.branches > v.coverage.readable &&
-              ` (${whole.format(v.coverage.branches - v.coverage.readable)} other analysed branches are not readable with your token and are left out)`}
             {v.coverage.truncated && '; only the most recent analysed branches are looked at'}.
           </p>
         </div>
@@ -242,6 +240,7 @@ export function PeopleScreen() {
           </Button>
           <ExportButton />
           <ImportForm
+            owner={v.owner}
             revision={v.revision}
             onDone={(state, report) => apply(state, <ImportSummary report={report} />)}
             onError={failed}
@@ -804,10 +803,12 @@ function ExportButton() {
 const MAX_IMPORT_BYTES = 1_000_000;
 
 function ImportForm({
+  owner,
   revision,
   onDone,
   onError,
 }: {
+  owner: string;
   revision: number;
   onDone: (state: PeopleState, report: ImportReport) => void;
   onError: (err: unknown) => void;
@@ -832,7 +833,7 @@ function ImportForm({
     setBusy(true);
     try {
       const result = await apiFetch<PeopleState & { report: ImportReport }>(
-        `/api/people/import?mode=${mode}&revision=${String(revision)}`,
+        `/api/people/import?mode=${mode}&owner=${encodeURIComponent(owner)}&revision=${String(revision)}`,
         {
           method: 'POST',
           headers: { 'content-type': 'application/json' },

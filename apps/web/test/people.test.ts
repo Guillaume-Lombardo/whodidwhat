@@ -186,6 +186,7 @@ describe('changes', () => {
 
   it('validates change requests strictly', () => {
     expect(() => parsePeopleOp({ op: 'drop' })).toThrow(/Unknown change/);
+    expect(() => parsePeopleOp({ op: 'constructor' })).toThrow(/Unknown change/);
     expect(() => parsePeopleOp({ op: 'detach', identities: [], extra: 1 })).toThrow(
       /unknown field/,
     );
@@ -200,6 +201,51 @@ describe('changes', () => {
       op: 'detach',
       identities: [alice],
     });
+  });
+});
+
+describe('limits and cost of changes', () => {
+  it('refuses a merge whose people are in more teams together than a person may be', () => {
+    const teams = Array.from({ length: 22 }, (_, i) => `T${String(i)}`);
+    const d = doc(
+      [
+        { name: 'A', teams: teams.slice(0, 11), identities: [alice] },
+        { name: 'B', teams: teams.slice(11), identities: [bob] },
+      ],
+      teams,
+    );
+    expect(() => apply(d, { op: 'merge', people: ['A', 'B'], identities: [] })).toThrow(/22 teams/);
+  });
+
+  it('names thousands of identities with one name quickly (numbered once each)', () => {
+    // Long names and emails: "name <email>" cut at 200 characters collides too.
+    const many = Array.from({ length: 2000 }, (_, i) => ({
+      name: 'N'.repeat(150),
+      email: `${'e'.repeat(60)}${String(i)}@example.com`,
+    }));
+    const t = performance.now();
+    const out = apply(doc(), { op: 'assign', identities: many, people: [], team: 'T' });
+    expect(performance.now() - t).toBeLessThan(2000);
+    const names = out.people.map((p) => p.name.toLowerCase());
+    expect(new Set(names).size).toBe(2000);
+    expect(names).toContain(`${'n'.repeat(150)} (2)`);
+  });
+
+  it('merges a large import quickly', () => {
+    const big = (prefix: string) =>
+      doc(
+        Array.from({ length: 4000 }, (_, i) => ({
+          name: `${prefix} ${String(i)}`,
+          teams: [],
+          identities: [{ name: `p${String(i)}`, email: `p${String(i)}@example.com` }],
+        })),
+      );
+    const t = performance.now();
+    const { report } = importPeopleDoc(big('Person'), big('Person'), 'merge');
+    const { report: other } = importPeopleDoc(big('Person'), big('Other'), 'merge');
+    expect(performance.now() - t).toBeLessThan(3000);
+    expect(report).toMatchObject({ peopleAdded: 0, peopleUpdated: 0, identitiesAdded: 0 });
+    expect(other.conflicts.length + other.moreConflicts).toBe(4000);
   });
 });
 
@@ -309,6 +355,25 @@ describe('suggestions', () => {
       name: 'Élodie',
     });
     expect(after).toHaveLength(2);
+  });
+
+  it('names a suggestion of loose identities freely when a person already has the name', () => {
+    const d = doc([{ name: 'Alex Martin', teams: [], identities: [carol] }]);
+    const s = peopleSuggestions(d, [
+      { name: 'Alex Martin', email: 'alex@a.example', lines: 3 },
+      { name: 'alex martin', email: 'am@b.example', lines: 2 },
+    ]);
+    expect(s.map((x) => x.name)).toEqual(['Alex Martin <alex@a.example>']);
+    const [first] = s;
+    if (!first) throw new Error('no suggestion');
+    expect(
+      apply(d, {
+        op: 'merge',
+        people: first.people,
+        identities: first.identities,
+        name: first.name,
+      }).people,
+    ).toHaveLength(2);
   });
 });
 

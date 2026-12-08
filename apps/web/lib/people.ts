@@ -252,13 +252,14 @@ export const MAX_OP_ITEMS = 2000;
 
 /** Validates a change request (`revision` and `op` are read by the route). */
 export function parsePeopleOp(value: unknown): PeopleOp {
-  if (!isPlainObject(value) || typeof value.op !== 'string' || !(value.op in OP_FIELDS))
+  if (!isPlainObject(value) || typeof value.op !== 'string' || !Object.hasOwn(OP_FIELDS, value.op))
     throw new PeopleError('bad_request', 'Unknown change.');
   const op = value.op as PeopleOp['op'];
   const [required, optional] = OP_FIELDS[op];
   const body = { ...value };
   delete body.op;
   delete body.revision;
+  delete body.owner;
   try {
     checkKeys(body, 'change', required, optional);
     const out: Record<string, unknown> = { op };
@@ -287,9 +288,14 @@ export function parsePeopleOp(value: unknown): PeopleOp {
   }
 }
 
-function personIndex(doc: PeopleDoc, name: string): number {
-  const i = doc.people.findIndex((p) => foldName(p.name) === foldName(name));
-  if (i === -1) throw new PeopleError('not_found', `No person named "${name}".`);
+/** Index of each person by folded name (built once per change: changes name thousands). */
+function nameIndex(doc: PeopleDoc): Map<string, number> {
+  return new Map(doc.people.map((p, i) => [foldName(p.name), i]));
+}
+
+function personIndex(names: ReadonlyMap<string, number>, name: string): number {
+  const i = names.get(foldName(name));
+  if (i === undefined) throw new PeopleError('not_found', `No person named "${name}".`);
   return i;
 }
 
@@ -311,14 +317,36 @@ function nameTaken(doc: PeopleDoc, name: string, except: ReadonlySet<number> = n
   return doc.people.some((p, i) => !except.has(i) && foldName(p.name) === foldName(name));
 }
 
-/** A free person name for a loose identity: its name, else with its email, else numbered. */
-function freePersonName(doc: PeopleDoc, id: IdentityRef): string {
+/** Folded names in use, and the next number tried per base name (see `freePersonName`). */
+interface NameTaker {
+  taken: Set<string>;
+  next: Map<string, number>;
+}
+
+const nameTaker = (doc: PeopleDoc): NameTaker => ({
+  taken: new Set(doc.people.map((p) => foldName(p.name))),
+  next: new Map(),
+});
+
+/**
+ * A free person name for a loose identity, marked as taken: its name, else with its email, else
+ * numbered. Constant time per name (a change may hold thousands of identities with one name).
+ */
+function freePersonName(names: NameTaker, id: IdentityRef): string {
   const base = (id.name.trim() || id.email.trim() || 'Unnamed').slice(0, 150);
-  const candidates = [base, `${base} <${id.email}>`.slice(0, PEOPLE_LIMITS.personName)];
-  for (const c of candidates) if (!nameTaken(doc, c)) return c;
-  for (let n = 2; ; n++) {
+  const take = (c: string) => {
+    names.taken.add(foldName(c));
+    return c;
+  };
+  for (const c of [base, `${base} <${id.email}>`.slice(0, PEOPLE_LIMITS.personName)])
+    if (!names.taken.has(foldName(c))) return take(c);
+  const folded = foldName(base);
+  for (let n = names.next.get(folded) ?? 2; ; n++) {
     const c = `${base} (${String(n)})`;
-    if (!nameTaken(doc, c)) return c;
+    if (!names.taken.has(foldName(c))) {
+      names.next.set(folded, n + 1);
+      return take(c);
+    }
   }
 }
 
@@ -329,11 +357,14 @@ function targets(
   identities: IdentityRef[],
 ): { persons: number[]; loose: IdentityRef[] } {
   const owners = ownerIndex(doc);
+  const names = nameIndex(doc);
+  const chosen = new Set<number>();
   const persons: number[] = [];
   const add = (i: number) => {
-    if (!persons.includes(i)) persons.push(i);
+    if (!chosen.has(i)) persons.push(i);
+    chosen.add(i);
   };
-  for (const name of people) add(personIndex(doc, name));
+  for (const name of people) add(personIndex(names, name));
   const loose = new Map<string, IdentityRef>();
   for (const id of identities) {
     const owner = owners.get(identityKey(id));
@@ -373,11 +404,12 @@ export function applyPeopleOp(current: PeopleDoc, op: PeopleOp): PeopleDoc {
         identities.push(...p.identities);
       }
       identities.push(...loose);
-      const merged: PersonDoc = {
-        name: name.trim(),
-        teams: teams.slice(0, PEOPLE_LIMITS.teamsPerPerson),
-        identities,
-      };
+      if (teams.length > PEOPLE_LIMITS.teamsPerPerson)
+        throw new PeopleError(
+          'too_large',
+          `Together they are in ${String(teams.length)} teams; a person can be in ${String(PEOPLE_LIMITS.teamsPerPerson)}.`,
+        );
+      const merged: PersonDoc = { name: name.trim(), teams, identities };
       const at = first ?? doc.people.length;
       const gone = new Set(persons);
       const kept = doc.people.filter((_, i) => !gone.has(i));
@@ -391,8 +423,11 @@ export function applyPeopleOp(current: PeopleDoc, op: PeopleOp): PeopleDoc {
       if (persons.length + loose.length === 0)
         throw new PeopleError('bad_request', 'Select identities or people to assign.');
       const team = addTeam(doc, op.team);
+      if (doc.people.length + loose.length > PEOPLE_LIMITS.people)
+        throw new PeopleError('too_large', `At most ${String(PEOPLE_LIMITS.people)} people.`);
+      const names = nameTaker(doc);
       for (const id of loose) {
-        doc.people.push({ name: freePersonName(doc, id), teams: [], identities: [id] });
+        doc.people.push({ name: freePersonName(names, id), teams: [], identities: [id] });
         persons.push(doc.people.length - 1);
       }
       for (const i of persons) {
@@ -415,22 +450,23 @@ export function applyPeopleOp(current: PeopleDoc, op: PeopleOp): PeopleDoc {
     }
     case 'unassign': {
       const team = teamName(doc, op.team);
+      const names = nameIndex(doc);
       for (const name of op.people) {
-        const p = doc.people[personIndex(doc, name)];
+        const p = doc.people[personIndex(names, name)];
         if (p) p.teams = p.teams.filter((t) => t !== team);
       }
       break;
     }
     case 'mainTeam': {
       const team = teamName(doc, op.team);
-      const p = doc.people[personIndex(doc, op.person)];
+      const p = doc.people[personIndex(nameIndex(doc), op.person)];
       if (!p?.teams.includes(team))
         throw new PeopleError('bad_request', `"${op.person}" is not in team "${team}".`);
       p.teams = [team, ...p.teams.filter((t) => t !== team)];
       break;
     }
     case 'renamePerson': {
-      const i = personIndex(doc, op.person);
+      const i = personIndex(nameIndex(doc), op.person);
       if (nameTaken(doc, op.name, new Set([i])))
         throw new PeopleError('name_taken', `Another person is already named "${op.name}".`);
       const p = doc.people[i];
@@ -459,7 +495,8 @@ export function applyPeopleOp(current: PeopleDoc, op: PeopleOp): PeopleDoc {
       break;
     }
     case 'deletePeople': {
-      const gone = new Set(op.people.map((name) => personIndex(doc, name)));
+      const names = nameIndex(doc);
+      const gone = new Set(op.people.map((name) => personIndex(names, name)));
       doc.people = doc.people.filter((_, i) => !gone.has(i));
       break;
     }
@@ -551,9 +588,11 @@ export function importPeopleDoc(
   }
   const canonicalTeam = (name: string) =>
     doc.teams.find((t) => foldName(t.name) === foldName(name))?.name ?? name;
+  // Indexes built once and kept up to date (an import holds thousands of people).
+  const owners = ownerIndex(doc);
+  const names = nameIndex(doc);
   for (const p of incoming.people) {
-    const owners = ownerIndex(doc);
-    const existing = doc.people.findIndex((x) => foldName(x.name) === foldName(p.name));
+    const existing = names.get(foldName(p.name)) ?? -1;
     const fresh: IdentityRef[] = [];
     for (const id of p.identities) {
       const owner = owners.get(identityKey(id));
@@ -575,8 +614,11 @@ export function importPeopleDoc(
       if (fresh.length > 0 || newTeams.length > 0) report.peopleUpdated++;
       target.identities.push(...fresh);
       target.teams.push(...newTeams);
+      for (const id of fresh) owners.set(identityKey(id), existing);
     } else if (fresh.length > 0) {
-      doc.people.push({ name: p.name, teams, identities: fresh });
+      const at = doc.people.push({ name: p.name, teams, identities: fresh }) - 1;
+      names.set(foldName(p.name), at);
+      for (const id of fresh) owners.set(identityKey(id), at);
       report.peopleAdded++;
     } else {
       report.peopleSkipped++;
@@ -709,6 +751,7 @@ export function peopleSuggestions(
     return p ? p.identities.reduce((a, id) => a + (lines.get(identityKey(id)) ?? 0), 0) : 0;
   };
   const out = new Map<string, Suggestion & { lines: number }>();
+  const names = nameTaker(doc);
   for (const g of groups.values()) {
     if (g.units.size < 2) continue;
     const units = [...g.units].sort((a, b) => unitLines(b) - unitLines(a) || a.localeCompare(b));
@@ -725,7 +768,9 @@ export function peopleSuggestions(
         if (ref) identities.push(ref);
       }
     }
-    const name = people[0] ?? identities[0]?.name ?? '';
+    // Loose identities only: their name, or a free one if a person already has it.
+    const first = identities[0];
+    const name = people[0] ?? (first ? freePersonName(names, first) : '');
     if (!name.trim()) continue;
     out.set(id, {
       id,

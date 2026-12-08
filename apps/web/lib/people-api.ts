@@ -31,16 +31,35 @@ export function peopleDatabase(): Db {
 
 /** What the browser gets after every read or change. */
 export interface PeopleState {
+  /** Whose configuration this is (instance and user id): sent back with every change. */
+  owner: string;
   revision: number;
   canUndo: boolean;
   doc: PeopleDoc;
 }
 
-export const toState = (s: StoredPeople): PeopleState => ({
+const ownerKey = (owner: PeopleOwner) => `${owner.instance} ${String(owner.userId)}`;
+
+export const toState = (s: StoredPeople, owner: PeopleOwner): PeopleState => ({
+  owner: ownerKey(owner),
   revision: s.revision,
   canUndo: s.canUndo,
   doc: s.doc,
 });
+
+/**
+ * A change must come from a page showing this owner's configuration: after signing in as someone
+ * else (or on another instance) in another tab, an old page's change is refused, not applied to
+ * the new owner's configuration with identities the old one could see.
+ */
+export function checkOwner(owner: PeopleOwner, sent: unknown): void {
+  if (sent !== ownerKey(owner))
+    throw new RequestError(
+      409,
+      'stale',
+      'You signed in as another user or on another instance. Your people and teams were reloaded.',
+    );
+}
 
 /** An identity seen in an analysis the viewer may read, with its lines summed over them. */
 export interface SeenIdentity extends IdentityRef {
@@ -53,11 +72,9 @@ export interface SeenIdentity extends IdentityRef {
 export interface PeopleView extends PeopleState {
   identities: SeenIdentity[];
   coverage: {
-    /** Analysed branches of this instance looked at (most recent first, at most MAX_BRANCHES). */
-    branches: number;
     /** Branches whose current analysis the viewer's token can read. */
     readable: number;
-    /** More analysed branches exist than were looked at. */
+    /** More analysed branches exist than were looked at (MAX_BRANCHES, most recent first). */
     truncated: boolean;
   };
 }
@@ -96,6 +113,7 @@ export async function seenIdentities(
   return db.transaction(
     () => {
       const seen = new Map<string, SeenIdentity>();
+      const projects = new Map<string, Set<number>>();
       let readable = 0;
       for (const { id, branch, status, headSha } of checked) {
         if (status.state !== 'ready' || headSha === null) continue;
@@ -113,8 +131,11 @@ export async function seenIdentities(
           for (let l = 0; l < width; l++) lines += cube.head[i * width + l] ?? 0;
           const key = identityKey(p);
           const entry = seen.get(key) ?? { name: p.name, email: p.email, lines: 0, projects: 0 };
+          const ids = projects.get(key) ?? new Set<number>();
+          ids.add(id); // two branches of one project count once
+          projects.set(key, ids);
           entry.lines += lines;
-          entry.projects++;
+          entry.projects = ids.size;
           seen.set(key, entry);
         });
       }
@@ -122,7 +143,7 @@ export async function seenIdentities(
         identities: [...seen.values()].sort(
           (a, b) => b.lines - a.lines || a.name.localeCompare(b.name),
         ),
-        coverage: { branches: named.length, readable, truncated: all.length > named.length },
+        coverage: { readable, truncated: all.length > named.length },
       };
     },
     { behavior: 'deferred' },

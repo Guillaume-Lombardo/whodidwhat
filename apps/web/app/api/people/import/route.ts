@@ -8,6 +8,7 @@ import {
   parsePeopleDoc,
 } from '@/lib/people';
 import {
+  checkOwner,
   ownerOf,
   peopleChange,
   peopleDatabase,
@@ -21,7 +22,7 @@ import { changePeople } from '@/lib/people-store';
 export const dynamic = 'force-dynamic';
 
 /**
- * `POST ?mode=merge|replace&revision=<n>` with an exported document as the body (at most 1 MB):
+ * `POST ?mode=merge|replace&owner=<owner>&revision=<n>` with an exported document as the body (at most 1 MB):
  * validated strictly, then merged into the viewer's configuration or replacing it. The answer
  * reports what was added and the conflicts (identities already in another person stay there).
  * Undoable like any change.
@@ -32,6 +33,8 @@ export const POST = withOriginCheck((request: Request): Promise<Response> =>
     const mode = q.get('mode') as ImportMode;
     if (mode !== 'merge' && mode !== 'replace')
       throw new RequestError(400, 'bad_request', 'mode must be "merge" or "replace".');
+    const owner = ownerOf(session);
+    checkOwner(owner, q.get('owner'));
     const rawRevision = q.get('revision');
     const revision = revisionParam(
       rawRevision !== null && /^\d{1,15}$/.test(rawRevision) ? Number(rawRevision) : null,
@@ -41,13 +44,13 @@ export const POST = withOriginCheck((request: Request): Promise<Response> =>
     const incoming = peopleChange(() => parsePeopleDoc(body));
     let report: ImportReport | undefined;
     const state = peopleChange(() =>
-      changePeople(peopleDatabase(), ownerOf(session), revision, (doc) => {
+      changePeople(peopleDatabase(), owner, revision, (doc) => {
         const result = importPeopleDoc(doc, incoming, mode);
         report = result.report;
         return result.doc;
       }),
     );
     if (!report) throw new Error('import report missing');
-    return { ...toState(state), report };
+    return { ...toState(state, owner), report };
   }),
 );

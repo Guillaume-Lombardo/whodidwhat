@@ -27,7 +27,7 @@ export async function GET(request: Request): Promise<Response> {
   }
   const host = new URL(session.instance).host.replace(/[^A-Za-z0-9.-]/g, '_');
   const day = new Date().toISOString().slice(0, 10);
-  return new Response(`${JSON.stringify(exportPeopleDoc(doc, session.instance), null, 2)}\n`, {
+  return new Response(`${JSON.stringify(exportPeopleDoc(doc, session.instance))}\n`, {
     headers: {
       'Content-Type': 'application/json; charset=utf-8',
       'Content-Disposition': `attachment; filename="whodidwhat-people-${host}-${day}.json"`,

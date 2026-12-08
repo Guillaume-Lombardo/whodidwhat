@@ -24,7 +24,7 @@ test.describe('people & teams', () => {
     await expect(page.getByRole('heading', { name: 'People & teams' })).toBeVisible();
     // Start from an empty configuration (the spec may run again on the same data).
     await page.request.post(
-      `${BASE}/api/people/import?mode=replace&revision=${await revision(page)}`,
+      `${BASE}/api/people/import?mode=replace&${await ownerAndRevision(page)}`,
       {
         data: { format: 'whodidwhat-people', version: 1, teams: [], people: [] },
         headers: { origin: new URL(page.url()).origin },
@@ -120,7 +120,9 @@ test.describe('people & teams', () => {
   });
 });
 
-async function revision(page: import('@playwright/test').Page): Promise<number> {
+/** The query a page sends with an import (whose configuration, at which revision). */
+async function ownerAndRevision(page: import('@playwright/test').Page): Promise<string> {
   const res = await page.request.get(`${BASE}/api/people`);
-  return ((await res.json()) as { revision: number }).revision;
+  const { owner, revision } = (await res.json()) as { owner: string; revision: number };
+  return `owner=${encodeURIComponent(owner)}&revision=${String(revision)}`;
 }
