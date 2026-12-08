@@ -1,0 +1,140 @@
+# whodidwhat — plan
+
+## Goal
+Self-hosted web app (Next.js) for a work team to quickly see "who did what" in GitLab repos and groups:
+surviving lines (line ownership) over time per author, cumulative stacked chart, split by language,
+project, project group and user-defined teams; plus a churn chart. Quick visualisation, exact under
+documented and versioned rules, not enterprise-critical. Repos < 10k commits each.
+
+## 1. Ownership algorithm (core)
+- Worker clones the branch (bare), replays first-parent history once, oldest → newest, maintaining
+  per-file arrays of line owners (interned identity ids). `--root`: root commit diffed against the
+  empty tree. Output streamed, never buffered.
+- Non-merge first-parent commit: added lines → commit author; removed lines → removed from their
+  current owner.
+- **Merge commit M:** first-parent gives the timeline (when lines land on the branch), not the
+  attribution. For every tracked text file that M changes relative to its first parent, run ONE
+  full-file `git blame --porcelain M -- <path>` (full history, no `--first-parent`) and replace that
+  file's owner array with the result, emitting the resulting re-attribution deltas. This matches
+  blame even when the merge result is identical to a second-parent blob (blame passes the whole file
+  to that parent). Conflict-resolution lines stay with the merger, as in blame.
+  Blames run with bounded parallelism.
+- **Performance budget (acceptance criterion of lot 1):** a realistic repo of 5–10k commits
+  with merge-commit MRs analysed in ≤ 10 min on the target host. If not met, revisit the plan before
+  lot 3.
+- **Exact commands fixed and versioned** (`algoVersion`): git version pinned in the image (oracle
+  runs in that same image in CI and locally), `GIT_CONFIG_NOSYSTEM=1`, empty `HOME`,
+  `--no-ext-diff --no-textconv --no-color`, `-c core.quotePath=false`, `-c diff.renameLimit=0`,
+  explicit `--diff-merges=first-parent`, explicit `--diff-algorithm` shared with blame. Paths/modes
+  parsed from raw `-z` output; never split `diff --git` on spaces; a type change (`T`) yields two
+  patch blocks (delete + add).
+- **Mailmap applied everywhere** (blame cannot disable it): log uses `%aN`/`%aE`; every command
+  (replay, blame, churn, oracle) gets an explicit `-c mailmap.blob=<analysed sha>:.mailmap`, so all
+  history is resolved with the analysed revision's mailmap. Our alias layer works on top of mailmapped
+  identities.
+- **Attributes disabled everywhere** (no `-diff`/`.gitattributes` influence, in replay, churn
+  and oracle): binary = git's content heuristic only, so binaryness only changes when content
+  changes. Fixtures are tested on bare clones exactly like production. Mechanism: every git command
+  runs with the attribute source set to the empty tree (`GIT_ATTR_SOURCE` / `attr.tree`, per the
+  pinned git version), `GIT_ATTR_NOSYSTEM=1` and `core.attributesFile=/dev/null`; a fixture marks a text file
+  `-diff`/`binary` in `.gitattributes` and asserts it is still tracked.
+- **Rules** (global to the server, hashed as `rulesHash`): ownership tracked for ALL text files.
+  **Language and excluded flag are determined during replay from the line's current path; a
+  rename emits transfer deltas (−n source class / +n target class).** Excluded from totals:
+  vendored/generated/lockfiles. Never tracked: binaries, symlinks `120000`, submodules `160000`.
+  Git emits no hunks when either side is binary, so binaryness of the post-image is checked from its
+  blob (persistent `git cat-file --batch`, NUL in the first 8000 bytes, as git does).
+  Text → binary transition: all tracked lines of the file removed. Binary → text transition: owners
+  rebuilt with one full-file `git blame` at that commit (like merges, on merge and non-merge commits,
+  to stay consistent with the oracle); fixture with both transitions
+  and a line common to all three versions.
+  Mode-only change: no line change. No-EOL and CRLF handled. Empty commit: a point with zero delta.
+  Language by extension (Linguist-like table).
+- **Out of scope v1:** ignore-whitespace (`-w`), cross-file line moves (blame `-C`), blame `-M`.
+- **Oracle / tests (lot 1):** scripted fixture repos (renames, merge-commit MRs, conflicts, merge
+  result equal to the second-parent blob, same line added on both sides, squash, binaries, symlinks,
+  submodules, type changes, mode changes, no-EOL, CRLF, quoted/non-UTF-8 paths, empty commits,
+  exclusion-crossing renames, `.mailmap`). On non-ambiguous fixtures, ownership must equal
+  `git blame --porcelain <commit>` (no `--first-parent`) for every file and line, checked at several
+  first-parent commits. Ambiguous `log -M` pairings (identical files renamed together): replay is the
+  reference, expected owners stated explicitly.
+
+## 2. Time model & data model
+- Per first-parent commit: sha, first-parent rank, author date, committer date, mailmapped identity.
+- Ownership x-axis: committer date of the first-parent commit, made monotonic
+  (`max(previous, current)`), documented. Per-commit axis available for a single repo.
+- Ownership storage: `ownership_delta(analysis_id, commit_idx, identity_id, language, excluded,
+  delta)`; cumulative at read; multi-project aggregation resamples on time buckets with
+  carry-forward.
+- **Churn storage (separate):** `churn_day(analysis_id, day_utc, identity_id, language,
+  excluded, added, removed)` from `--raw --numstat -z` over all non-merge commits reachable from the
+  analysed sha, attributed to the commit author, dated by author date; symlinks/submodules/binaries
+  skipped; same exclusion rules; same `-M`, `diff.renameLimit=0` and `--diff-algorithm` as the
+  replay, so a rename counts only its modified lines (fixture assertion). Merge conflict-resolution
+  lines are not counted in churn (documented).
+- **Churn display:** shown only in time mode (hidden in per-commit mode); chart bounds anchored
+  to the ownership timeline (outlier author dates clamped into it).
+- Aliases/teams applied at read time.
+- **Analysis key** `(normalized instance host, numeric project id, branch, analysed sha,
+  algoVersion, rulesHash)`. The expected sha (from the branches API) is only used to dedup before
+  cloning; the worker clones, reads the cloned sha, analyses exactly that immutable sha and publishes
+  it atomically under its own immutable key. The "current" analysis is selected at read time by the
+  head sha GitLab returns in the access check (no ancestry comparison, so rebases/force-pushes and
+  jobs finishing out of order are safe; tested). Analyses not matching the current head are deleted
+  after 15 min; a read miss refreshes the branch head once. Everything analysis-related purged after 7 days.
+
+## 3. Security
+- **Instance allowlist** `GITLAB_ALLOWED_HOSTS` (default: host of `GITLAB_DEFAULT_URL`); HTTPS only
+  (http only with an explicit dev flag); no HTTP redirects followed; git
+  `http.followRedirects=false`, `GIT_ALLOW_PROTOCOL=https`. **Clone URL built from the allowed
+  host + project path, never taken from API responses (`http_url_to_repo`).**
+- **Token:** AEAD-encrypted httpOnly cookie, `Secure`, `SameSite=Lax`, short TTL; Origin check on
+  mutations; never logged. Scopes from `GET /personal_access_tokens/self` (graceful fallback);
+  required `read_api` + `read_repository` (fine-grained PAT equivalents incl. code download),
+  verified in lot 2.
+- **Web → worker:** compose-internal network, `WORKER_INTERNAL_SECRET`; token in request body, in
+  memory for the clone only, wiped after.
+- **Clone hygiene:** `git clone --bare --single-branch --branch <b> --no-tags`, no LFS, no submodules;
+  auth via `GIT_ASKPASS` env; `credential.helper=`, `GIT_TERMINAL_PROMPT=0`,
+  `core.hooksPath=/dev/null`; stderr scrubbed; clone dir deleted after analysis and wiped at worker
+  start; job timeout, disk quota, concurrency 1–2.
+- **Access check on every read** of an analysis, status or progress:
+  `GET /projects/:id/repository/branches/:branch` with the viewer's token. **Cached ~5 min keyed
+  by (HMAC(server secret, instance + token), project id, branch), cleared on logout; tested that a
+  cached grant on one project never allows reading another.** Failure → deny.
+- **Personal data:** analyses (git names/emails) purged after 7 days; alias/team configurations
+  contain names/emails and are NOT purged — documented.
+
+## 4. Architecture
+- pnpm monorepo: `apps/web` (Next.js App Router, UI + API/BFF), `apps/worker` (Node/TS: clone +
+  analysis, internal HTTP API), `packages/core` (replay engine, types, Drizzle schema).
+- SQLite WAL on a local volume shared by web and worker; worker owns migrations; `busy_timeout`;
+  short transactions; atomic publish. **compose: same pinned UID/GID for both containers; web
+  starts after worker is healthy (migrations done).**
+- Jobs: in-memory queue in the worker, status in SQLite, dedup by key; on worker start,
+  `queued`/`running` → `interrupted`.
+- Charts: ECharts. One image per app + `compose.yaml` (Docker & Podman).
+
+## 5. Aliases & teams
+- User configuration, not purged, stored server-side keyed by (instance, GitLab user id), JSON
+  import/export. No browser mirroring. Group/project tokens share their bot user's configuration
+  (documented).
+- UI: multi-select merge identities into a person / assign to team; auto-suggestions.
+
+## 6. UX
+1. Login: instance (from allowlist) + token; detected scopes shown.
+2. Selection: searchable group/project tree (server-side search, pagination); group check selects its
+   projects; per project status; branch selector (default branch preselected).
+3. Dashboard: stacked area of surviving lines over time; group by person / team / language /
+   project; cross filters; period zoom; summary table; churn chart below (time mode).
+4. Aliases & teams screen.
+
+## 7. Lots
+1. Skeleton (monorepo, lint, tests, CI, Dockerfiles, compose) + replay engine CLI on scripted bare
+   fixtures with the blame oracle + performance criterion. No GitLab dependency.
+2. Login & selection: allowlist, session, CSRF/origin, scopes, picker, branch selector.
+3. Worker & single-project dashboard: hardened clone, jobs, progress, storage, access check on every
+   read, stacked area + churn.
+4. Groups & multi-project: time-bucket aggregation, filters, purge.
+5. Aliases & teams: merge/assign, suggestions, JSON import/export.
+6. Polish: docs (rules, privacy), configuration, image publication.
