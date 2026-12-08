@@ -81,12 +81,14 @@ export function Badge({
   title,
 }: {
   children: ReactNode;
-  tone?: 'neutral' | 'accent' | 'danger';
+  tone?: 'neutral' | 'accent' | 'success' | 'warning' | 'danger';
   title?: string;
 }) {
   const tones = {
     neutral: 'bg-zinc-100 text-zinc-600 dark:bg-zinc-800 dark:text-zinc-300',
     accent: 'bg-indigo-50 text-indigo-700 dark:bg-indigo-950 dark:text-indigo-300',
+    success: 'bg-emerald-50 text-emerald-800 dark:bg-emerald-950 dark:text-emerald-300',
+    warning: 'bg-amber-50 text-amber-800 dark:bg-amber-950 dark:text-amber-300',
     danger: 'bg-red-50 text-red-700 dark:bg-red-950 dark:text-red-300',
   };
   return (

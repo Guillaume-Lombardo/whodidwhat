@@ -1,13 +1,23 @@
 'use client';
 
-import { useState } from 'react';
-import type { SelectionEntry } from '@/lib/selection';
+import Link from 'next/link';
+import { useMemo, useState } from 'react';
+import { type SelectionEntry, selectionSearch } from '@/lib/selection';
 import type { ProjectDto } from '@/lib/types';
-import { Alert, Badge, Button, Card } from '../ui';
+import {
+  isActive,
+  Progress,
+  type StatusesState,
+  StatusBadge,
+  statusMessage,
+  useAnalysisStatuses,
+} from '../analysis/status';
+import { Alert, Button, Card } from '../ui';
 import { BranchPicker } from './BranchPicker';
 import type { LookupState, PickerApi } from './Picker';
 
 export function SelectionPanel({
+  instance,
   selection,
   projects,
   lookup,
@@ -15,7 +25,9 @@ export function SelectionPanel({
   maxSelection,
   api,
   onClear,
+  onSessionEnded,
 }: {
+  instance: string;
   selection: SelectionEntry[];
   projects: Map<number, ProjectDto>;
   lookup: Map<number, LookupState>;
@@ -23,9 +35,22 @@ export function SelectionPanel({
   maxSelection: number;
   api: PickerApi;
   onClear: () => void;
+  onSessionEnded: () => void;
 }) {
   const [copied, setCopied] = useState(false);
   const count = selection.length;
+  // Branches whose access was confirmed: their analysis status is read (each read re-checks).
+  const tracked = useMemo(
+    () =>
+      selection.flatMap((e) => {
+        const branch = e.branch ?? projects.get(e.id)?.defaultBranch ?? null;
+        return branch !== null && lookup.get(e.id) !== 'loading' && projects.has(e.id)
+          ? [{ id: e.id, branch }]
+          : [];
+      }),
+    [selection, projects, lookup],
+  );
+  const statuses = useAnalysisStatuses(instance, tracked, onSessionEnded);
 
   async function copyLink() {
     try {
@@ -56,6 +81,11 @@ export function SelectionPanel({
           </Button>
         </div>
       </div>
+      {statuses.error && count > 0 && (
+        <div className="px-4 pt-3">
+          <Alert tone="warning">Analysis statuses are not up to date: {statuses.error}</Alert>
+        </div>
+      )}
       {notice && (
         <div className="px-4 pt-3">
           <Alert tone="warning">{notice}</Alert>
@@ -76,6 +106,8 @@ export function SelectionPanel({
               project={projects.get(entry.id)}
               state={lookup.get(entry.id) ?? 'ok'}
               api={api}
+              instance={instance}
+              statuses={statuses}
             />
           ))}
         </ul>
@@ -89,14 +121,24 @@ function SelectionItem({
   project,
   state,
   api,
+  instance,
+  statuses,
 }: {
   entry: SelectionEntry;
   project: ProjectDto | undefined;
   state: LookupState;
   api: PickerApi;
+  instance: string;
+  statuses: StatusesState;
 }) {
   const name = project?.nameWithNamespace ?? `Project #${String(entry.id)}`;
   const branch = entry.branch ?? project?.defaultBranch ?? null;
+  const status =
+    project && branch !== null && state !== 'loading' ? statuses.get(entry.id, branch) : undefined;
+  const message = statusMessage(status);
+  const launching = branch !== null && statuses.launching(entry.id, branch);
+  const canLaunch =
+    status?.state === 'missing' || status?.state === 'failed' || status?.state === 'interrupted';
   return (
     <li className="flex items-start gap-3 px-4 py-2.5">
       <div className="min-w-0 flex-1 space-y-1">
@@ -126,10 +168,32 @@ function SelectionItem({
           {state === 'branch_missing' && (
             <span className="text-xs text-red-600 dark:text-red-400">Branch not found</span>
           )}
-          {(state === 'ok' || state === 'branch_missing') && (
-            <Badge title="Analyses arrive in a later version">To compute</Badge>
-          )}
+          {project && branch !== null && state !== 'loading' && <StatusBadge status={status} />}
         </div>
+        {status && isActive(status) && <Progress status={status} />}
+        {message && <p className="text-xs text-red-600 dark:text-red-400">{message}</p>}
+        {project && branch !== null && (status?.state === 'ready' || canLaunch) && (
+          <div className="flex flex-wrap gap-2 pt-0.5">
+            {status?.state === 'ready' && (
+              <Link
+                href={`/dashboard${selectionSearch('', [{ id: entry.id, branch }], instance)}`}
+                className="inline-flex items-center rounded-md bg-indigo-600 px-2.5 py-1 text-xs font-medium text-white hover:bg-indigo-500 dark:bg-indigo-500 dark:hover:bg-indigo-400"
+              >
+                Open dashboard
+              </Link>
+            )}
+            {canLaunch && (
+              <Button
+                variant={status.state === 'missing' ? 'primary' : 'secondary'}
+                className="px-2.5 py-1 text-xs"
+                disabled={launching}
+                onClick={() => void statuses.launch(entry.id, branch)}
+              >
+                {launching ? 'Starting…' : status.state === 'missing' ? 'Analyze' : 'Retry'}
+              </Button>
+            )}
+          </div>
+        )}
       </div>
       <Button
         variant="ghost"

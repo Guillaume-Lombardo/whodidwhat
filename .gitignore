@@ -6,7 +6,7 @@ coverage/
 .env
 .env.*
 !.env.example
-data/
+/data/
 .agent-tmp/
 *.tsbuildinfo
 next-env.d.ts

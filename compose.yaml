@@ -17,8 +17,23 @@ services:
     environment:
       WDW_DATA_DIR: /data
       WORKER_PORT: '8080'
+      # Shared with web: only web may call the worker API (internal network, never published).
+      WORKER_INTERNAL_SECRET: ${WORKER_INTERNAL_SECRET:?WORKER_INTERNAL_SECRET must be set (openssl rand -base64 48)}
+      # Same instances as web: clone URLs are built from these base URLs only.
+      GITLAB_DEFAULT_URL: ${GITLAB_DEFAULT_URL:?GITLAB_DEFAULT_URL must be set}
+      GITLAB_ALLOWED_HOSTS: ${GITLAB_ALLOWED_HOSTS:-}
+      # Analyses run at the same time (1 or 2), and per-analysis limits.
+      WDW_WORKER_CONCURRENCY: ${WDW_WORKER_CONCURRENCY:-1}
+      WDW_JOB_TIMEOUT_MINUTES: ${WDW_JOB_TIMEOUT_MINUTES:-30}
+      WDW_MAX_REPO_MB: ${WDW_MAX_REPO_MB:-2048}
+      WDW_MIN_FREE_MB: ${WDW_MIN_FREE_MB:-1024}
+      # Optional PEM bundle (mounted in the container) for a GitLab behind a private CA.
+      WDW_GIT_CA_FILE: ${WDW_GIT_CA_FILE:-}
     volumes:
       - data:/data
+    # A hostile repository (pack inflation, pathological blame) stays within these bounds.
+    mem_limit: ${WDW_WORKER_MEM_LIMIT:-2g}
+    pids_limit: 256
     healthcheck:
       test:
         - CMD
@@ -57,6 +72,7 @@ services:
       WDW_TRUSTED_PROXY_HOPS: ${WDW_TRUSTED_PROXY_HOPS:-0}
       WDW_DATA_DIR: /data
       WORKER_URL: http://worker:8080
+      WORKER_INTERNAL_SECRET: ${WORKER_INTERNAL_SECRET:?WORKER_INTERNAL_SECRET must be set (openssl rand -base64 48)}
     ports:
       - '${WDW_WEB_BIND:-0.0.0.0}:${WDW_WEB_PORT:-3000}:3000'
     volumes:

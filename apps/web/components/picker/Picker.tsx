@@ -64,6 +64,8 @@ export function Picker({
     setSelection(next);
   }, []);
 
+  const onSessionEnded = useCallback(() => setSessionEnded(true), []);
+
   const onError = useCallback((err: unknown) => {
     if (isSessionEnded(err)) setSessionEnded(true);
     else setError(err instanceof ApiError ? err.message : 'Something went wrong.');
@@ -248,6 +250,7 @@ export function Picker({
         </Card>
       </div>
       <SelectionPanel
+        instance={instance}
         selection={selection}
         projects={projects}
         lookup={lookup}
@@ -258,6 +261,7 @@ export function Picker({
           commit([]);
           setNotice(null);
         }}
+        onSessionEnded={onSessionEnded}
       />
     </div>
   );

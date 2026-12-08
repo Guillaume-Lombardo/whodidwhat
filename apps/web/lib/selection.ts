@@ -5,6 +5,10 @@
  * `p=<id>` means the project's default branch.
  */
 
+import { isValidBranchName } from '@whodidwhat/core/shared';
+
+export { isValidBranchName };
+
 export interface SelectionEntry {
   id: number;
   /** null = default branch of the project. */
@@ -15,32 +19,6 @@ export const SELECTION_PARAM = 'p';
 export const INSTANCE_PARAM = 'i';
 /** Budget for the selection in the query string (Node rejects request heads over 16 KiB). */
 export const MAX_SELECTION_QUERY_LENGTH = 8000;
-
-const MAX_BRANCH_LENGTH = 255;
-
-/**
- * Branch names as git accepts them (`git check-ref-format --branch`, conservatively): a branch
- * from a shared link must never look like an option, a revision expression or a path trick.
- */
-export function isValidBranchName(branch: string): boolean {
-  return (
-    branch !== '' &&
-    branch.length <= MAX_BRANCH_LENGTH &&
-    branch !== '@' &&
-    !branch.startsWith('-') &&
-    !branch.startsWith('/') &&
-    !branch.endsWith('/') &&
-    !branch.endsWith('.') &&
-    !branch.endsWith('.lock') &&
-    !branch.includes('..') &&
-    !branch.includes('@{') &&
-    !branch.includes('//') &&
-    !branch.includes('/.') &&
-    !branch.startsWith('.') &&
-    !branch.includes('.lock/') &&
-    !/[\s~^:?*[\\]|\p{Cc}/u.test(branch)
-  );
-}
 
 export function parseEntry(value: string): SelectionEntry | null {
   const colon = value.indexOf(':');

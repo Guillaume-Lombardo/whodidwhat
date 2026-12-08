@@ -1,10 +1,13 @@
 import {
+  BodyTooLarge,
   configErrorResponse,
   cookieOptions,
   errorResponse,
   jsonResponse,
+  readLimitedText,
   sessionFromRequest,
 } from '@/lib/api';
+import { forgetViewer, viewerKey } from '@/lib/access';
 import { type AppConfig, getConfig } from '@/lib/config';
 import { GitLabClient, GitLabError } from '@/lib/gitlab/client';
 import { inspectToken, TokenRejected } from '@/lib/gitlab/token';
@@ -43,31 +46,8 @@ export async function GET(request: Request): Promise<Response> {
   return jsonResponse(toPublicSession(session));
 }
 
-class BodyTooLarge extends Error {}
-
-/** Reads at most MAX_BODY_BYTES, whatever Content-Length claims (or omits). */
-async function readText(request: Request): Promise<string> {
-  const declared = Number(request.headers.get('content-length') ?? '0');
-  if (declared > MAX_BODY_BYTES) throw new BodyTooLarge();
-  if (!request.body) return '';
-  const reader = request.body.getReader();
-  const chunks: Uint8Array[] = [];
-  let size = 0;
-  for (;;) {
-    const { done, value } = await reader.read();
-    if (done) break;
-    size += value.byteLength;
-    if (size > MAX_BODY_BYTES) {
-      await reader.cancel();
-      throw new BodyTooLarge();
-    }
-    chunks.push(value);
-  }
-  return Buffer.concat(chunks).toString('utf8');
-}
-
 async function readBody(request: Request): Promise<{ instance?: unknown; token?: unknown } | null> {
-  const text = await readText(request);
+  const text = await readLimitedText(request, MAX_BODY_BYTES);
   try {
     const body: unknown = JSON.parse(text);
     return typeof body === 'object' && body !== null ? body : null;
@@ -141,17 +121,17 @@ export const POST = withOriginCheck(async (request: Request): Promise<Response> 
   }
 });
 
-/** Sign out. */
-export const DELETE = withOriginCheck((): Promise<Response> => {
+/** Sign out: clears the cookie and every cached access grant of this token. */
+export const DELETE = withOriginCheck(async (request: Request): Promise<Response> => {
   const cfg = config();
-  if (cfg instanceof Response) return Promise.resolve(cfg);
-  return Promise.resolve(
-    new Response(null, {
-      status: 204,
-      headers: {
-        'Cache-Control': 'no-store',
-        'Set-Cookie': clearSessionCookieHeader(cookieOptions(cfg)),
-      },
-    }),
-  );
+  if (cfg instanceof Response) return cfg;
+  const session = await sessionFromRequest(request, cfg);
+  if (session) forgetViewer(viewerKey(cfg.accessCacheKey, session.instance, session.token));
+  return new Response(null, {
+    status: 204,
+    headers: {
+      'Cache-Control': 'no-store',
+      'Set-Cookie': clearSessionCookieHeader(cookieOptions(cfg)),
+    },
+  });
 });

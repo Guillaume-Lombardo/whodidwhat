@@ -18,6 +18,12 @@ export interface AppConfig {
   trustedProxyHops: number;
   /** 256-bit key for the session cookie (AES-256-GCM), derived from SESSION_SECRET. */
   sessionKey: Uint8Array;
+  /** HMAC key of the access-check cache (never the token itself as a key). */
+  accessCacheKey: Uint8Array;
+  /** Shared data volume holding the SQLite database written by the worker (WDW_DATA_DIR). */
+  dataDir: string;
+  /** Internal worker API (WORKER_URL + WORKER_INTERNAL_SECRET); null: analyses cannot start. */
+  worker: { url: string; secret: string } | null;
 }
 
 export class ConfigError extends Error {
@@ -54,6 +60,16 @@ export function loadConfig(env: Record<string, string | undefined>): AppConfig {
   if (!/^\d$/.test(hops)) {
     throw new ConfigError(`WDW_TRUSTED_PROXY_HOPS must be a number from 0 to 9, got "${hops}".`);
   }
+  const workerSecret = env.WORKER_INTERNAL_SECRET ?? '';
+  if (workerSecret !== '' && workerSecret.length < MIN_SECRET_LENGTH) {
+    throw new ConfigError(
+      `WORKER_INTERNAL_SECRET must be at least ${String(MIN_SECRET_LENGTH)} characters (the same value as the worker's).`,
+    );
+  }
+  const workerUrl = (env.WORKER_URL ?? '').trim() || 'http://worker:8080';
+  if (!/^https?:\/\/[^/?#@]+$/.test(workerUrl)) {
+    throw new ConfigError(`WORKER_URL must be an http(s) origin such as http://worker:8080.`);
+  }
   const rawDefault = env.GITLAB_DEFAULT_URL ?? '';
   if (rawDefault.trim() === '') {
     throw new ConfigError('GITLAB_DEFAULT_URL must be set (e.g. https://gitlab.example.com).');
@@ -68,6 +84,9 @@ export function loadConfig(env: Record<string, string | undefined>): AppConfig {
       insecureCookie,
       trustedProxyHops: Number(hops),
       sessionKey: deriveKey(secret, 'session-cookie-v1'),
+      accessCacheKey: deriveKey(secret, 'access-cache-v1'),
+      dataDir: (env.WDW_DATA_DIR ?? '').trim() || '/data',
+      worker: workerSecret === '' ? null : { url: workerUrl, secret: workerSecret },
     };
   } catch (err) {
     if (err instanceof InstanceError) throw new ConfigError(err.message);

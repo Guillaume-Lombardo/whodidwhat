@@ -11,8 +11,8 @@ Status: under construction. See [docs/PLAN.md](docs/PLAN.md) for the design and
 | Path | Content |
 |---|---|
 | `packages/core` | Replay engine (ownership per line, churn, rules, `git blame` oracle) and the `wdw-replay` CLI |
-| `apps/worker` | Worker service (lot 1: health endpoint only); its image pins git |
-| `apps/web` | Next.js App Router web app: GitLab sign-in, group/project picker, branch selector, health route |
+| `apps/worker` | Worker service: internal API, job queue, hardened clone, analysis, SQLite storage (owns the migrations); its image pins git |
+| `apps/web` | Next.js App Router web app: GitLab sign-in, group/project picker, branch selector, analysis status and launch, single-project dashboard |
 | `compose.yaml` | web + worker, shared data volume, same UID/GID |
 
 Requirements: Node 24, pnpm (via `corepack enable`), git, Docker or Podman for the images.
@@ -81,8 +81,66 @@ whose `info/attributes` defines attributes: analyse a clean clone.
   appear as roots. The selection lives in the URL (`?i=<instance>&p=<project id>:<branch>&p=...`)
   so the link can be shared; each colleague's page re-reads it with their own token and flags
   projects they cannot see or branches that no longer exist. A link made on another instance is
-  not opened (project ids are per instance). The per-project status shows "To compute" until
-  analyses arrive (lot 3).
+  not opened (project ids are per instance). Each selected branch shows its analysis status
+  (see below).
+
+## Analyses and dashboard
+
+![Dashboard (light)](docs/screenshots/dashboard-light.png)
+![Dashboard (dark)](docs/screenshots/dashboard-dark.png)
+
+- **Status per branch** in the selection: *Ready* (an analysis of the branch's current head is
+  stored; "Open dashboard"), *Queued* / *Computing* (phase and commits replayed, refreshed every
+  2 s), *To compute* ("Analyze"), *Failed* (with the reason, "Retry"), *Interrupted* (the worker
+  restarted), *No access*.
+- **Analyze** sends the job to the worker with the viewer's token. The worker clones the branch
+  (see Security below), reads the cloned sha, runs the replay engine on exactly that sha and
+  publishes the result atomically. The same branch at the same head is analysed once, whoever
+  asks (each requester's job clones with their own token, then joins the shared analysis).
+- **Access check on every read** of a status, a progress or a dashboard:
+  `GET /projects/:id/repository/branches/:branch` with the viewer's own token, cached 5 minutes
+  per (HMAC of instance and token, project, branch) and dropped at sign-out; any failure denies.
+  The analysis shown is the one of the head sha that call returns, never "the latest one": after a
+  rebase or force-push the dashboard offers a new analysis instead of showing another commit's
+  data. Analyses of older heads are deleted 15 minutes after a newer head is seen (an analysis
+  published after its branch already moved waits for the next head report, or the 7-day purge).
+- **Dashboard** (`/dashboard?i=<instance>&p=<project id>:<branch>`): stacked areas of surviving
+  lines by author (mailmapped identity) or language, top 3/5/8 plus "Others", on a time axis or a
+  per-commit axis; drag or scroll to zoom on a period; click a legend entry to hide it. Below, the
+  churn (lines added up, removed down, per day, week or month depending on the period; time axis
+  only) and a summary table (lines owned at the end of the period, share, lines added and removed
+  and commits in it) follow the same dimension, legend and period. Colours follow the entity, not
+  its rank; light and dark themes have their own palettes. Lines in vendored, generated and lock
+  files are left out (their count is shown). Periods are UTC days; on the per-commit axis the
+  period is kept as a time range, so commits made in the same second as a period edge count
+  together (known limit).
+
+### Security of the worker
+
+- The web app calls the worker over the compose network only (its port is not published), with
+  `Authorization: Bearer <WORKER_INTERNAL_SECRET>`. The token travels in the request body, stays in
+  memory for the clone and is erased afterwards; it is never written to the database or the logs.
+- The clone URL is built from the allowed instance and the project's `path_with_namespace` (each
+  segment URL-encoded), never from `http_url_to_repo`. The command is
+  `git clone --bare --single-branch --branch <b> --no-tags --template=` with `GIT_ASKPASS` (user =
+  the token's username), `credential.helper=`, `GIT_TERMINAL_PROMPT=0`, `GIT_ALLOW_PROTOCOL=https`,
+  `protocol.allow=never` except https, `http.followRedirects=false`, `core.hooksPath=/dev/null`, no
+  system or global git configuration, no LFS, no submodules, no bundle URIs. git's error output is
+  scrubbed of the token (raw, URL-encoded and base64 forms, and the `user:token` HTTP Basic
+  pair) before it is logged; users see a short reason. The `GIT_ASKPASS` script lives in the
+  worker's private temporary directory, not on the shared volume.
+- Limits: job duration (`WDW_JOB_TIMEOUT_MINUTES`), clone size (`WDW_MAX_REPO_MB`, watched while
+  cloning), free space left on the data volume (`WDW_MIN_FREE_MB`), 1 or 2 analyses at a time,
+  at most 50 jobs waiting and 3 queued or running per GitLab user (beyond: HTTP 429, "try again
+  later"). A job still waiting after 15 minutes expires and forgets the token (signing out does
+  not cancel a waiting job: revoke the token in GitLab to cut it sooner). A head that failed for a
+  reason a retry cannot fix (repository too large, not found, branch gone, time limit, analysis
+  error) is not cloned again for 15 minutes, whoever asks; each user may retry failed or
+  interrupted analyses 10 times an hour. Finished jobs are deleted after 7 days. Compose caps the worker container's memory (`WDW_WORKER_MEM_LIMIT`, default `2g`) and
+  processes (256).
+  Each clone lives in its own directory under `/data/clones`, deleted after the analysis; the whole
+  directory is wiped when the worker starts, and jobs left `queued` or `running` by a restart
+  become `interrupted`.
 
 ## Configuration (web)
 
@@ -95,6 +153,26 @@ whose `info/attributes` defines attributes: analyse a clean clone.
 | `WDW_INSECURE_COOKIE` | no | `true` for local development over `http://` only: drops the session cookie `Secure` attribute. Default `false`. |
 | `WDW_TRUSTED_PROXY_HOPS` | no | Number of reverse proxies in front of the app that append to `X-Forwarded-For` (default `0`). Used to tell clients apart for the sign-in rate limit; with `0` the header is ignored (client-controlled) and all clients share one budget. When set, only the proxies may reach the web port (`WDW_WEB_BIND=127.0.0.1` with a local proxy, or a firewall), otherwise a client connecting directly chooses its own address. |
 | `BASE_PATH` | no | Sub-path behind a reverse proxy (see below). |
+| `WORKER_INTERNAL_SECRET` | for analyses | Shared with the worker, at least 32 characters (`openssl rand -base64 48`). Without it the web app runs, but analyses are disabled. Required by compose. |
+| `WORKER_URL` | no | Worker base URL, default `http://worker:8080` (the compose service). |
+| `WDW_DATA_DIR` | no | Directory of the shared volume holding `whodidwhat.sqlite` (opened read-only by the web app), default `/data`. |
+
+## Configuration (worker)
+
+| Variable | Required | Meaning |
+|---|---|---|
+| `WORKER_INTERNAL_SECRET` | yes | Same value as the web app; the worker refuses to start without it. |
+| `GITLAB_DEFAULT_URL`, `GITLAB_ALLOWED_HOSTS` | yes / no | Same values as the web app: the only instances the worker clones from (HTTPS only). |
+| `WDW_DATA_DIR` | no | Data volume (`whodidwhat.sqlite` in WAL mode, `clones/`), default `/data`. |
+| `WORKER_PORT` | no | Internal API port, default `8080`. |
+| `WDW_WORKER_CONCURRENCY` | no | Analyses at the same time, `1` (default) or `2`. |
+| `WDW_JOB_TIMEOUT_MINUTES` | no | Limit for one job (clone and analysis), default `30`. |
+| `WDW_MAX_REPO_MB` | no | Largest clone on disk, default `2048`. |
+| `WDW_MIN_FREE_MB` | no | Free space to keep on the data volume, default `1024`; a clone is refused or stopped below it. |
+| `WDW_BLAME_JOBS` | no | Concurrent `git blame` processes per analysis, default `4`. |
+| `WDW_WORKER_MEM_LIMIT` | no | Compose only: memory limit of the worker container, default `2g`. |
+| `WDW_GIT_CA_FILE` | no | PEM bundle trusted by git for a GitLab behind a private CA (mount it in the container). |
+| `WDW_ALLOW_UNPINNED_GIT` | no | `1` accepts a git version other than the image's pinned one (local development and tests only). |
 
 Behind a reverse proxy, forward `Host` (or `X-Forwarded-Host`) and `X-Forwarded-Proto`: the
 Origin check compares the browser's `Origin` with them.
@@ -122,9 +200,19 @@ Deployment notes:
 - `pnpm test` runs every package's Vitest suite. The web suite runs the API routes, the GitLab
   client and the token checks against a fake GitLab (`apps/web/test/support/fake-gitlab.ts`,
   served under a sub-path).
-- `pnpm test:e2e` builds the web app with `BASE_PATH=/whodidwhat` and runs the Playwright suite
-  (Chromium; `pnpm --filter @whodidwhat/web exec playwright install chromium` once) against the
-  same fake GitLab. `WDW_SCREENSHOTS_DIR=<dir>` also writes the light and dark screenshots.
+- `pnpm test:e2e` builds the web app with `BASE_PATH=/whodidwhat` and the worker, and runs the
+  Playwright suite (Chromium; `pnpm --filter @whodidwhat/web exec playwright install chromium`
+  once) against the same fake GitLab. `WDW_SCREENSHOTS_DIR=<dir>` also writes the light and dark
+  screenshots. The production builds carry no test mode: the fake GitLab is served over HTTPS with
+  a throwaway self-signed certificate and serves real bare repositories through
+  `git http-backend` (HTTP Basic with the token, like GitLab). The web app trusts that certificate
+  through `NODE_EXTRA_CA_CERTS` and the worker through `WDW_GIT_CA_FILE` (the setting a GitLab
+  behind a private CA needs), so the e2e run goes through the same HTTPS-only clone path as
+  production; no `file://` clone and no authentication bypass exist in the code.
+- Worker tests run the hardened clone against the same HTTPS git server (token never in argv,
+  logs or errors; http, `file://` and `ext::` refused; redirects not followed; size, free space
+  and time limits), the queue (deduplication, caps, retries, expiry, restart recovery, two jobs on one sha) and the
+  internal API end to end (real clone, engine, publication).
 - Live GitLab tests (`apps/web/test/live-gitlab.test.ts`) run only locally, when
   `WDW_TEST_GITLAB_TOKEN` is set to a read-only token (`read_api`, `read_repository`) of
   `WDW_TEST_GITLAB_URL` (default `https://gitlab.g1lom.xyz`); they are skipped otherwise and
@@ -148,7 +236,8 @@ Deployment notes:
 ## Running with Docker / Podman Compose
 
 ```sh
-export SESSION_SECRET="$(openssl rand -base64 48)" GITLAB_DEFAULT_URL=https://gitlab.example.com
+export SESSION_SECRET="$(openssl rand -base64 48)" WORKER_INTERNAL_SECRET="$(openssl rand -base64 48)"
+export GITLAB_DEFAULT_URL=https://gitlab.example.com
 docker compose up -d --build --wait      # or: podman compose up -d --build
 # http://localhost:3000
 BASE_PATH=/whodidwhat docker compose up -d --wait   # served under http://localhost:3000/whodidwhat
@@ -157,14 +246,18 @@ BASE_PATH=/whodidwhat docker compose up -d --wait   # served under http://localh
 The session cookie carries `Secure`: browse over HTTPS (a TLS reverse proxy), or `localhost`,
 which browsers treat as secure.
 
-Variables: the web configuration above (`SESSION_SECRET` and `GITLAB_DEFAULT_URL` are required by
-compose), `BASE_PATH` (sub-path behind a reverse proxy, read at container start; empty or
+Variables: the web and worker configuration above (`SESSION_SECRET`, `WORKER_INTERNAL_SECRET`
+and `GITLAB_DEFAULT_URL` are required by compose), `BASE_PATH` (sub-path behind a reverse proxy, read at container start; empty or
 `/segment(/segment)*` with `[A-Za-z0-9._-]`), `WDW_WEB_PORT` (host port, default 3000), `WDW_WEB_BIND` (host
 interface of that port, default `0.0.0.0`; `127.0.0.1` when the reverse proxy runs on the same host), `WDW_UID` /
 `WDW_GID` (UID/GID of both containers, default 10001). Both services use the `data` volume mounted
-at `/data`; the web service starts once the worker is healthy.
+at `/data`: the SQLite database `whodidwhat.sqlite` (created and migrated by the worker, read by
+the web app) and the worker's temporary `clones/`. Keep it on a local disk (SQLite WAL needs one);
+the web service starts once the worker is healthy, migrations done. The worker port is not
+published.
 
 `scripts/smoke-compose.sh` starts the stack at the root and under `BASE_PATH=/whodidwhat` and checks
 health, the sign-in page, its `_next` assets, the trailing-slash redirect, the Origin and allowlist
-checks of the sign-in route, and that the web image refuses to start without `SESSION_SECRET`
-(run in CI).
+checks of the sign-in route, the shared database, the worker API refusing calls without the
+secret (from inside the network) and its unpublished port, and that the web image refuses to start
+without `SESSION_SECRET` and the worker without `WORKER_INTERNAL_SECRET` (run in CI).

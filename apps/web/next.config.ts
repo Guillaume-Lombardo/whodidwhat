@@ -10,6 +10,9 @@ const config: NextConfig = {
   output: 'standalone',
   outputFileTracingRoot: path.join(import.meta.dirname, '../..'),
   poweredByHeader: false,
+  // The build type-checks the app only: tests and e2e (which import worker test helpers absent
+  // from the image) are checked by `pnpm typecheck`.
+  typescript: { tsconfigPath: 'tsconfig.build.json' },
   // Same value on the server and in the browser (API calls, cookie path); the container
   // entrypoint rewrites the placeholder like every other occurrence.
   env: { WDW_BASE_PATH: basePath },

@@ -6,8 +6,13 @@
  * - `<base>/<project path>.git/info/refs`: git smart-HTTP probe (read_repository).
  * - `/moved/...`: answers every request with a redirect (an instance URL that is not exact).
  */
+import { createHash } from 'node:crypto';
+import { existsSync } from 'node:fs';
 import { createServer, type IncomingMessage, type Server, type ServerResponse } from 'node:http';
+import { createServer as createHttpsServer } from 'node:https';
 import type { AddressInfo } from 'node:net';
+import { join } from 'node:path';
+import { handleGit, headSha } from '../../../worker/test/support/git-http.ts';
 
 export const FAKE_BASE = '/gitlab';
 export const MOVED_BASE = '/moved';
@@ -252,6 +257,41 @@ function paginate(res: ServerResponse, items: unknown[], url: URL) {
   });
 }
 
+/** Per-token refusals set by tests: `${token}:${projectId}` answers 404, like a removed member. */
+const REVOKED = new Set<string>();
+
+export function setProjectAccess(token: string, projectId: number, allowed: boolean): void {
+  if (allowed) REVOKED.delete(`${token}:${String(projectId)}`);
+  else REVOKED.add(`${token}:${String(projectId)}`);
+}
+
+/** This project's branch endpoint fails (HTTP 500), to test that a failed check denies. */
+export const FAILING_PROJECT = 101_500;
+
+/** Branch heads moved by tests (rebase, force-push); others are derived from the names. */
+const HEADS = new Map<string, string>();
+
+export function setBranchHead(projectId: number, branch: string, sha: string | null): void {
+  if (sha === null) HEADS.delete(`${String(projectId)}:${branch}`);
+  else HEADS.set(`${String(projectId)}:${branch}`, sha);
+}
+
+function branchHead(p: Project, name: string, reposDir: string | undefined): string {
+  const moved = HEADS.get(`${String(p.id)}:${name}`);
+  if (moved) return moved;
+  const repo = reposDir === undefined ? null : join(reposDir, `${p.namespace}/${p.path}.git`);
+  if (repo !== null && existsSync(repo)) {
+    try {
+      return headSha(repo, name);
+    } catch {
+      // branch not in the repository: fall through
+    }
+  }
+  return createHash('sha1')
+    .update(`${String(p.id)}:${name}`)
+    .digest('hex');
+}
+
 const matches = (search: string | null, ...values: string[]) =>
   !search || values.some((v) => v.toLowerCase().includes(search.toLowerCase()));
 
@@ -272,6 +312,7 @@ function handle(
   res: ServerResponse,
   origin: string,
   log: FakeGitLab['requests'],
+  reposDir?: string,
 ) {
   const url = new URL(req.url ?? '/', origin);
   log.push({
@@ -291,7 +332,7 @@ function handle(
   const path = url.pathname.slice(FAKE_BASE.length);
 
   // git smart HTTP probe
-  const git = /^\/(.+)\.git\/info\/refs$/.exec(path);
+  const git = /^\/(.+)\.git\/(?:info\/refs|git-upload-pack)$/.exec(path);
   if (git) {
     const auth = req.headers.authorization ?? '';
     const decoded = auth.startsWith('Basic ')
@@ -323,6 +364,10 @@ function handle(
       return res.end('You are not allowed to download code from this project.');
     }
 
+    // With real repositories (end-to-end tests), serve the clone itself.
+    if (reposDir !== undefined && existsSync(join(reposDir, `${git[1]}.git`))) {
+      return handleGit(req, res, path, reposDir, () => true);
+    }
     res.writeHead(200, { 'Content-Type': 'application/x-git-upload-pack-advertisement' });
     return res.end('001e# service=git-upload-pack\n0000');
   }
@@ -398,6 +443,13 @@ function handle(
     ).map((p) => projectJson(p, base));
     return paginate(res, list, url);
   }
+  const revoked = /^\/projects\/(\d+)/.exec(api);
+  if (revoked && REVOKED.has(`${String(req.headers['private-token'] ?? '')}:${revoked[1] ?? ''}`)) {
+    return send(res, 404, { message: '404 Project Not Found' });
+  }
+  if (revoked && Number(revoked[1]) === FAILING_PROJECT) {
+    return send(res, 500, { message: '500 Internal Server Error' });
+  }
   m = /^\/projects\/(\d+)$/.exec(api);
   if (m) {
     const p = PROJECTS.find((x) => x.id === Number(m?.[1]) && x.member !== false);
@@ -413,7 +465,7 @@ function handle(
     const toJson = (name: string) => ({
       name,
       default: name === p.default_branch,
-      commit: { id: 'abc' },
+      commit: { id: branchHead(p, name, reposDir) },
     });
     if (m[2] !== undefined) {
       const name = decodeURIComponent(m[2]);
@@ -426,25 +478,58 @@ function handle(
   return send(res, 404, { message: '404 Not Found' });
 }
 
-export async function startFakeGitLab(port = 0, host = '127.0.0.1'): Promise<FakeGitLab> {
+export interface FakeGitLabOptions {
+  /** Serve over HTTPS with this certificate (the clone only accepts HTTPS). */
+  tls?: { key: string; cert: string };
+  /** Bare repositories `<namespace>/<path>.git` served to git clients (smart HTTP). */
+  reposDir?: string;
+}
+
+export async function startFakeGitLab(
+  port = 0,
+  host = '127.0.0.1',
+  opts: FakeGitLabOptions = {},
+): Promise<FakeGitLab> {
   const requests: FakeGitLab['requests'] = [];
   let origin = '';
-  const server = createServer((req, res) => handle(req, res, origin, requests));
+  const listener = (req: IncomingMessage, res: ServerResponse) =>
+    handle(req, res, origin, requests, opts.reposDir);
+  const server: Server = opts.tls
+    ? createHttpsServer({ key: opts.tls.key, cert: opts.tls.cert }, listener)
+    : createServer(listener);
   await new Promise<void>((resolve) => server.listen(port, host, resolve));
   const { port: actual } = server.address() as AddressInfo;
-  origin = `http://${host}:${String(actual)}`;
+  origin = `${opts.tls ? 'https' : 'http'}://${host}:${String(actual)}`;
   return {
     server,
     origin,
     url: `${origin}${FAKE_BASE}`,
     movedUrl: `${origin}${MOVED_BASE}`,
     requests,
-    close: () => new Promise((resolve) => server.close(() => resolve())),
+    close: () =>
+      new Promise((resolve) => {
+        server.closeAllConnections();
+        server.close(() => resolve());
+      }),
   };
 }
 
 // `node test/support/fake-gitlab.ts <port>`: standalone server for the e2e tests.
+// `node test/support/fake-gitlab.ts <port> [<tls dir> <repos dir>]`: standalone server for the
+// end-to-end tests (HTTPS with the certificate of <tls dir>, real repositories of <repos dir>).
 if (import.meta.url === `file://${process.argv[1] ?? ''}`) {
-  const fake = await startFakeGitLab(Number(process.argv[2] ?? '4010'));
+  const [, , port = '4010', tlsDir, reposDir] = process.argv;
+  const { readFileSync } = await import('node:fs');
+  const fake = await startFakeGitLab(Number(port), '127.0.0.1', {
+    ...(tlsDir
+      ? {
+          tls: {
+            key: readFileSync(join(tlsDir, 'key.pem'), 'utf8'),
+            cert: readFileSync(join(tlsDir, 'cert.pem'), 'utf8'),
+          },
+        }
+      : {}),
+    ...(reposDir ? { reposDir } : {}),
+  });
   process.stdout.write(`fake GitLab listening on ${fake.url}\n`);
 }
