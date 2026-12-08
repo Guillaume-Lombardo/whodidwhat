@@ -105,7 +105,8 @@ export function Picker({
         pinned.forEach((e, index) => {
           const branch = found.get(e.id)?.defaultBranch;
           if (e.branch !== null || !branch) return;
-          const next = pinned.with(index, { ...e, branch });
+          const next = pinned.slice();
+          next[index] = { ...e, branch };
           if (fitsInUrl(next, instance)) pinned[index] = { ...e, branch };
         });
         commit(pinned);

@@ -205,7 +205,11 @@ export class GitLabClient {
    * Checks that the token may download a repository's code over git HTTP (read_repository or a
    * fine-grained equivalent): `info/refs` of the smart protocol. URL built from the instance base
    * URL and a project path (read from the API, checked against a strict pattern), so the token
-   * only goes to the instance's own origin. true = allowed, false = refused, null = inconclusive.
+   * only goes to the instance's own origin.
+   * true = allowed. false = the token is not accepted for git (401: GitLab authenticates git
+   * clients only with a token holding a code scope; the token itself is known valid). null =
+   * inconclusive, including 403/404: a refusal for this project (role, protocol restricted to
+   * SSH, IP restriction...) says nothing about the token's scopes.
    */
   async canDownloadCode(projectPath: string): Promise<boolean | null> {
     if (!/^[\w.-]+(?:\/[\w.-]+)+$/.test(projectPath) || projectPath.includes('..')) return null;
@@ -223,7 +227,7 @@ export class GitLabClient {
     }
     await response.body?.cancel();
     if (response.status === 200) return true;
-    if (response.status === 401 || response.status === 403 || response.status === 404) return false;
+    if (response.status === 401) return false;
     return null;
   }
 }

@@ -81,7 +81,8 @@ describe('inspectToken', () => {
   });
 
   it('falls back to probing when the self endpoint is unavailable (fine-grained tokens)', async () => {
-    // platform/web, where the user is only Guest (refused whatever the token), is not probed.
+    // platform/web refuses this user (Guest role, 403): inconclusive, the probe goes on to the
+    // next private project. Only a refusal of the token itself (401) means a missing scope.
     const info = await inspect('glpat-fine-grained-ok');
     expect(info.rights).toEqual({
       source: 'probe',

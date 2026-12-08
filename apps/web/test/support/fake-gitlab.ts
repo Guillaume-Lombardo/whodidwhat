@@ -217,7 +217,6 @@ function projectJson(p: Project, base: string) {
     http_url_to_repo: `https://evil.example.com/${path}.git`,
     archived: p.archived === true,
     visibility: p.visibility ?? 'private',
-    permissions: { project_access: { access_level: p.access ?? 30 }, group_access: null },
   };
 }
 
@@ -304,14 +303,16 @@ function handle(
         : token.scopes.some((s) => ['api', 'read_repository', 'write_repository'].includes(s));
     // Public repositories answer anonymous-like requests whatever the token's rights.
     const isPublic = project.visibility === 'public';
-    if ((project.access ?? 30) < 20 && !isPublic) {
-      res.writeHead(403);
-      return res.end('HTTP Basic: Access denied');
-    }
     if (!code && !(token.publicCode === true && isPublic)) {
-      res.writeHead(403);
+      res.writeHead(401, { 'WWW-Authenticate': 'Basic realm="GitLab"' });
       return res.end('HTTP Basic: Access denied');
     }
+    // Refusals for this project only: role below Reporter, HTTP disabled for the group (SSH only).
+    if (((project.access ?? 30) < 20 || project.repoForbidden === true) && !isPublic) {
+      res.writeHead(403);
+      return res.end('You are not allowed to download code from this project.');
+    }
+
     res.writeHead(200, { 'Content-Type': 'application/x-git-upload-pack-advertisement' });
     return res.end('001e# service=git-upload-pack\n0000');
   }

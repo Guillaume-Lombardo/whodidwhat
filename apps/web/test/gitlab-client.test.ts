@@ -106,5 +106,7 @@ describe('GitLabClient', () => {
     const no = new GitLabClient({ baseUrl: fake.url, token: 'glpat-no-repo-token-1' });
     expect(await no.canDownloadCode('platform/api')).toBe(false);
     expect(await ok.canDownloadCode('../etc/passwd')).toBeNull();
+    // A refusal for one project (role, SSH only...) says nothing about the token's scopes.
+    expect(await ok.canDownloadCode('platform/web')).toBeNull();
   });
 });

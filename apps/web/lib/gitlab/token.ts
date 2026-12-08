@@ -115,20 +115,10 @@ async function memberProjects(client: GitLabClient): Promise<unknown[]> {
   return page.items;
 }
 
-/** Reporter: the lowest role that may download a private repository's code. */
-const REPORTER = 20;
-
-function accessLevel(project: Record<string, unknown>): number {
-  const perms = isObject(project.permissions) ? project.permissions : {};
-  const level = (v: unknown) =>
-    isObject(v) && typeof v.access_level === 'number' ? v.access_level : 0;
-  return Math.max(level(perms.project_access), level(perms.group_access));
-}
-
 /**
- * Code download proven on git info/refs of a non-public project where the user's role allows it
- * (a public repository answers whatever the token's rights; a Guest is refused whatever its
- * scopes), so the answer only depends on the token. null when no such project is visible.
+ * Code download proven on git info/refs of a non-public project (a public repository answers
+ * whatever the token's rights). A project-specific refusal is inconclusive and the next project is
+ * tried; only a refusal of the token itself is a "no". null when nothing was conclusive.
  */
 async function probeCodeDownload(
   client: GitLabClient,
@@ -138,7 +128,6 @@ async function probeCodeDownload(
     if (!isObject(project) || typeof project.path_with_namespace !== 'string') continue;
     if (project.default_branch === null || project.empty_repo === true) continue;
     if (project.visibility !== 'private' && project.visibility !== 'internal') continue;
-    if (accessLevel(project) < REPORTER) continue;
     const allowed = await client.canDownloadCode(project.path_with_namespace);
     if (allowed !== null) return allowed;
   }
