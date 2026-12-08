@@ -277,6 +277,7 @@ export class GitLabClient {
     probe.waiters += 1;
     try {
       if (!deadline) return await probe.promise;
+      if (deadline.aborted) return null; // may have fired while the probe started
       // Each caller stops at its own deadline; the probe goes on for the others.
       return await new Promise<boolean | null>((resolve) => {
         const onAbort = () => resolve(null);
