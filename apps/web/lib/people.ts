@@ -333,12 +333,12 @@ const nameTaker = (doc: PeopleDoc): NameTaker => ({
  * numbered. Constant time per name (a change may hold thousands of identities with one name).
  */
 function freePersonName(names: NameTaker, id: IdentityRef): string {
-  const base = (id.name.trim() || id.email.trim() || 'Unnamed').slice(0, 150);
+  const base = (id.name.trim() || id.email.trim() || 'Unnamed').slice(0, 150).trim();
   const take = (c: string) => {
     names.taken.add(foldName(c));
     return c;
   };
-  for (const c of [base, `${base} <${id.email}>`.slice(0, PEOPLE_LIMITS.personName)])
+  for (const c of [base, `${base} <${id.email}>`.slice(0, PEOPLE_LIMITS.personName).trim()])
     if (!names.taken.has(foldName(c))) return take(c);
   const folded = foldName(base);
   for (let n = names.next.get(folded) ?? 2; ; n++) {
@@ -580,14 +580,20 @@ export function importPeopleDoc(
     return { doc, report };
   }
   const doc = structuredClone(current);
+  const teamNames = new Map(doc.teams.map((t) => [foldName(t.name), t.name]));
   for (const t of incoming.teams) {
-    if (!doc.teams.some((x) => foldName(x.name) === foldName(t.name))) {
+    if (!teamNames.has(foldName(t.name))) {
+      teamNames.set(foldName(t.name), t.name);
       doc.teams.push({ name: t.name });
       report.teamsAdded++;
     }
   }
-  const canonicalTeam = (name: string) =>
-    doc.teams.find((t) => foldName(t.name) === foldName(name))?.name ?? name;
+  if (doc.teams.length > PEOPLE_LIMITS.teams)
+    throw new PeopleError(
+      'too_large',
+      `The import would make ${String(doc.teams.length)} teams; at most ${String(PEOPLE_LIMITS.teams)}.`,
+    );
+  const canonicalTeam = (name: string) => teamNames.get(foldName(name)) ?? name;
   // Indexes built once and kept up to date (an import holds thousands of people).
   const owners = ownerIndex(doc);
   const names = nameIndex(doc);

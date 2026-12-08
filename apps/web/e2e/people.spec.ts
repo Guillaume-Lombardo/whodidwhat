@@ -87,8 +87,9 @@ test.describe('people & teams', () => {
     await page.getByLabel('JSON file to import').setInputFiles(file);
     await page.getByRole('button', { name: 'Import', exact: true }).click();
     await expect(page.getByTestId('import-report')).toContainText(
-      'Imported: 0 teams added, 0 people added, 0 updated, 0 identities.',
+      'Imported: 0 teams added, 0 people added, 0 updated, 0 identities. Nothing changed.',
     );
+    await expect(page.getByRole('button', { name: 'Undo last change' })).toBeEnabled();
     // An invalid file is refused with the reason.
     await page.getByRole('button', { name: 'Import JSON…' }).click();
     await page.getByLabel('JSON file to import').setInputFiles({

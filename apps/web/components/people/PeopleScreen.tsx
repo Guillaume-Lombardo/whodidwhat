@@ -8,6 +8,7 @@ import {
   type IdentityRef,
   type ImportReport,
   nameMatchKey,
+  PEOPLE_LIMITS,
   type PeopleOp,
   peopleSuggestions,
   type PersonDoc,
@@ -111,7 +112,13 @@ export function PeopleScreen() {
   useEffect(() => {
     let cancelled = false;
     apiFetch<PeopleView>('/api/people')
-      .then((view) => !cancelled && setLoad({ state: 'loaded', view }))
+      .then((view) => {
+        if (cancelled) return;
+        setLoad({ state: 'loaded', view });
+        // A reload may show another owner (signed in again elsewhere): nothing chosen carries over.
+        setSelected(new Set());
+        setAction(null);
+      })
       .catch((err: unknown) => {
         if (cancelled) return;
         if (isSessionEnded(err)) setLoad({ state: 'session_ended' });
@@ -240,9 +247,15 @@ export function PeopleScreen() {
           </Button>
           <ExportButton />
           <ImportForm
+            key={v.owner}
             owner={v.owner}
             revision={v.revision}
-            onDone={(state, report) => apply(state, <ImportSummary report={report} />)}
+            onDone={(state, report) =>
+              apply(
+                state,
+                <ImportSummary report={report} changed={state.revision !== v.revision} />,
+              )
+            }
             onError={failed}
           />
         </div>
@@ -800,7 +813,8 @@ function ExportButton() {
   );
 }
 
-const MAX_IMPORT_BYTES = 1_000_000;
+/** As the server: the stored limit plus the export's stamps. */
+const MAX_IMPORT_BYTES = PEOPLE_LIMITS.bytes + 1024;
 
 function ImportForm({
   owner,
@@ -880,7 +894,7 @@ function ImportForm({
   );
 }
 
-function ImportSummary({ report }: { report: ImportReport }) {
+function ImportSummary({ report, changed }: { report: ImportReport; changed: boolean }) {
   const conflicts = report.conflicts.length + report.moreConflicts;
   return (
     <span data-testid="import-report">
@@ -901,7 +915,7 @@ function ImportSummary({ report }: { report: ImportReport }) {
       )}
       {report.peopleSkipped > 0 &&
         ` ${String(report.peopleSkipped)} people left out (no identity left).`}{' '}
-      &ldquo;Undo last change&rdquo; reverts the import.
+      {changed ? <>&ldquo;Undo last change&rdquo; reverts the import.</> : 'Nothing changed.'}
     </span>
   );
 }

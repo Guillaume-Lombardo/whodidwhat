@@ -231,6 +231,42 @@ describe('limits and cost of changes', () => {
     expect(names).toContain(`${'n'.repeat(150)} (2)`);
   });
 
+  it('merges an import with many teams per person quickly, and refuses too many teams first', () => {
+    const teams = Array.from({ length: 500 }, (_, i) => `T${String(i)}`);
+    const incoming = doc(
+      Array.from({ length: 3000 }, (_, i) => ({
+        name: `P${String(i)}`,
+        teams: teams.slice(i % 480, (i % 480) + 20),
+        identities: [{ name: `p${String(i)}`, email: `p${String(i)}@example.com` }],
+      })),
+      teams,
+    );
+    let t = performance.now();
+    expect(importPeopleDoc(doc(), incoming, 'merge').report.peopleAdded).toBe(3000);
+    expect(performance.now() - t).toBeLessThan(3000);
+    const full = doc(
+      [],
+      teams.map((x) => `Other ${x}`),
+    );
+    t = performance.now();
+    expect(() => importPeopleDoc(full, incoming, 'merge')).toThrow(/1000 teams; at most 500/);
+    expect(performance.now() - t).toBeLessThan(200);
+  });
+
+  it('names a loose identity without a trailing space where its name is cut', () => {
+    const name = `${'a'.repeat(149)} b`;
+    const out = apply(doc([{ name: 'a'.repeat(149), teams: [], identities: [bob] }]), {
+      op: 'assign',
+      identities: [{ name, email: 'x@example.com' }],
+      people: [],
+      team: 'T',
+    });
+    expect(out.people.map((p) => p.name)).toEqual([
+      'a'.repeat(149),
+      `${'a'.repeat(149)} <x@example.com>`,
+    ]);
+  });
+
   it('merges a large import quickly', () => {
     const big = (prefix: string) =>
       doc(
