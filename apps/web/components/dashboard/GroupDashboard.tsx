@@ -43,7 +43,9 @@ type Load =
 const TOP_CHOICES = [3, 5, 8] as const;
 const GROUP_LABELS: Record<GroupBy, [string, string, string]> = {
   // [toolbar, chart title, table column]
-  person: ['People', 'author', 'Author'],
+  person: ['People', 'person', 'Person'],
+  team: ['Teams', 'team', 'Team'],
+  identity: ['Identities', 'git identity', 'Identity'],
   language: ['Languages', 'language', 'Language'],
   project: ['Projects', 'project', 'Project'],
   group: ['Groups', 'GitLab group', 'Group'],

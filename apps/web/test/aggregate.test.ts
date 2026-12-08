@@ -136,7 +136,7 @@ describe('multi-project aggregation', () => {
   it('merges the same mailmapped person across projects', () => {
     const data = aggregate([a, b], opts());
     expect(data.series.map((s) => s.name)).toEqual(['Alice', 'Bob', 'Carol']);
-    expect(valuesOf(data, 'Alice\nalice@example.com')).toEqual([10, 8, 15, 15, 15, 15]);
+    expect(valuesOf(data, 'i\nAlice\nalice@example.com')).toEqual([10, 8, 15, 15, 15, 15]);
     expect(data.series.every((s) => s.key !== OTHERS_KEY)).toBe(true);
     expect(data.totalLines).toBe(24);
   });
@@ -246,7 +246,7 @@ describe('multi-project aggregation', () => {
     ]);
     expect(valuesOf(data, OTHERS_KEY)?.at(-1)).toBe(7 + 6);
     expect(data.rows.find((r) => r.name === 'E')?.series).toBe(OTHERS_KEY);
-    expect(data.rows.find((r) => r.name === 'A')?.series).toBe('A\na@example.com');
+    expect(data.rows.find((r) => r.name === 'A')?.series).toBe('i\nA\na@example.com');
   });
 
   it('groups by language and by parent group, and filters across facets', () => {

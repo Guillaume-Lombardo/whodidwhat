@@ -9,13 +9,14 @@ import {
   stackedSeries,
   summaryRows,
 } from '../lib/dashboard-model';
+import { emptyPeopleDoc, groupIdentities, type PeopleDoc } from '../lib/people';
 import type { DashboardData } from '../lib/types';
 
 const DAY = 86_400_000;
 const day = (iso: string) => Date.parse(`${iso}T00:00:00Z`) / DAY;
 
 /** Ten people; person i owns 10 * (10 - i) lines, written in commit i. */
-function sample(): DashboardData {
+function sample(doc: PeopleDoc = emptyPeopleDoc()): DashboardData {
   const people = Array.from({ length: 10 }, (_, i) => ({
     id: i,
     name: `Person ${String(i)}`,
@@ -42,6 +43,7 @@ function sample(): DashboardData {
     deltas: people.map((p, i) => [i, p.id, i % 2, 10 * (10 - i)]),
     churn: people.map((p, i) => [start + i * 10, p.id, i % 2, 10 * (10 - i), i]),
     excludedLines: 0,
+    groups: groupIdentities(people, doc),
   };
 }
 
@@ -166,5 +168,68 @@ describe('dashboard model', () => {
       ['TypeScript', 300, null],
       ['Python', 250, null],
     ]);
+  });
+});
+
+describe('people and teams (read time)', () => {
+  const doc = (): PeopleDoc => ({
+    ...emptyPeopleDoc(),
+    teams: [{ name: 'Core' }, { name: 'Web' }],
+    people: [
+      {
+        name: 'Duo',
+        teams: ['Web', 'Core'],
+        identities: [
+          { name: 'Person 0', email: 'P0@example.com' },
+          { name: 'Person 1', email: 'p1@example.com' },
+        ],
+      },
+      { name: 'Two', teams: ['Core'], identities: [{ name: 'Person 2', email: 'p2@example.com' }] },
+      { name: 'Three', teams: [], identities: [{ name: 'Person 3', email: 'p3@example.com' }] },
+    ],
+  });
+  const all = () => (_key: number) => true;
+  const end = (data: DashboardData) => (data.commits.time.at(-1) ?? 0) * 1000;
+
+  it('merges identities into people and counts each person in their main team only', () => {
+    const data = sample(doc());
+    const people = entitiesOf(data, 'person');
+    expect(people[0]).toMatchObject({ name: 'Duo', lines: 190, detail: '2 identities' });
+    expect(people.find((e) => e.name === 'Two')).toMatchObject({ lines: 80 });
+    // Identities in no person stay as they are.
+    expect(people.find((e) => e.name === 'Person 9')).toMatchObject({
+      lines: 10,
+      detail: 'p9@example.com',
+    });
+    expect(people).toHaveLength(9);
+    const teams = entitiesOf(data, 'team');
+    expect(teams.map((e) => [e.name, e.lines])).toEqual([
+      ['Unassigned', 280],
+      ['Web', 190],
+      ['Core', 80],
+    ]);
+  });
+
+  it('keeps every total unchanged whatever the grouping', () => {
+    const data = sample(doc());
+    const total = (dim: 'person' | 'team' | 'identity' | 'language') =>
+      entitiesOf(data, dim).reduce((a, e) => a + e.lines, 0);
+    expect(
+      new Set(['person', 'team', 'identity', 'language'].map((d) => total(d as never))),
+    ).toEqual(new Set([550]));
+    for (const dim of ['person', 'team', 'identity'] as const) {
+      const rows = summaryRows(data, dim, entitiesOf(data, dim), 0, end(data));
+      expect(rows.reduce((a, r) => a + r.lines, 0)).toBe(550);
+      expect(rows.reduce((a, r) => a + r.added, 0)).toBe(550);
+      expect(rows.reduce((a, r) => a + (r.commits ?? 0), 0)).toBe(10);
+      const bars = churnBars(data, dim, all(), 0, end(data) + DAY, 'month');
+      expect(bars.reduce((a, b) => a + b.added, 0)).toBe(550);
+      const series = stackedSeries(data, dim, entitiesOf(data, dim), 3);
+      expect(series.reduce((a, s) => a + (s.values.at(-1) ?? 0), 0)).toBe(550);
+    }
+    const duo = summaryRows(data, 'person', entitiesOf(data, 'person'), 0, end(data)).find(
+      (r) => r.name === 'Duo',
+    );
+    expect(duo).toMatchObject({ lines: 190, commits: 2, share: 190 / 550 });
   });
 });

@@ -73,8 +73,9 @@ documented and versioned rules, not enterprise-critical. Repos < 10k commits eac
   in the UI). Each project's lines at the end of a bucket are carried forward from its last commit
   at or before it (0 before its first commit), then summed across projects; this equals the
   running sum of every project's deltas bucketed by commit day. Churn is summed per bucket, each
-  project's author dates clamped into its own timeline. Groupings: person (mailmapped identity,
-  merged across projects by name and lower-cased email), language, project, parent GitLab group
+  project's author dates clamped into its own timeline. Groupings: person and team (the viewer's
+  aliases and teams, §5), git identity (mailmapped identity, merged across projects by name and
+  lower-cased email), language, project, parent GitLab group
   (namespace of `path_with_namespace` recorded at analysis time). Cross filters on language,
   project and group (each facet counted with the other filters applied); top N + "Others" ranked
   by lines at the heads; summary of the period (lines at its end, share, added, removed). The
@@ -94,7 +95,8 @@ documented and versioned rules, not enterprise-critical. Repos < 10k commits eac
   lines are not counted in churn (documented).
 - **Churn display:** shown only in time mode (hidden in per-commit mode); chart bounds anchored
   to the ownership timeline (outlier author dates clamped into it).
-- Aliases/teams applied at read time.
+- Aliases/teams applied at read time: the per-analysis data stays per identity (and so do the
+  lot 4 compact forms); each read maps identities to the viewer's people and teams afterwards.
 - **Analysis key** `(normalized instance host, numeric project id, branch, analysed sha,
   algoVersion, rulesHash)`. The expected sha (from the branches API) is only used to dedup before
   cloning; the worker clones, reads the cloned sha, analyses exactly that immutable sha and publishes
@@ -146,14 +148,21 @@ documented and versioned rules, not enterprise-critical. Repos < 10k commits eac
   deadline for all); a refused, failed or late check leaves that project out of the data and lists
   it with its reason, never counted silently; a token GitLab refuses ends the session (401).
 - **Personal data:** analyses (git names/emails) purged after 7 days; alias/team configurations
-  contain names/emails and are NOT purged — documented.
+  contain names/emails and are NOT purged — documented (README); exporting them is an explicit
+  action whose button says the file holds personal data.
+- **People & teams:** every mutation (change, undo, import) passes the Origin check; request
+  bodies are size-limited (512 kB change, 1 MB import) and the stored document too (1 MB, counts
+  per kind). The identity list only holds identities of analyses the viewer's token can read
+  (each analysed branch of the instance passes the access check above). A configuration is only
+  ever read or written for the signed-in (instance, user id).
 
 ## 4. Architecture
 - pnpm monorepo: `apps/web` (Next.js App Router, UI + API/BFF), `apps/worker` (Node/TS: clone +
   analysis, internal HTTP API), `packages/core` (replay engine, types, Drizzle schema).
 - SQLite WAL on a local volume shared by web and worker (`/data/whodidwhat.sqlite`, Drizzle schema
-  in `packages/core/src/db`); worker owns migrations and is the only writer, web opens it
-  read-only; `busy_timeout` on both sides; rows written in short batched transactions while the
+  in `packages/core/src/db`); worker owns migrations and writes the analyses; web reads
+  them through a read-only connection and writes only `people_configs` (the viewers' people and
+  teams, §5) through a second connection that never creates the file; `busy_timeout` on both sides; rows written in short batched transactions while the
   analysis is `building`, published (`ready` + job `done`) in one transaction. **compose: same pinned UID/GID for both containers; web
   starts after worker is healthy (migrations done).**
 - Jobs: in-memory queue in the worker, status in SQLite, dedup by key and requester before the
@@ -177,7 +186,21 @@ documented and versioned rules, not enterprise-critical. Repos < 10k commits eac
 - User configuration, not purged, stored server-side keyed by (instance, GitLab user id), JSON
   import/export. No browser mirroring. Group/project tokens share their bot user's configuration
   (documented).
-- UI: multi-select merge identities into a person / assign to team; auto-suggestions.
+- Model: git identity (name + lower-cased email, after the mailmap) → person (0..1) → teams
+  (0..n). The first team of a person is their **main team**: the team view counts the person
+  there only, so team areas add up to the same total as every other grouping. Identities in no
+  person are shown as they are; people and identities in no team count as "Unassigned".
+- One JSON document per (normalized instance, user id) in `people_configs`, with a revision
+  (a change made from a stale page is refused with 409 and the page reloads) and the previous
+  document (one-step undo). The same document is the import/export format
+  (`whodidwhat-people`, version 1, strict validation, limits and schema in the README). Import
+  modes: merge (teams and people added by name; an identity already in another person stays
+  there and is reported as a conflict) or replace.
+- UI: multi-select merge identities into a person / assign to team; rename, detach, delete;
+  search; one-click suggestions (same normalized name, or same email local part, accents and
+  case ignored); one-step undo. No drag and drop.
+- Identities listed: those of the analyses the viewer can read (each analysed branch of the
+  instance, at most the 200 most recent, passes the viewer's access check).
 
 ## 6. UX
 1. Login: instance (from allowlist) + token; detected scopes shown.
@@ -190,7 +213,7 @@ documented and versioned rules, not enterprise-critical. Repos < 10k commits eac
    chart below (time mode). Several projects: "Analyze selection" starts the missing ones within
    the per-user limit (n/N ready, problems listed per project), and the combined dashboard shows
    the ready ones and lists the others with their state.
-4. Aliases & teams screen.
+4. People & teams screen (`/people`).
 
 ## 7. Lots
 1. Skeleton (monorepo, lint, tests, CI, Dockerfiles, compose) + replay engine CLI on scripted bare

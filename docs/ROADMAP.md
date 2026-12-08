@@ -9,5 +9,5 @@ Each lot is one pull request. Details and rules: [PLAN.md](PLAN.md).
 - [x] Lot 3 — Worker & single-project dashboard: hardened clone, jobs, progress, analysis storage,
   access check on every read, stacked area + churn charts.
 - [x] Lot 4 — Groups & multi-project: time-bucket aggregation, language/project filters, 7-day purge.
-- [ ] Lot 5 — Aliases & teams: merge identities / assign to team, suggestions, JSON import/export.
+- [x] Lot 5 — Aliases & teams: merge identities / assign to team, suggestions, JSON import/export.
 - [ ] Lot 6 — Polish: docs (rules, privacy), configuration, image publication.

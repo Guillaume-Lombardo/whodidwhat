@@ -105,7 +105,8 @@ whose `info/attributes` defines attributes: analyse a clean clone.
   data. Analyses of older heads are deleted 15 minutes after a newer head is seen (an analysis
   published after its branch already moved waits for the next head report, or the 7-day purge).
 - **Dashboard** (`/dashboard?i=<instance>&p=<project id>:<branch>`): stacked areas of surviving
-  lines by author (mailmapped identity) or language, top 3/5/8 plus "Others", on a time axis or a
+  lines by person, team, git identity (mailmapped author) or language (people and teams: see
+  [People & teams](#people--teams)), top 3/5/8 plus "Others", on a time axis or a
   per-commit axis; drag or scroll to zoom on a period; click a legend entry to hide it. Below, the
   churn (lines added up, removed down, per day, week or month depending on the period; time axis
   only) and a summary table (lines owned at the end of the period, share, lines added and removed
@@ -133,8 +134,9 @@ whose `info/attributes` defines attributes: analyse a clean clone.
   others are listed with their state (computing with its progress, not analysed yet with
   *Analyze missing*, failed or no access with the reason) and never counted. A token GitLab
   refuses ends the session.
-- Lines are grouped by person (mailmapped identity, the same name and email across projects is
-  one person), language, project or parent GitLab group; top 3/5/8 plus "Others"; filters on
+- Lines are grouped by person or team (your [People & teams](#people--teams)), git identity
+  (mailmapped author; the same name and email across projects is one identity), language, project
+  or parent GitLab group; top 3/5/8 plus "Others"; filters on
   languages, projects and groups (each list shows the lines of its values with the other filters
   applied). Each project's lines are carried forward between its commits, then summed per day,
   week (from Monday) or month; *Auto* picks the size from the period (days up to 92 days, weeks
@@ -151,13 +153,88 @@ whose `info/attributes` defines attributes: analyse a clean clone.
 - The group of a project is its namespace at analysis time; analyses made before this was
   recorded show under "(unknown group)" until they are analysed again.
 
+## People & teams
+
+![People & teams (light)](docs/screenshots/people-light.png)
+![People & teams (dark)](docs/screenshots/people-dark.png)
+![Combined dashboard by team (light)](docs/screenshots/team-dashboard-light.png)
+![Combined dashboard by team (dark)](docs/screenshots/team-dashboard-dark.png)
+
+The *People & teams* screen (`/people`) merges git identities into people and puts people in
+teams. Model: git identity (name and email, after the repository's mailmap) → person (0 or 1) →
+teams (0 to 20).
+
+- **What you see:** the identities of every analysed branch of the instance your token can read
+  (each branch passes the same access check as a dashboard, at most the 200 most recently
+  analysed), with their surviving lines. Identities of projects you cannot read never leave the
+  server. People whose identities are in no analysis you can read right now stay in your list,
+  marked *not seen*.
+- **Actions:** select rows (search ignores accents and case), then *Merge into one person* or
+  *Assign to team…* (a new name creates the team; identities in no person become a person each);
+  rename a person or a team, detach an identity, remove a person from a team, delete a person
+  (its identities stay, in no person) or a team. *Suggestions* offer one-click merges of
+  identities and people with the same name, or the same email local part (`+tag`, dots, dashes
+  and underscores ignored; generic local parts such as `noreply` or `root` are not matched),
+  ignoring accents and case. *Undo last change* reverts the last change or import, once.
+- **Dashboards apply it when they are read**; analyses never change. *People* groups by person
+  (an identity in no person is shown as it is), *Teams* by team, *Identities* by raw git
+  identity. A person in several teams is counted in their **main team** only (the first one,
+  marked *main*; *Make it the main team* changes it), so the team areas add up to the same total
+  as the other views. Identities and people in no team count as *Unassigned*.
+- **Storage:** one configuration per GitLab user per instance (normalized instance URL, numeric
+  user id), on the server in the shared SQLite database (table `people_configs`, written by the
+  web app only), never in the browser. Two tabs editing at once: the second change is refused and
+  the page reloads. A group or project access token signs in as its bot user, so every token of
+  that bot user shares one configuration.
+- **Personal data:** the configuration holds git names and email addresses and is **not
+  purged** with the analyses (7 days): it stays until you delete its people and teams (or import
+  an empty file in *Replace* mode). Exporting it is an explicit action (*Export JSON*); the file
+  holds the same personal data.
+
+### JSON import and export
+
+*Export JSON* downloads `whodidwhat-people-<host>-<date>.json`:
+
+```json
+{
+  "format": "whodidwhat-people",
+  "version": 1,
+  "exportedAt": "2026-12-08T10:00:00.000Z",
+  "instance": "https://gitlab.example.com",
+  "teams": [{ "name": "Core" }],
+  "people": [
+    {
+      "name": "Alice Martin",
+      "teams": ["Core"],
+      "identities": [
+        { "name": "Alice Martin", "email": "alice@example.com" },
+        { "name": "alice", "email": "alice.martin@corp.example" }
+      ]
+    }
+  ]
+}
+```
+
+- Validation is strict: no unknown or missing field, `version` 1 only (`exportedAt` and
+  `instance` are optional and ignored on import), no control characters, team and person names
+  unique ignoring case, each person with at least one identity, an identity in one person only,
+  teams referenced by a person must be listed. `teams[0]` of a person is their main team.
+  Identities are matched by exact name and email (email compared in lower case).
+- Limits: 1 MB per file and per stored configuration, 500 teams, 5000 people, 20,000
+  identities, 500 identities and 20 teams per person, names of 200 (person), 100 (team) and 256
+  (identity) characters, emails of 320.
+- **Merge** (default) adds the file's teams and people to yours: a person with the same name
+  (ignoring case) gets the file's identities and teams added. An identity already in another of
+  your people stays there and is listed in the conflict report; a person left with no identity
+  is skipped. **Replace** makes the file your configuration. Both can be undone once.
+
 ### Retention
 
 The worker deletes every analysis 7 days after it was made, with its identities, commits,
 ownership deltas and churn, and the finished jobs older than 7 days; it runs at start and then
 hourly, and gives the space back to the file system (`PRAGMA incremental_vacuum`; the database is
 switched to incremental auto-vacuum once, at the first start of this version). A branch analysed
-again gets a fresh analysis.
+again gets a fresh analysis. People & teams configurations are not purged (see above).
 
 ### Security of the worker
 
@@ -199,7 +276,7 @@ again gets a fresh analysis.
 | `BASE_PATH` | no | Sub-path behind a reverse proxy (see below). |
 | `WORKER_INTERNAL_SECRET` | for analyses | Shared with the worker, at least 32 characters (`openssl rand -base64 48`). Without it the web app runs, but analyses are disabled. Required by compose. |
 | `WORKER_URL` | no | Worker base URL, default `http://worker:8080` (the compose service). |
-| `WDW_DATA_DIR` | no | Directory of the shared volume holding `whodidwhat.sqlite` (opened read-only by the web app), default `/data`. |
+| `WDW_DATA_DIR` | no | Directory of the shared volume holding `whodidwhat.sqlite` (the web app reads the analyses through a read-only connection and writes only the `people_configs` table), default `/data`. |
 
 ## Configuration (worker)
 

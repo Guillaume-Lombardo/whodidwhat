@@ -1,3 +1,4 @@
+import Link from 'next/link';
 import type { PublicSession } from '@/lib/session';
 import { SignOutButton } from './SignOutButton';
 import { ThemeToggle } from './ThemeToggle';
@@ -22,6 +23,22 @@ export function Header({ session }: { session: PublicSession | null }) {
           </span>
           whodidwhat
         </span>
+        {session && (
+          <nav aria-label="Main" className="flex items-center gap-1 text-sm">
+            <Link
+              href="/"
+              className="rounded-md px-2 py-1 text-zinc-600 hover:bg-zinc-100 hover:text-zinc-900 dark:text-zinc-400 dark:hover:bg-zinc-800 dark:hover:text-zinc-100"
+            >
+              Projects
+            </Link>
+            <Link
+              href="/people"
+              className="rounded-md px-2 py-1 text-zinc-600 hover:bg-zinc-100 hover:text-zinc-900 dark:text-zinc-400 dark:hover:bg-zinc-800 dark:hover:text-zinc-100"
+            >
+              People &amp; teams
+            </Link>
+          </nav>
+        )}
         <div className="ml-auto flex items-center gap-2">
           {session && (
             <div className="hidden text-right text-xs leading-tight sm:block">

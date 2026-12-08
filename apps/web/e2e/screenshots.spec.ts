@@ -47,5 +47,17 @@ for (const scheme of ['light', 'dark'] as const) {
       await page.waitForTimeout(300);
     }
     await page.screenshot({ path: join(out, `group-dashboard-${scheme}.png`), fullPage: true });
+
+    // People & teams (set up by people.spec.ts), and the combined dashboard by team.
+    await page.setViewportSize({ width: 1280, height: 1000 });
+    await page.goto(`${BASE}/people`);
+    await expect(page.getByTestId('people-list')).toBeVisible({ timeout: 30_000 });
+    await page.screenshot({ path: join(out, `people-${scheme}.png`), fullPage: true });
+    await page.setViewportSize({ width: 1280, height: 1400 });
+    await page.goto(`${BASE}/dashboard?p=101:main&p=111:develop`);
+    await expect(page.getByTestId('coverage')).toBeVisible({ timeout: 30_000 });
+    await page.getByRole('radio', { name: 'Teams' }).click();
+    await expect(page.getByTestId('summary')).toBeVisible();
+    await page.screenshot({ path: join(out, `team-dashboard-${scheme}.png`), fullPage: true });
   });
 }

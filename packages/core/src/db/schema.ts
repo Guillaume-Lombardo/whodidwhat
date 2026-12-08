@@ -9,7 +9,8 @@ import {
 } from 'drizzle-orm/sqlite-core';
 
 /**
- * SQLite schema shared by the worker (sole writer, owns the migrations) and the web app (reader).
+ * SQLite schema shared by the worker (owns the migrations, sole writer of the analysis tables) and
+ * the web app (reads analyses, writes only `people_configs`).
  * PLAN §2: an analysis is keyed by (normalized instance, numeric project id, branch, analysed sha,
  * algoVersion, rulesHash) and published atomically: its rows are written while it is `building`,
  * then one short transaction flips it to `ready`. Readers only ever see `ready` analyses.
@@ -167,4 +168,28 @@ export const jobs = sqliteTable(
       .default(sql`(unixepoch() * 1000)`),
   },
   (t) => [index('jobs_branch').on(t.instance, t.projectId, t.branch, t.createdAt)],
+);
+
+/**
+ * People & teams of one GitLab user on one instance (PLAN §5): which git identities are one
+ * person, and the teams of each person. Written by the web app (the only table it writes), never
+ * purged, applied at read time only (analyses and their caches never change). `data` is the
+ * versioned JSON document of `apps/web/lib/people.ts` (also the import/export format);
+ * `previous` is the document before the last change (one-step undo); `revision` grows with every
+ * change (optimistic concurrency between tabs).
+ */
+export const peopleConfigs = sqliteTable(
+  'people_configs',
+  {
+    /** Normalized instance base URL. */
+    instance: text('instance').notNull(),
+    /** GitLab user id of the token (a group/project token's bot user). */
+    userId: integer('user_id').notNull(),
+    revision: integer('revision').notNull(),
+    data: text('data').notNull(),
+    previous: text('previous'),
+    /** Epoch milliseconds. */
+    updatedAt: integer('updated_at').notNull(),
+  },
+  (t) => [primaryKey({ columns: [t.instance, t.userId] })],
 );

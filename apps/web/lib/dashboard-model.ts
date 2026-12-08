@@ -6,14 +6,33 @@ import type { DashboardData } from './types';
  * buckets and the summary table, all for the same filters and period.
  */
 
-export type Dimension = 'person' | 'language';
+/**
+ * `person`: the viewer's people (aliases applied), `team`: their main team, `identity`: the
+ * mailmapped identities of the analysis, `language`.
+ */
+export type Dimension = 'person' | 'team' | 'identity' | 'language';
+
+/** Entity key of an ownership or churn row under `dim` (-2 when unknown). */
+export function keyOf(
+  data: DashboardData,
+  dim: Dimension,
+): (identity: number | undefined, lang: number | undefined) => number {
+  if (dim === 'language') return (_i, lang) => lang ?? -2;
+  if (dim === 'identity') return (identity) => identity ?? -2;
+  const position = new Map(data.identities.map((p, i) => [p.id, i]));
+  const of = dim === 'person' ? data.groups.person : data.groups.team;
+  return (identity) => of[position.get(identity ?? -1) ?? -1] ?? -2;
+}
+
+/** Whether commits are counted for `dim` (every dimension made of people). */
+export const countsCommits = (dim: Dimension) => dim !== 'language';
 
 /** Categorical slots in fixed order; a ninth entity is never a new hue, it folds into Others. */
 export const MAX_SLOTS = 8;
 export const OTHERS = -1;
 
 export interface Entity {
-  /** Identity id (person) or language index. */
+  /** Identity id, person or team index (DashboardData.groups), or language index. */
   key: number;
   name: string;
   /** Email for a person. */
@@ -26,16 +45,20 @@ export interface Entity {
 
 /** Every entity of the dimension, largest first (ties by name, so the order is stable). */
 export function entitiesOf(data: DashboardData, dim: Dimension): Entity[] {
+  const key = keyOf(data, dim);
   const lines = new Map<number, number>();
   for (const row of data.deltas) {
-    const key = dim === 'person' ? row[1] : row[2];
-    if (key === undefined) continue;
-    lines.set(key, (lines.get(key) ?? 0) + (row[3] ?? 0));
+    const k = key(row[1], row[2]);
+    lines.set(k, (lines.get(k) ?? 0) + (row[3] ?? 0));
   }
   const base =
-    dim === 'person'
+    dim === 'identity'
       ? data.identities.map((p) => ({ key: p.id, name: p.name, detail: p.email }))
-      : data.languages.map((name, key) => ({ key, name, detail: null }));
+      : dim === 'person'
+        ? data.groups.people.map((p, key) => ({ key, name: p.name, detail: p.detail }))
+        : dim === 'team'
+          ? data.groups.teams.map((t, key) => ({ key, name: t.name, detail: null }))
+          : data.languages.map((name, key) => ({ key, name, detail: null }));
   return base
     .map((e) => ({ ...e, lines: lines.get(e.key) ?? 0 }))
     .sort((a, b) => b.lines - a.lines || a.name.localeCompare(b.name))
@@ -78,13 +101,12 @@ export function stackedSeries(
   };
   // Others exists as soon as a folded entity owns lines or has churn (its legend entry controls
   // both charts).
-  let othersUsed = data.churn.some(
-    (row) => !slotOf.has((dim === 'person' ? row[1] : row[2]) ?? -2),
-  );
+  const key = keyOf(data, dim);
+  let othersUsed = data.churn.some((row) => !slotOf.has(key(row[1], row[2])));
   for (const row of data.deltas) {
     const [idx, identity, lang, delta] = row;
     if (idx === undefined || delta === undefined || idx < 0 || idx >= n) continue;
-    const slot = slotOf.get((dim === 'person' ? identity : lang) ?? -2);
+    const slot = slotOf.get(key(identity, lang));
     const target = slot === undefined ? others : series[slot];
     if (!target) continue;
     if (target === others) othersUsed = true;
@@ -152,13 +174,14 @@ export function churnBars(
   endMs: number,
   bucket: Bucket,
 ): ChurnBar[] {
+  const key = keyOf(data, dim);
   const bars = new Map<number, ChurnBar>();
   for (const [rawDay, identity, lang, added, removed] of data.churn) {
     if (rawDay === undefined) continue;
     const day = churnDay(data, rawDay);
     const time = day * DAY_MS;
     if (time + DAY_MS <= startMs || time > endMs) continue;
-    if (!visible((dim === 'person' ? identity : lang) ?? -2)) continue;
+    if (!visible(key(identity, lang))) continue;
     const start = bucketStart(day, bucket);
     const bar = bars.get(start) ?? { time: start, added: 0, removed: 0 };
     bar.added += added ?? 0;
@@ -178,7 +201,7 @@ export interface SummaryRow {
   share: number;
   added: number;
   removed: number;
-  /** First-parent commits authored in the period (people only). */
+  /** First-parent commits authored in the period (null for languages). */
   commits: number | null;
 }
 
@@ -218,10 +241,11 @@ export function summaryRows(
   data.commits.time.forEach((t, i) => {
     if (t * 1000 <= endMs) lastIdx = i;
   });
+  const keyFn = keyOf(data, dim);
   const lines = new Map<number, number>();
   for (const [idx, identity, lang, delta] of data.deltas) {
     if (idx === undefined || idx > lastIdx) continue;
-    const key = (dim === 'person' ? identity : lang) ?? -2;
+    const key = keyFn(identity, lang);
     lines.set(key, (lines.get(key) ?? 0) + (delta ?? 0));
   }
   const churn = new Map<number, { added: number; removed: number }>();
@@ -229,17 +253,19 @@ export function summaryRows(
     if (rawDay === undefined) continue;
     const time = churnDay(data, rawDay) * DAY_MS;
     if (time + DAY_MS <= startMs || time > endMs) continue;
-    const key = (dim === 'person' ? identity : lang) ?? -2;
+    const key = keyFn(identity, lang);
     const c = churn.get(key) ?? { added: 0, removed: 0 };
     c.added += added ?? 0;
     c.removed += removed ?? 0;
     churn.set(key, c);
   }
   const commits = new Map<number, number>();
-  if (dim === 'person' && range) {
+  if (countsCommits(dim) && range) {
     for (let i = range[0]; i <= range[1]; i++) {
       const author = data.commits.author[i];
-      if (author !== undefined) commits.set(author, (commits.get(author) ?? 0) + 1);
+      if (author === undefined) continue;
+      const key = keyFn(author, undefined);
+      commits.set(key, (commits.get(key) ?? 0) + 1);
     }
   }
   const total = [...lines.values()].reduce((a, b) => a + b, 0);
@@ -256,7 +282,7 @@ export function summaryRows(
         share: total > 0 ? owned / total : 0,
         added: c?.added ?? 0,
         removed: c?.removed ?? 0,
-        commits: dim === 'person' ? (commits.get(e.key) ?? 0) : null,
+        commits: countsCommits(dim) ? (commits.get(e.key) ?? 0) : null,
       };
     })
     .filter((r) => r.lines !== 0 || r.added !== 0 || r.removed !== 0 || (r.commits ?? 0) > 0)

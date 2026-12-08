@@ -1,5 +1,6 @@
 import type { Db } from '@whodidwhat/core/db';
 import { type Bucket, bucketFor, bucketStart } from './dashboard-model';
+import { emptyPeopleDoc, type IdentityRef, peopleResolver, type ResolvedIdentity } from './people';
 
 /**
  * Multi-project aggregation (PLAN §2): every project's surviving lines are resampled on time
@@ -12,8 +13,20 @@ import { type Bucket, bucketFor, bucketStart } from './dashboard-model';
  * value), which is what `aggregate` computes in one pass over day-grouped rows.
  */
 
-export type GroupBy = 'person' | 'language' | 'project' | 'group';
-export const GROUP_BYS: readonly GroupBy[] = ['person', 'language', 'project', 'group'];
+/**
+ * `person`: the viewer's people (aliases applied; an identity in no person is shown as is),
+ * `team`: the main team of each person ("Unassigned" otherwise), `identity`: mailmapped
+ * identities (same name and email without case across projects).
+ */
+export type GroupBy = 'person' | 'team' | 'identity' | 'language' | 'project' | 'group';
+export const GROUP_BYS: readonly GroupBy[] = [
+  'person',
+  'team',
+  'identity',
+  'language',
+  'project',
+  'group',
+];
 export type BucketChoice = 'auto' | Bucket;
 export const BUCKET_CHOICES: readonly BucketChoice[] = ['auto', 'day', 'week', 'month'];
 
@@ -76,6 +89,8 @@ export interface AggregateOptions {
   /** Inclusive UTC epoch days; null = the whole timeline. */
   period: [number, number] | null;
   filters: AggregateFilters;
+  /** The viewer's people & teams (read time only); none: every identity is its own person. */
+  people?: (id: IdentityRef) => ResolvedIdentity;
 }
 
 export interface AggregateSeries {
@@ -450,9 +465,27 @@ interface EntityInfo {
 function entityKeys(
   cube: ProjectCube,
   groupBy: GroupBy,
+  people: (id: IdentityRef) => ResolvedIdentity,
 ): { ofRow: (person: number, lang: number) => string; info: (key: string) => EntityInfo } {
   switch (groupBy) {
-    case 'person': {
+    case 'person':
+    case 'team': {
+      const resolved = cube.people.map(people);
+      const keys = resolved.map((r) => (groupBy === 'person' ? r.personKey : r.teamKey));
+      const byKey = new Map(
+        resolved.map((r, i): [string, EntityInfo] => [
+          keys[i] ?? '',
+          groupBy === 'person'
+            ? { key: keys[i] ?? '', name: r.personName, detail: r.personDetail }
+            : { key: keys[i] ?? '', name: r.teamName, detail: null },
+        ]),
+      );
+      return {
+        ofRow: (person) => keys[person] ?? '',
+        info: (key) => byKey.get(key) ?? { key, name: key, detail: null },
+      };
+    }
+    case 'identity': {
       // The mailmapped identity: same name and email (emails compared without case, like git).
       const keys = cube.people.map((p) => `${p.name}\n${p.email.toLowerCase()}`);
       const byKey = new Map(cube.people.map((p, i) => [keys[i] ?? '', p]));
@@ -565,8 +598,9 @@ export function aggregate(cubes: readonly ProjectCube[], opts: AggregateOptions)
   // Entities get dense indexes; each cube maps (person, language) to one, or -1 (filtered out).
   const entityIndex = new Map<string, number>();
   const entities: EntityInfo[] = [];
+  const people = opts.people ?? peopleResolver(emptyPeopleDoc());
   const entityOf = selected.map((c) => {
-    const keys = entityKeys(c, opts.groupBy);
+    const keys = entityKeys(c, opts.groupBy, people);
     const langPass = langPassOf(c);
     const width = c.languages.length;
     const map = new Int32Array(c.people.length * width);
