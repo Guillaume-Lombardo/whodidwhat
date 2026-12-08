@@ -66,6 +66,26 @@ documented and versioned rules, not enterprise-critical. Repos < 10k commits eac
 - Ownership storage: `ownership_delta(analysis_id, commit_idx, identity_id, language, excluded,
   delta)`; cumulative at read; multi-project aggregation resamples on time buckets with
   carry-forward.
+- **Multi-project aggregation (lot 4):** computed per request from the stored deltas, nothing
+  precomputed on disk. Buckets are UTC days, ISO weeks (Monday) or calendar months; `auto` picks
+  them from the period (day ≤ 92 days, week ≤ 730 days, month beyond), the viewer may force one,
+  and a choice giving more than 4000 buckets over the timeline falls back to a coarser one (said
+  in the UI). Each project's lines at the end of a bucket are carried forward from its last commit
+  at or before it (0 before its first commit), then summed across projects; this equals the
+  running sum of every project's deltas bucketed by commit day. Churn is summed per bucket, each
+  project's author dates clamped into its own timeline. Groupings: person (mailmapped identity,
+  merged across projects by name and lower-cased email), language, project, parent GitLab group
+  (namespace of `path_with_namespace` recorded at analysis time). Cross filters on language,
+  project and group (each facet counted with the other filters applied); top N + "Others" ranked
+  by lines at the heads; summary of the period (lines at its end, share, added, removed). The
+  per-commit axis stays single-project. Published analyses are immutable, so a compact per-analysis
+  form is cached in memory (LRU, 96 MB) after its row was looked up in the request's read
+  transaction. Measured on 50 projects × 10k commits (2.1 M delta rows): 1.9 s to read them cold,
+  4–23 ms per aggregation afterwards.
+- **Purge:** an hourly worker task deletes analyses older than 7 days with all their rows
+  (identities, commits, deltas, churn), orphan rows and finished jobs older than 7 days, then runs
+  `PRAGMA incremental_vacuum` (the database is switched to `auto_vacuum=INCREMENTAL` once, at
+  start).
 - **Churn storage (separate):** `churn_day(analysis_id, day_utc, identity_id, language,
   excluded, added, removed)` from `--raw --numstat -z` over all non-merge commits reachable from the
   analysed sha, attributed to the commit author, dated by author date; symlinks/submodules/binaries
@@ -122,6 +142,9 @@ documented and versioned rules, not enterprise-critical. Repos < 10k commits eac
   `GET /projects/:id/repository/branches/:branch` with the viewer's token. **Cached ~5 min keyed
   by (HMAC(server secret, instance + token), project id, branch), cleared on logout; tested that a
   cached grant on one project never allows reading another.** Failure → deny.
+  A combined dashboard checks every project of the selection that way (6 at a time, one 15 s
+  deadline for all); a refused, failed or late check leaves that project out of the data and lists
+  it with its reason, never counted silently; a token GitLab refuses ends the session (401).
 - **Personal data:** analyses (git names/emails) purged after 7 days; alias/team configurations
   contain names/emails and are NOT purged — documented.
 
@@ -163,7 +186,10 @@ documented and versioned rules, not enterprise-critical. Repos < 10k commits eac
    in the URL (`?p=<project id>:<branch>`, at most 200 projects) to be shared; each viewer re-reads
    it with their own token.
 3. Dashboard: stacked area of surviving lines over time; group by person / team / language /
-   project; cross filters; period zoom; summary table; churn chart below (time mode).
+   project / parent group; cross filters; period zoom shared by both charts; summary table; churn
+   chart below (time mode). Several projects: "Analyze selection" starts the missing ones within
+   the per-user limit (n/N ready, problems listed per project), and the combined dashboard shows
+   the ready ones and lists the others with their state.
 4. Aliases & teams screen.
 
 ## 7. Lots
