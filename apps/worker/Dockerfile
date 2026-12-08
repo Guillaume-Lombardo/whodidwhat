@@ -60,7 +60,8 @@ ENV WDW_VERSION=${WDW_VERSION} WDW_REVISION=${WDW_REVISION}
 LABEL org.opencontainers.image.title="whodidwhat-worker" \
   org.opencontainers.image.description="whodidwhat worker: hardened clone and line-ownership analysis with a pinned git" \
   org.opencontainers.image.version="${WDW_VERSION}" \
-  org.opencontainers.image.revision="${WDW_REVISION}"
+  org.opencontainers.image.revision="${WDW_REVISION}" \
+  org.opencontainers.image.licenses="Apache-2.0"
 USER ${APP_UID}:${APP_GID}
 EXPOSE 8080
 HEALTHCHECK --interval=10s --timeout=5s --start-period=10s --retries=5 \

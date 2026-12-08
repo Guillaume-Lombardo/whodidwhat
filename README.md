@@ -405,3 +405,7 @@ allowlist checks of the sign-in route, the shared database, the worker API refus
 the secret (from inside the network) and its unpublished port, and that the web image refuses to
 start without `SESSION_SECRET` or with an invalid `BASE_PATH`, and the worker without
 `WORKER_INTERNAL_SECRET` (run in CI).
+
+## License
+
+Copyright 2026 Guillaume Lombardo. Licensed under the [Apache License, Version 2.0](LICENSE).

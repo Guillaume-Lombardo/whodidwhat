@@ -45,7 +45,8 @@ ENV WDW_VERSION=${WDW_VERSION} WDW_REVISION=${WDW_REVISION}
 LABEL org.opencontainers.image.title="whodidwhat-web" \
   org.opencontainers.image.description="whodidwhat web app: GitLab sign-in, picker, dashboards, people and teams" \
   org.opencontainers.image.version="${WDW_VERSION}" \
-  org.opencontainers.image.revision="${WDW_REVISION}"
+  org.opencontainers.image.revision="${WDW_REVISION}" \
+  org.opencontainers.image.licenses="Apache-2.0"
 USER ${APP_UID}:${APP_GID}
 EXPOSE 3000
 HEALTHCHECK --interval=10s --timeout=5s --start-period=15s --retries=5 \
