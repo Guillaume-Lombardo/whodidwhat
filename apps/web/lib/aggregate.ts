@@ -360,9 +360,17 @@ const sameAnalysis = (a: CachedAnalysis, b: CachedAnalysis) =>
   a.createdAt === b.createdAt &&
   a.projectPath === b.projectPath;
 
+const expired = (a: CachedAnalysis, now: number) => a.createdAt < now - CACHE_RETENTION_MS;
+
+/** Drops the cubes of analyses the worker purges (names and e-mails leave memory too). */
+function evictExpired(now: number): void {
+  for (const [id, entry] of cache) if (expired(entry.analysis, now)) drop(id);
+}
+// Also without requests: a purged analysis does not stay in memory.
+setInterval(() => evictExpired(Date.now()), 60 * 60_000).unref();
+
 export function cachedCube(db: Db, analysis: CachedAnalysis, now = Date.now()): ProjectCube {
-  for (const [id, entry] of cache)
-    if (entry.analysis.createdAt < now - CACHE_RETENTION_MS) drop(id);
+  evictExpired(now);
   const hit = cache.get(analysis.id);
   // An id names one analysis for the life of a database file; a replaced file may reuse it.
   if (hit && sameAnalysis(hit.analysis, analysis)) {
@@ -373,7 +381,7 @@ export function cachedCube(db: Db, analysis: CachedAnalysis, now = Date.now()): 
   drop(analysis.id);
   const cube = readCube(db, analysis);
   const bytes = sizeOf(cube);
-  if (bytes <= CACHE_BUDGET_BYTES) {
+  if (bytes <= CACHE_BUDGET_BYTES && !expired(analysis, now)) {
     const { id, instance, projectId, branch, sha, createdAt, projectPath } = analysis;
     cache.set(id, {
       cube,

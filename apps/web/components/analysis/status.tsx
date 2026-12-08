@@ -52,6 +52,9 @@ export interface StatusesState {
  * Statuses of the given branches, re-read every 2 s while one is computing (30 s otherwise).
  * Each read goes through the access check of every branch on the server.
  */
+const supersedes = (s: BranchStatus | undefined) =>
+  isActive(s) || s?.state === 'ready' || s?.state === 'denied';
+
 export function useAnalysisStatuses(
   instance: string,
   entries: { id: number; branch: string }[],
@@ -78,7 +81,16 @@ export function useAnalysisStatuses(
           `/api/analyses${selectionSearch('', list, instance)}`,
         );
         if (cancelled) return;
-        setStatuses(new Map(result.map((s) => [entryKey(s.id, s.branch), s.status])));
+        const read = new Map(result.map((s) => [entryKey(s.id, s.branch), s.status]));
+        setStatuses(read);
+        // A branch seen queued, ready or refused since its failed launch drops that failure.
+        setLaunchErrors((prev) => {
+          const done = [...prev.keys()].filter((k) => supersedes(read.get(k)));
+          if (done.length === 0) return prev;
+          const next = new Map(prev);
+          for (const k of done) next.delete(k);
+          return next;
+        });
         setError(null);
         const active = result.some((s) => isActive(s.status));
         timer = setTimeout(() => void load(), active ? POLL_ACTIVE_MS : POLL_IDLE_MS);
@@ -153,12 +165,7 @@ export function useAnalysisStatuses(
         const status = statuses.get(k);
         // A failed launch stays shown until the branch is queued, ready or refused.
         const failed = launchErrors.get(k);
-        return failed &&
-          !isActive(status) &&
-          status?.state !== 'ready' &&
-          status?.state !== 'denied'
-          ? failed
-          : status;
+        return failed && !supersedes(status) ? failed : status;
       },
       error,
       launch,

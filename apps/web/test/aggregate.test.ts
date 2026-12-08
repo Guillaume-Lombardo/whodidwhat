@@ -374,6 +374,9 @@ describe('cube cache', () => {
       // Past the 7-day retention the cached form is dropped.
       expect(cachedCube(db, { ...row, sha: 'b'.repeat(40) }, now)).toBe(other);
       expect(cachedCube(db, { ...row, sha: 'b'.repeat(40) }, now + 8 * 86_400_000)).not.toBe(other);
+      // An analysis already past the retention is read but not kept.
+      const old = { ...row, createdAt: now - 8 * 86_400_000 };
+      expect(cachedCube(db, old, now)).not.toBe(cachedCube(db, old, now));
     } finally {
       clearCubeCache();
       db.$client.close();

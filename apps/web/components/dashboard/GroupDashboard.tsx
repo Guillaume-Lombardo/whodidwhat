@@ -159,7 +159,11 @@ export function GroupDashboard({
     : null;
   const requested = useRef<string | null>(null);
   useEffect(() => {
-    if (viewSig === null || liveSig.includes('?') || liveSig === viewSig) return;
+    if (viewSig === null || liveSig.includes('?')) return;
+    if (liveSig === viewSig) {
+      requested.current = null; // in agreement: a later difference reads again
+      return;
+    }
     if (liveSig === requested.current) return;
     requested.current = liveSig;
     setRound((r) => r + 1);
