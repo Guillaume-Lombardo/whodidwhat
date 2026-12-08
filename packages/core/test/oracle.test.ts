@@ -5,11 +5,12 @@ import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import { openRepository } from '../src/analyze.js';
 import { IdentityTable } from '../src/identities.js';
 import { Replay } from '../src/replay.js';
-import { Classifier } from '../src/rules.js';
+import { Classifier, DEFAULT_RULES, rulesHash } from '../src/rules.js';
 import { verifyOwnership } from '../src/verify.js';
 import {
   ambiguous,
   binaries,
+  configuredExclusions,
   exclusions,
   LATIN1_NAME,
   linear,
@@ -233,6 +234,35 @@ describe.skipIf(!pinnedGit)('replay engine vs git blame oracle', () => {
     it('removes every line when a file becomes binary', () => {
       // Commit 2: data.txt becomes binary (4 lines by alice).
       expect(deltasOf(c, 2)).toEqual({ 'Alice|Text|false': -4 });
+    });
+  });
+
+  it('replays configured exclusions and transfers ownership on renames across them', async () => {
+    const gitDir = configuredExclusions(root).bare();
+    const baseline = await collect({ gitDir, branch: 'main', verify: 'all' });
+    const rules = { ...DEFAULT_RULES, excludePaths: ['*.csv', '*.pem'] };
+    const filtered = await collect({ gitDir, branch: 'main', rules, verify: 'all' });
+    expectOracle(filtered);
+    checkInvariants(filtered);
+    expect(filtered.verify).toEqual(baseline.verify);
+    expect(filtered.analysis.rulesHash).toBe(rulesHash(rules));
+    expect(filtered.analysis.rulesHash).not.toBe(baseline.analysis.rulesHash);
+
+    expect(deltasOf(filtered, 1)).toEqual({ 'Alice|CSV|true': -4, 'Alice|Text|false': 4 });
+    expect(deltasOf(filtered, 2)).toEqual({ 'Alice|Text|false': -2, 'Alice|CSV|true': 2 });
+    expect(finalByKey(filtered)).toEqual({
+      'Alice|CSV|true': 2,
+      'Alice|Other|true': 3,
+      'Alice|Text|false': 4,
+      'Bob|Other|true': 2,
+      'Bob|Text|false': 1,
+    });
+    expect(churnByKey(filtered)).toEqual({
+      'Alice|CSV|true': [4, 0],
+      'Alice|Other|true': [4, 0],
+      'Alice|Text|false': [2, 0],
+      'Bob|Other|true': [2, 1],
+      'Bob|Text|false': [1, 0],
     });
   });
 

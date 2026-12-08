@@ -1,3 +1,11 @@
+import { join } from 'node:path';
+import {
+  analysisRules,
+  DB_FILE,
+  DEFAULT_RULES,
+  openDatabase,
+  rulesHash,
+} from '@whodidwhat/core/db';
 import { BASE, expect, signIn, test } from './helpers';
 
 /**
@@ -40,6 +48,11 @@ test.describe('analysis and dashboard', () => {
     await page.getByRole('link', { name: 'Open dashboard' }).click();
     await expect(page).toHaveURL(new RegExp(`${BASE}/dashboard\\?.*p=101%3Amain`));
     await expect(page.getByRole('heading', { name: 'Platform / api' })).toBeVisible();
+    await expect(page.getByText('5 lines in excluded files are not counted.')).toBeVisible();
+    await page.getByText('Configured file exclusions', { exact: true }).click();
+    const footer = page.getByTestId('build-info');
+    await expect(footer.locator('code')).toHaveText(['*.csv', '*.pem']);
+    await expect(footer.locator('code').first()).toHaveCSS('white-space', 'break-spaces');
     const table = page.getByTestId('summary');
     for (const name of PEOPLE) await expect(table.getByText(name, { exact: true })).toBeVisible();
     await expect(page.getByRole('img', { name: /Stacked area chart/ })).toBeVisible();
@@ -49,10 +62,40 @@ test.describe('analysis and dashboard', () => {
     for (const language of ['TypeScript', 'Python', 'Markdown'])
       await expect(table.getByText(language, { exact: true })).toBeVisible();
 
+    await expect(table.getByText('CSV', { exact: true })).toHaveCount(0);
+
     await page.getByRole('radio', { name: 'Commits' }).click();
     await expect(page.getByText('Churn is shown on the time axis.')).toBeVisible();
     await page.getByRole('button', { name: 'Switch to time' }).click();
     await expect(page.getByRole('img', { name: /Diverging bar chart/ })).toBeVisible();
+
+    // Publish a different setting for the first render, then restore the worker's active rules.
+    const dataDir = process.env.WDW_E2E_DATA_DIR;
+    if (!dataDir) throw new Error('The end-to-end worker data directory is missing.');
+    const db = openDatabase(join(dataDir, DB_FILE), { mustExist: true });
+    const active = db.select().from(analysisRules).get();
+    const excludePaths = ['*.old'];
+    const previousHash = rulesHash({ ...DEFAULT_RULES, excludePaths });
+    try {
+      if (!active) throw new Error('The test worker did not publish its rules.');
+      db.update(analysisRules).set({ rulesHash: previousHash, excludePaths }).run();
+      await page.reload();
+      await expect(footer).toHaveAttribute('data-rules-hash', previousHash);
+      await expect(page.getByRole('button', { name: 'Analyze', exact: true })).toBeVisible();
+    } finally {
+      if (active) db.update(analysisRules).set(active).run();
+      db.$client.close();
+    }
+
+    const documentStart = await page.evaluate(() => performance.timeOrigin);
+    await page.getByRole('link', { name: /Selection/ }).click();
+    await expect(footer).toHaveAttribute('data-rules-hash', previousHash);
+    await page.getByRole('link', { name: 'Open dashboard' }).click();
+    await expect(page.getByTestId('summary')).toBeVisible();
+    await expect(footer).toHaveAttribute('data-rules-hash', active.rulesHash);
+    await page.getByText('Configured file exclusions', { exact: true }).click();
+    await expect(footer.locator('code')).toHaveText(['*.csv', '*.pem']);
+    expect(await page.evaluate(() => performance.timeOrigin)).toBe(documentStart);
   });
 
   test('a dashboard the token cannot see shows the refusal and no data', async ({ page }) => {

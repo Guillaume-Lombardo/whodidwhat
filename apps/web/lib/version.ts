@@ -1,4 +1,7 @@
-import { ALGO_VERSION, rulesHash } from '@whodidwhat/core/db';
+import { ALGO_VERSION, analysisRules } from '@whodidwhat/core/db';
+import { eq } from 'drizzle-orm';
+import { DEFAULT_RULES_HASH } from './analyses';
+import { getDb } from './db';
 
 /** What runs, for support: image version, the algorithm and rules analyses are keyed by. */
 export interface BuildInfo {
@@ -9,9 +12,23 @@ export interface BuildInfo {
   algoVersion: number;
   /** SHA-256 of the exclusion and language rules (`rulesHash` of the analyses). */
   rulesHash: string;
+  excludePaths: string[];
 }
 
-const RULES_HASH = rulesHash();
+function activeRules(): Pick<BuildInfo, 'rulesHash' | 'excludePaths'> {
+  try {
+    const db = getDb(process.env.WDW_DATA_DIR ?? '/data');
+    const active = db
+      .select({ rulesHash: analysisRules.rulesHash, excludePaths: analysisRules.excludePaths })
+      .from(analysisRules)
+      .where(eq(analysisRules.id, 1))
+      .get();
+    if (active) return active;
+  } catch {
+    // The version is also displayed when the worker or its database is unavailable.
+  }
+  return { rulesHash: DEFAULT_RULES_HASH, excludePaths: [] };
+}
 const clean = (v: string | undefined, max: number): string | null => {
   const s = (v ?? '').trim();
   return /^[A-Za-z0-9._+-]+$/.test(s) ? s.slice(0, max) : null;
@@ -23,6 +40,6 @@ export function buildInfo(): BuildInfo {
     version: clean(process.env.WDW_VERSION, 64) ?? 'dev',
     revision: clean(process.env.WDW_REVISION, 40),
     algoVersion: ALGO_VERSION,
-    rulesHash: RULES_HASH,
+    ...activeRules(),
   };
 }

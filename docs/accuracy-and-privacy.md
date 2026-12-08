@@ -55,11 +55,21 @@ rules behind it are in [PLAN.md](PLAN.md) §1–§3; this page says what they me
   `node_modules/`, `third_party/`, `external/`…), lockfiles (`package-lock.json`, `yarn.lock`,
   `pnpm-lock.yaml`, `Cargo.lock`, `go.sum`, `poetry.lock`…) and generated or minified code
   (`.min.js`, `.pb.go`, `_pb2.py`, `.generated.ts`…). The dashboards show how many lines were
-  left out. A file moved into or out of an excluded path moves its lines accordingly.
+  left out. Administrators can add exclusions with `WDW_EXCLUDE_PATHS`, a comma-separated
+  list of case-sensitive, gitignore-style globs. For example, `*.csv` and `*.pem` match at
+  any depth, `data/**` matches under the root's `data/`, and `docs/*.json` matches immediate
+  children of the root's `docs/`. A leading slash anchors a pattern to the repository root.
+  A trailing slash matches directories and their descendants. Use positive globs only and
+  escape an initial literal `!` or `#` with a backslash. Spaces around patterns are trimmed
+  unless a trailing space is escaped. Duplicate patterns and list order do not affect the rules.
+- Excluded files are still replayed for ownership. A rename moves surviving lines into or out
+  of the totals according to the new path. Churn omits changes to excluded files, using the
+  destination path for a rename and the last path for a deletion.
 - **Language** comes from the file name or extension (a table close to GitHub Linguist's);
   anything unknown is *Other*. The language of a line is the one of the file it is in now.
 - The list is the same for every repository on a server, versioned as `rulesHash`; the footer of
-  every page shows its first characters.
+  every page shows its first characters and lists any configured patterns. The patterns are
+  also visible before sign-in in `excludePaths` at `<BASE_PATH>/api/health`.
 
 ### What is deliberately not done
 
@@ -75,8 +85,8 @@ rules behind it are in [PLAN.md](PLAN.md) §1–§3; this page says what they me
 
 - `algoVersion` is the version of the replay rules and of the exact git commands; `rulesHash`
   identifies the exclusion and language table. Both are part of the key of every analysis and
-  appear in the page footer and at `<BASE_PATH>/api/health`. When either changes in a new
-  release, existing analyses are no longer shown and branches are analysed again on demand.
+  appear in the page footer and at `<BASE_PATH>/api/health`. A new key, including after an
+  exclusion change, triggers an analysis on demand when no matching result exists.
 
 ## Privacy: what is stored
 
@@ -113,7 +123,7 @@ reclaims unused database pages. New clones are refused when free disk space drop
 - **Source code.** Repositories are cloned into a temporary directory of the data volume, used
   for the analysis, then deleted (the whole clone directory is also wiped when the worker starts).
   Only line counts, commit metadata and author identities are kept.
-- File contents, file names and commit messages are not stored.
+- File contents, file names from analysed repositories and commit messages are not stored.
 
 Who sees what: a dashboard or the *People & teams* list only ever shows data of branches the
 viewer's own GitLab token can read (checked with GitLab on every read; a check is reused for

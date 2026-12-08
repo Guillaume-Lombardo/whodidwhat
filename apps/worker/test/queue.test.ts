@@ -1,13 +1,20 @@
 import { mkdir, mkdtemp, readdir, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { analyses, DB_FILE, jobs, openDatabase, type Db } from '@whodidwhat/core/db';
+import {
+  ALGO_VERSION,
+  analyses,
+  DB_FILE,
+  jobs,
+  openDatabase,
+  rulesHash,
+  type Db,
+} from '@whodidwhat/core/db';
 import { migrateDatabase } from '@whodidwhat/core/db/migrate';
 import { eq } from 'drizzle-orm';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { CloneError, type hardenedClone } from '../src/clone.js';
 import {
-  CURRENT_RULES_HASH,
   FAILURE_COOLDOWN_MS,
   JobQueue,
   type JobRequest,
@@ -17,7 +24,6 @@ import {
 import type { runAnalysis } from '../src/runner.js';
 import { startPurge } from '../src/purge.js';
 import { Store, SUPERSEDED_TTL_MS } from '../src/store.js';
-import { ALGO_VERSION } from '@whodidwhat/core/db';
 
 const SHA_A = 'a'.repeat(40);
 const SHA_B = 'b'.repeat(40);
@@ -153,7 +159,7 @@ describe('job queue', () => {
         branch: 'main',
         expectedSha: SHA_A,
         algoVersion: ALGO_VERSION,
-        rulesHash: CURRENT_RULES_HASH,
+        rulesHash: rulesHash(),
         state: 'queued',
         phase: 'queued',
         createdAt: late,
@@ -347,7 +353,7 @@ describe('job queue', () => {
         branch: 'main',
         sha: SHA_A,
         algoVersion: ALGO_VERSION,
-        rulesHash: CURRENT_RULES_HASH,
+        rulesHash: rulesHash(),
       },
       { gitVersion: 'test', firstParentCommits: 10 },
     );
@@ -391,7 +397,7 @@ describe('store', () => {
     branch,
     sha,
     algoVersion: ALGO_VERSION,
-    rulesHash: CURRENT_RULES_HASH,
+    rulesHash: rulesHash(),
   });
 
   it('publishes atomically: rows of a building analysis are never ready', () => {

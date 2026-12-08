@@ -16,6 +16,13 @@ import {
  * then one short transaction flips it to `ready`. Readers only ever see `ready` analyses.
  */
 
+/** The worker publishes the rules it uses for jobs at startup (singleton row with id 1). */
+export const analysisRules = sqliteTable('analysis_rules', {
+  id: integer('id').primaryKey(),
+  rulesHash: text('rules_hash').notNull(),
+  excludePaths: text('exclude_paths', { mode: 'json' }).$type<string[]>().notNull(),
+});
+
 export const ANALYSIS_STATES = ['building', 'ready'] as const;
 export type AnalysisState = (typeof ANALYSIS_STATES)[number];
 

@@ -68,6 +68,7 @@ export function apiHistory(count = 140): FixtureCommit[] {
       content.set(file, next);
       files[file] = `${next.join('\n')}\n`;
     }
+    if (i === 0) files['data/sample.csv'] = 'id,name\n1,example\n';
     if (i === Math.floor(count / 2)) files['package-lock.json'] = '{\n  "lockfileVersion": 3\n}\n';
     history.push({
       author: person?.author ?? 'Alice Martin',

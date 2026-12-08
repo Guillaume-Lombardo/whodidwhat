@@ -1,11 +1,25 @@
 'use client';
 
+import { useRouter } from 'next/navigation';
+import { useEffect } from 'react';
 import type { Bucket } from '@/lib/dashboard-model';
+import type { BranchAccessStatus } from '@/lib/types';
 import { cx } from '../ui';
 import type { ChartOption } from './EChart';
 import type { ChartTheme } from './theme';
 
 /** Pieces shared by the single-project and the aggregated dashboards. */
+
+/** Refresh the shared layout when the dashboard starts showing an analysis with new rules. */
+export function useRefreshRulesFooter(status: BranchAccessStatus | undefined): void {
+  const router = useRouter();
+  const rulesHash = status?.state === 'ready' ? status.rulesHash : undefined;
+  useEffect(() => {
+    const footerHash =
+      document.querySelector<HTMLElement>('footer[data-rules-hash]')?.dataset.rulesHash;
+    if (rulesHash !== undefined && footerHash !== rulesHash) router.refresh();
+  }, [router, rulesHash]);
+}
 
 export const compact = new Intl.NumberFormat('en', {
   notation: 'compact',

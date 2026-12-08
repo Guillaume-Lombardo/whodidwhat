@@ -43,6 +43,7 @@ export type AnalysisStatus =
   | {
       state: 'ready';
       sha: string;
+      rulesHash: string;
       publishedAt: number;
       commits: number;
       durationMs: number | null;
@@ -108,7 +109,7 @@ export interface DashboardData {
   deltas: number[][];
   /** [epoch day (UTC), identityId, languageIdx, added, removed] of non-excluded lines. */
   churn: number[][];
-  /** Surviving lines in excluded files (vendored, generated, lockfiles), not charted. */
+  /** Surviving lines left out of the charts by the exclusion rules. */
   excludedLines: number;
   /** The viewer's people and main teams of these identities (applied at read time). */
   groups: IdentityGroups;

@@ -6,6 +6,8 @@ import { join } from 'node:path';
 import {
   ALGO_VERSION,
   analyses,
+  analysisRules,
+  DEFAULT_RULES,
   commits,
   DB_FILE,
   identities,
@@ -18,6 +20,7 @@ import {
 import { migrateDatabase } from '@whodidwhat/core/db/migrate';
 import { afterAll, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
 import { resetAccessCache } from '../lib/access';
+import * as analysisReads from '../lib/analyses';
 import { resetConfig } from '../lib/config';
 import { closeDb } from '../lib/db';
 import { resetRateLimits } from '../lib/rate-limit';
@@ -112,7 +115,7 @@ beforeEach(() => {
   resetAccessCache();
   workerCalls.length = 0;
   jobsReply = { status: 202, body: '{}' };
-  db.$client.exec('delete from jobs; delete from analyses;');
+  db.$client.exec('delete from jobs; delete from analyses; delete from analysis_rules;');
   for (const id of [101, 111]) {
     setProjectAccess(GOOD, id, true);
     setProjectAccess(OTHER, id, true);
@@ -160,6 +163,7 @@ function publish(
   publishedAt: number,
   lines: number,
   projectPath: string | null = null,
+  hash = rulesHash(),
 ): number {
   const id = db
     .insert(analyses)
@@ -169,7 +173,7 @@ function publish(
       branch,
       sha,
       algoVersion: ALGO_VERSION,
-      rulesHash: rulesHash(),
+      rulesHash: hash,
       state: 'ready',
       gitVersion: 'test',
       firstParentCommits: 1,
@@ -343,6 +347,77 @@ describe('current analysis = the analysis of the head sha', () => {
     expect(view.data?.analysis.sha).toBe(S2);
     expect(view.data?.deltas).toEqual([[0, 0, 0, 20]]);
   });
+
+  it('uses the worker’s current rules for an unchanged branch head', async () => {
+    const cookie = await cookieFor(GOOD);
+    setBranchHead(101, 'main', S1);
+    publish(101, 'main', S1, 1000, 10);
+    expect((await statuses(cookie, '101:main'))[0]?.status.state).toBe('ready');
+
+    const excludePaths = ['*.csv'];
+    const hash = rulesHash({ ...DEFAULT_RULES, excludePaths });
+    db.insert(analysisRules).values({ id: 1, rulesHash: hash, excludePaths }).run();
+    job(101, 'main', S1, 'running'); // Old rules: the previous job is also stale.
+    expect((await statuses(cookie, '101:main'))[0]?.status).toEqual({ state: 'missing', sha: S1 });
+    expect((await data(cookie, '101:main')).body).toMatchObject({ data: null });
+
+    publish(101, 'main', S1, 2000, 7, null, hash);
+    expect((await statuses(cookie, '101:main'))[0]?.status).toMatchObject({
+      state: 'ready',
+      sha: S1,
+      publishedAt: 2000,
+    });
+    expect((await data(cookie, '101:main')).body).toMatchObject({
+      status: { state: 'ready', sha: S1, publishedAt: 2000 },
+      data: { analysis: { sha: S1, publishedAt: 2000 } },
+    });
+  });
+
+  it.each(['single', 'combined'])(
+    'reports the rules actually used for the %s dashboard when rules change during a read',
+    async (kind) => {
+      const cookie = await cookieFor(GOOD);
+      setBranchHead(101, 'main', S1);
+      const excludePaths = ['*.csv'];
+      const hash = rulesHash({ ...DEFAULT_RULES, excludePaths });
+      publish(101, 'main', S1, 1000, 10);
+      publish(101, 'main', S1, 2000, 7, null, hash);
+
+      // Change the rules after preflight, before the dashboard transaction's first read.
+      const currentAnalysis = analysisReads.currentAnalysis;
+      const changeRules = vi
+        .spyOn(analysisReads, 'currentAnalysis')
+        .mockImplementationOnce((...args) => {
+          db.insert(analysisRules).values({ id: 1, rulesHash: hash, excludePaths }).run();
+          return currentAnalysis(...args);
+        });
+      try {
+        const ready = { state: 'ready', sha: S1, rulesHash: hash, publishedAt: 2000 };
+        if (kind === 'single') {
+          const result = await data(cookie, '101:main');
+          expect(result.status).toBe(200);
+          expect(result.body).toMatchObject({
+            status: ready,
+            data: { analysis: { sha: S1, publishedAt: 2000 }, deltas: [[0, 0, 0, 7]] },
+          });
+        } else {
+          const result = await r.aggregate.GET(
+            new Request(`${APP}/whodidwhat/api/analyses/aggregate?p=101:main`, {
+              headers: { cookie },
+            }),
+          );
+          expect(result.status).toBe(200);
+          expect(await result.json()).toMatchObject({
+            projects: [{ included: true, status: ready }],
+            data: { totalLines: 7 },
+          });
+        }
+        expect(changeRules).toHaveBeenCalledOnce();
+      } finally {
+        changeRules.mockRestore();
+      }
+    },
+  );
 
   it('reports the head of the latest job: failed with its message, interrupted', async () => {
     const cookie = await cookieFor(GOOD);
