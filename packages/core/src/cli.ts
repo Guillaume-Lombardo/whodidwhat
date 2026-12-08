@@ -1,6 +1,7 @@
 #!/usr/bin/env node
 import { createWriteStream } from 'node:fs';
 import { once } from 'node:events';
+import { finished } from 'node:stream/promises';
 import { parseArgs } from 'node:util';
 import { analyze, gitVersion, type AnalyzeOptions } from './analyze.js';
 import { PINNED_GIT_VERSION } from './version.js';
@@ -102,9 +103,14 @@ async function main(): Promise<number> {
     }
   }
   checkOut();
-  if (out !== process.stdout) {
+  // The exit code is final only once every record is flushed (stdout) or the file is closed.
+  if (out === process.stdout) {
+    await new Promise<void>((resolve, reject) => {
+      out.write('', (err) => (err ? reject(err) : resolve()));
+    });
+  } else {
     out.end();
-    await once(out, 'finish');
+    await finished(out);
   }
   checkOut();
   return verifyFailures > 0 ? 1 : 0;
