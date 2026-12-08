@@ -140,6 +140,9 @@ confirmed. Links and counts use those same rows. The API emits no totals or trun
 for the unchecked or unreadable candidates. A retained analysis of an older head can appear
 with *Update available*. Dashboards still independently verify access and require an analysis
 of the current head and rules. Purged analyses disappear from the list.
+The window is shared by the whole instance: a viewer who watches their own analyses drop out of
+it can infer roughly how many other branches were analysed since, never which ones. Project names
+and paths read for a viewer are reused for that viewer for up to 5 minutes, like access checks.
 
 **Export:** *Export JSON* on the *People & teams* page downloads the viewer's configuration (the
 same names and emails); it is only created on that explicit click. Administrators can back up

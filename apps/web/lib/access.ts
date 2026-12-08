@@ -57,6 +57,8 @@ const denials = new Map<string, Map<string, number>>();
  * slow older check never re-grants after a newer denial or after sign-out.
  */
 const latest = new Map<string, number>();
+/** Project name and path last read with this viewer's token: viewer → project id → label. */
+const labels = new Map<string, Map<string, { label: ProjectLabel; at: number }>>();
 let checks = 0;
 
 export function viewerKey(key: Uint8Array, instance: string, token: string): string {
@@ -177,10 +179,38 @@ export function recentlyDenied(
   return at !== undefined && now - at < ACCESS_CACHE_MS;
 }
 
-/** Sign-out: forget every grant and remembered refusal of this viewer. */
+export interface ProjectLabel {
+  name: string;
+  path: string;
+}
+
+/**
+ * Analysed projects: name and path GitLab returned to this viewer less than 5 minutes ago. Only
+ * read after the viewer's branch access is confirmed, like the label itself.
+ */
+export function cachedProjectLabel(
+  viewer: string,
+  projectId: number,
+  now = Date.now(),
+): ProjectLabel | undefined {
+  const entry = labels.get(viewer)?.get(String(projectId));
+  return entry !== undefined && now - entry.at < ACCESS_CACHE_MS ? entry.label : undefined;
+}
+
+export function rememberProjectLabel(
+  viewer: string,
+  projectId: number,
+  label: ProjectLabel,
+  now = Date.now(),
+): void {
+  store(labels, viewer, String(projectId), { label, at: now });
+}
+
+/** Sign-out: forget every grant, remembered refusal and project label of this viewer. */
 export function forgetViewer(viewer: string): void {
   cache.delete(viewer);
   denials.delete(viewer);
+  labels.delete(viewer);
   for (const lk of latest.keys()) if (lk.startsWith(`${viewer}\n`)) latest.delete(lk);
 }
 
@@ -188,5 +218,6 @@ export function forgetViewer(viewer: string): void {
 export function resetAccessCache(): void {
   cache.clear();
   denials.clear();
+  labels.clear();
   latest.clear();
 }

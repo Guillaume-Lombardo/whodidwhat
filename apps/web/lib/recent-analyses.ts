@@ -1,6 +1,13 @@
 import { analyses, type Db } from '@whodidwhat/core/db';
 import { and, desc, eq, sql } from 'drizzle-orm';
-import { AccessDenied, recentlyDenied, rememberDenial } from './access';
+import {
+  AccessDenied,
+  cachedProjectLabel,
+  type ProjectLabel,
+  recentlyDenied,
+  rememberDenial,
+  rememberProjectLabel,
+} from './access';
 import { access, ACCESS_DEADLINE_MS, deniedError, viewerOf } from './analysis-api';
 import { clientFor } from './api';
 import { currentAnalysis } from './analyses';
@@ -39,17 +46,21 @@ async function loadRecentAnalyses(
     order by max(coalesce(published_at, created_at)) desc, project_id, branch
     limit ${MAX_RECENT_BRANCHES}
   `);
-  const projects = new Map<number, Promise<{ name: string; path: string } | null>>();
-  function projectInfo(id: number) {
+  const projects = new Map<number, Promise<ProjectLabel | null>>();
+  function projectInfo(id: number): Promise<ProjectLabel | null> {
     const cached = projects.get(id);
     if (cached) return cached;
+    const known = cachedProjectLabel(viewer, id);
+    if (known) return Promise.resolve(known);
     const pending = client.get(`/projects/${String(id)}`).then(
       (body) => {
         const project = toProject(body);
         if (project.id !== id) {
           throw new GitLabError('bad_response', 'GitLab returned an unexpected project.');
         }
-        return { name: project.name, path: project.pathWithNamespace };
+        const label = { name: project.name, path: project.pathWithNamespace };
+        rememberProjectLabel(viewer, id, label);
+        return label;
       },
       (err: unknown) => {
         if (

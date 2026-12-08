@@ -720,6 +720,23 @@ describe('recent analyses', () => {
     }
   });
 
+  it('reuses a project name read with the same token for 5 minutes, never across viewers', async () => {
+    setBranchHead(101, 'main', S1);
+    publish(101, 'main', S1, 2000, 1);
+    const owner = await cookieFor(GOOD);
+    const lookups = (from: number) =>
+      fake.requests.slice(from).filter((request) => request.path === '/gitlab/api/v4/projects/101');
+    const first = fake.requests.length;
+    expect((await get(owner)).status).toBe(200);
+    expect(lookups(first)).toHaveLength(1);
+    const second = fake.requests.length;
+    expect(await (await get(owner)).json()).toMatchObject([{ id: 101, path: 'platform/api' }]);
+    expect(lookups(second)).toHaveLength(0);
+    const third = fake.requests.length;
+    expect((await get(await cookieFor(BOT))).status).toBe(200);
+    expect(lookups(third)).toHaveLength(1);
+  });
+
   it('ignores a foreign instance parameter and omits purged and unpublished analyses', async () => {
     const cookie = await cookieFor(GOOD);
     const purged = publish(101, 'main', S1, 2000, 1);
