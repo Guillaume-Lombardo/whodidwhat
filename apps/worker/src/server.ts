@@ -10,6 +10,8 @@ import { JobQueue } from './queue.js';
 import { Store } from './store.js';
 
 const SWEEP_INTERVAL_MS = 60_000;
+/** The 7-day purge runs at start and then this often. */
+const PURGE_INTERVAL_MS = 3_600_000;
 
 async function main(): Promise<void> {
   const config = loadWorkerConfig(process.env);
@@ -17,6 +19,13 @@ async function main(): Promise<void> {
   const db = openDatabase(join(config.dataDir, DB_FILE));
   migrateDatabase(db);
   const store = new Store(db);
+  try {
+    if (store.enableIncrementalVacuum())
+      process.stdout.write('worker: incremental vacuum enabled\n');
+  } catch (err) {
+    // The web app may hold a read transaction: the next start tries again.
+    process.stderr.write(`worker: vacuum skipped: ${(err as Error).message}\n`);
+  }
   const workDir = join(config.dataDir, 'clones');
   // Outside the shared volume: the web container (same UID) must not be able to replace it.
   const askpassPath = await installAskpass(await mkdtemp(join(tmpdir(), 'wdw-askpass-')));
@@ -38,12 +47,30 @@ async function main(): Promise<void> {
       `worker: ${String(recovered.interrupted)} interrupted jobs, ${String(recovered.discarded)} unpublished analyses removed\n`,
     );
   }
+  const purge = (): void => {
+    try {
+      const done = store.purgeExpired();
+      if (done.analyses + done.orphans + done.jobs > 0) {
+        process.stdout.write(
+          `worker: purge removed ${String(done.analyses)} analyses, ${String(done.orphans)} orphan rows, ${String(done.jobs)} jobs; ${String(done.freedPages)} pages freed\n`,
+        );
+      }
+    } catch (err) {
+      process.stderr.write(`worker: purge failed: ${(err as Error).message}\n`);
+    }
+  };
+  purge();
+  let lastPurge = Date.now();
   const sweep = setInterval(() => {
     try {
       store.sweep();
       store.sweepJobs();
     } catch (err) {
       process.stderr.write(`worker: sweep failed: ${(err as Error).message}\n`);
+    }
+    if (Date.now() - lastPurge >= PURGE_INTERVAL_MS) {
+      lastPurge = Date.now();
+      purge();
     }
   }, SWEEP_INTERVAL_MS);
   sweep.unref();

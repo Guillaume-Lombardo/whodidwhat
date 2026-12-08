@@ -117,7 +117,12 @@ export const POST = withOriginCheck((request: Request): Promise<Response> =>
         token: session.token,
       });
     } catch (err) {
-      if (err instanceof WorkerBusy) throw new RequestError(429, 'worker_busy', err.message);
+      if (err instanceof WorkerBusy)
+        throw new RequestError(
+          429,
+          err.scope === 'retries' ? 'retry_limit' : 'worker_busy',
+          err.message,
+        );
       if (err instanceof WorkerUnavailable)
         throw new RequestError(503, 'worker_unavailable', err.message);
       throw err;

@@ -1,0 +1,1 @@
+ALTER TABLE `analyses` ADD `project_path` text;

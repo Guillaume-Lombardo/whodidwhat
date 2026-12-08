@@ -99,8 +99,8 @@ test.describe('project picker', () => {
     await expect(
       page.getByRole('button', { name: 'Branch of Platform / api: develop' }),
     ).toBeVisible();
-    await expect(page.getByText('Branch not found')).toBeVisible();
-    await expect(page.getByText('Not accessible with your token')).toBeVisible();
+    await expect(page.getByText('Branch not found', { exact: true })).toBeVisible();
+    await expect(page.getByText('Not accessible with your token', { exact: true })).toBeVisible();
     // A bare id gets its default branch pinned in the link.
     await expect
       .poll(() => selectionParams(page))

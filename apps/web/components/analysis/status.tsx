@@ -30,11 +30,21 @@ export function launchAnalysis(projectId: number, branch: string): Promise<Analy
   });
 }
 
+/**
+ * `busy`: the worker refused for now (too many analyses waiting or running); with
+ * `retryWhenBusy` the status is left as it was so the caller can try again later.
+ */
+export type LaunchOutcome = 'started' | 'busy' | 'failed' | 'session_ended';
+
 export interface StatusesState {
   get: (id: number, branch: string) => BranchStatus | undefined;
   /** Error of the last status read (the statuses shown are then the previous ones). */
   error: string | null;
-  launch: (id: number, branch: string) => Promise<void>;
+  launch: (
+    id: number,
+    branch: string,
+    opts?: { retryWhenBusy?: boolean },
+  ) => Promise<LaunchOutcome>;
   launching: (id: number, branch: string) => boolean;
 }
 
@@ -42,6 +52,9 @@ export interface StatusesState {
  * Statuses of the given branches, re-read every 2 s while one is computing (30 s otherwise).
  * Each read goes through the access check of every branch on the server.
  */
+const supersedes = (s: BranchStatus | undefined) =>
+  isActive(s) || s?.state === 'ready' || s?.state === 'denied';
+
 export function useAnalysisStatuses(
   instance: string,
   entries: { id: number; branch: string }[],
@@ -50,6 +63,7 @@ export function useAnalysisStatuses(
   const [statuses, setStatuses] = useState<Map<string, BranchStatus>>(new Map());
   const [error, setError] = useState<string | null>(null);
   const [pending, setPending] = useState<Set<string>>(new Set());
+  const [launchErrors, setLaunchErrors] = useState<Map<string, BranchStatus>>(new Map());
   const [round, setRound] = useState(0);
   const key = JSON.stringify(entries.map((e) => [e.id, e.branch]));
 
@@ -67,7 +81,16 @@ export function useAnalysisStatuses(
           `/api/analyses${selectionSearch('', list, instance)}`,
         );
         if (cancelled) return;
-        setStatuses(new Map(result.map((s) => [entryKey(s.id, s.branch), s.status])));
+        const read = new Map(result.map((s) => [entryKey(s.id, s.branch), s.status]));
+        setStatuses(read);
+        // A branch seen queued, ready or refused since its failed launch drops that failure.
+        setLaunchErrors((prev) => {
+          const done = [...prev.keys()].filter((k) => supersedes(read.get(k)));
+          if (done.length === 0) return prev;
+          const next = new Map(prev);
+          for (const k of done) next.delete(k);
+          return next;
+        });
         setError(null);
         const active = result.some((s) => isActive(s.status));
         timer = setTimeout(() => void load(), active ? POLL_ACTIVE_MS : POLL_IDLE_MS);
@@ -89,24 +112,41 @@ export function useAnalysisStatuses(
   }, [key, instance, round, onSessionEnded]);
 
   const launch = useCallback(
-    async (id: number, branch: string) => {
+    async (
+      id: number,
+      branch: string,
+      opts: { retryWhenBusy?: boolean } = {},
+    ): Promise<LaunchOutcome> => {
       const k = entryKey(id, branch);
       setPending((prev) => new Set(prev).add(k));
+      setLaunchErrors((prev) => {
+        if (!prev.has(k)) return prev;
+        const next = new Map(prev);
+        next.delete(k);
+        return next;
+      });
       try {
         const status = await launchAnalysis(id, branch);
         setStatuses((prev) => new Map(prev).set(k, status));
         setRound((r) => r + 1); // poll again from now
+        return 'started';
       } catch (err) {
-        if (isSessionEnded(err)) onSessionEnded();
-        else
-          setStatuses((prev) =>
-            new Map(prev).set(k, {
-              state: 'failed',
-              sha: '',
-              code: err instanceof ApiError ? err.code : 'error',
-              message: err instanceof ApiError ? err.message : 'The analysis could not be started.',
-            }),
-          );
+        if (isSessionEnded(err)) {
+          onSessionEnded();
+          return 'session_ended';
+        }
+        if (opts.retryWhenBusy && err instanceof ApiError && err.code === 'worker_busy')
+          return 'busy';
+        // Kept over the next status reads: a refused launch (retry limit) leaves no job behind.
+        setLaunchErrors((prev) =>
+          new Map(prev).set(k, {
+            state: 'failed',
+            sha: '',
+            code: err instanceof ApiError ? err.code : 'error',
+            message: err instanceof ApiError ? err.message : 'The analysis could not be started.',
+          }),
+        );
+        return 'failed';
       } finally {
         setPending((prev) => {
           const next = new Set(prev);
@@ -120,12 +160,18 @@ export function useAnalysisStatuses(
 
   return useMemo(
     () => ({
-      get: (id, branch) => statuses.get(entryKey(id, branch)),
+      get: (id, branch) => {
+        const k = entryKey(id, branch);
+        const status = statuses.get(k);
+        // A failed launch stays shown until the branch is queued, ready or refused.
+        const failed = launchErrors.get(k);
+        return failed && !supersedes(status) ? failed : status;
+      },
       error,
       launch,
       launching: (id, branch) => pending.has(entryKey(id, branch)),
     }),
-    [statuses, error, launch, pending],
+    [statuses, launchErrors, error, launch, pending],
   );
 }
 

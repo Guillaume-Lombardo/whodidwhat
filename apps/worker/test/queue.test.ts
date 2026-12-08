@@ -15,7 +15,7 @@ import {
   type QueueOptions,
 } from '../src/queue.js';
 import type { runAnalysis } from '../src/runner.js';
-import { JOB_RETENTION_MS, Store, SUPERSEDED_TTL_MS } from '../src/store.js';
+import { ANALYSIS_RETENTION_MS, JOB_RETENTION_MS, Store, SUPERSEDED_TTL_MS } from '../src/store.js';
 import { ALGO_VERSION } from '@whodidwhat/core/db';
 
 const SHA_A = 'a'.repeat(40);
@@ -466,5 +466,87 @@ describe('store', () => {
         .map((r) => r.id)
         .sort(),
     ).toEqual(['queued', 'recent-failed']);
+  });
+
+  it('purges everything about analyses after 7 days, and gives the space back', () => {
+    expect(store.enableIncrementalVacuum()).toBe(true);
+    expect(store.enableIncrementalVacuum()).toBe(false);
+    expect(db.$client.pragma('auto_vacuum', { simple: true })).toBe(2);
+    const t0 = 1_000_000_000;
+    const analysis = (sha: string, createdAt: number, rows: number) => {
+      const id = store.beginAnalysis(
+        key(sha),
+        { gitVersion: 't', firstParentCommits: rows, projectPath: 'team/app' },
+        createdAt,
+      );
+      const w = store.writer(id);
+      w.identity(0, 'Alice', 'alice@example.com');
+      for (let i = 0; i < rows; i++) {
+        w.commit({
+          idx: i,
+          sha,
+          authorDate: '2024-01-01T00:00:00Z',
+          committerDate: '2024-01-01T00:00:00Z',
+          axisDate: '2024-01-01T00:00:00Z',
+          identityId: 0,
+          isMerge: false,
+        });
+        w.delta({ commitIdx: i, identityId: 0, language: 'Go', excluded: false, delta: 1 });
+        w.churnDay({
+          dayUtc: '2024-01-01',
+          identityId: 0,
+          language: 'Go',
+          excluded: false,
+          added: 1,
+          removed: 0,
+        });
+      }
+      w.flush();
+      store.publish('none', id, 1, createdAt);
+      return id;
+    };
+    const old = analysis(SHA_A, t0, 3000);
+    const recent = analysis(SHA_B, t0 + 1000, 2);
+    store.createJob({ id: 'old-done', ...key(SHA_A), expectedSha: SHA_A, now: t0 });
+    store.finishWithExisting('old-done', old, t0);
+    store.createJob({ id: 'queued', ...key(SHA_A), expectedSha: SHA_A, now: t0 });
+    // A row left behind by a write made without foreign keys.
+    db.$client.pragma('foreign_keys = OFF');
+    db.$client
+      .prepare(
+        "insert into identities (analysis_id, id, name, email) values (999, 0, 'Ghost', 'g@x')",
+      )
+      .run();
+    db.$client.pragma('foreign_keys = ON');
+
+    expect(store.purgeExpired(t0 + ANALYSIS_RETENTION_MS - 1)).toMatchObject({
+      analyses: 0,
+      jobs: 0,
+      orphans: 1,
+    });
+    const pagesBefore = db.$client.pragma('page_count', { simple: true }) as number;
+    const result = store.purgeExpired(t0 + ANALYSIS_RETENTION_MS + 1);
+    expect(result).toMatchObject({ analyses: 1, orphans: 0, jobs: 1 });
+    expect(result.freedPages).toBeGreaterThan(0);
+    expect(db.$client.pragma('page_count', { simple: true })).toBeLessThan(pagesBefore);
+    const count = (table: string) =>
+      (
+        db.$client.prepare(`select count(*) n from ${table} where analysis_id = ?`).get(old) as {
+          n: number;
+        }
+      ).n;
+    for (const table of ['identities', 'commits', 'ownership_delta', 'churn_day'])
+      expect(count(table)).toBe(0);
+    expect(db.select({ id: analyses.id }).from(analyses).all()).toEqual([{ id: recent }]);
+    expect(
+      db
+        .select({ id: jobs.id })
+        .from(jobs)
+        .all()
+        .map((r) => r.id),
+    ).toEqual(['queued']);
+    // The recent analysis keeps its rows until its own 7 days are over.
+    expect(store.purgeExpired(t0 + 1000 + ANALYSIS_RETENTION_MS + 1).analyses).toBe(1);
+    expect(store.count('analyses')).toBe(0);
   });
 });

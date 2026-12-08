@@ -1,5 +1,7 @@
 /** DTOs shared by the API routes and the browser (no secrets in here). */
 
+import type { AggregateData } from './aggregate';
+
 export interface GroupDto {
   id: number;
   name: string;
@@ -61,11 +63,28 @@ export type AnalysisStatus =
       jobEnded?: boolean;
     };
 
+/** Status of a branch for one viewer: its analysis, or the refusal of the access check. */
+export type BranchAccessStatus =
+  AnalysisStatus | { state: 'denied'; reason: string; message: string };
+
 /** Per-project answer of the status route: the access check comes first. */
 export interface ProjectAnalysisStatus {
   id: number;
   branch: string;
-  status: AnalysisStatus | { state: 'denied'; reason: string; message: string };
+  status: BranchAccessStatus;
+}
+
+/** One project of an aggregated dashboard: in the data only when ready and granted. */
+export interface AggregateProject extends ProjectAnalysisStatus {
+  /** `path_with_namespace` at analysis time (included projects only). */
+  path: string | null;
+  included: boolean;
+}
+
+export interface AggregateView {
+  projects: AggregateProject[];
+  /** null when no project of the selection is ready and granted. */
+  data: AggregateData | null;
 }
 
 export interface DashboardData {

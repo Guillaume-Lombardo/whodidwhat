@@ -29,6 +29,22 @@ export interface AnalysisKey {
 export const SUPERSEDED_TTL_MS = 15 * 60_000;
 /** Finished jobs (history and failure reasons) are deleted after this long. */
 export const JOB_RETENTION_MS = 7 * 24 * 3_600_000;
+/**
+ * Analyses (with their identities, commits, ownership deltas and churn) are deleted this long
+ * after they were created, whatever their state (PLAN §2: git names and emails are personal data).
+ */
+export const ANALYSIS_RETENTION_MS = 7 * 24 * 3_600_000;
+/** Tables whose rows belong to one analysis (removed with it by ON DELETE CASCADE). */
+const ANALYSIS_TABLES = ['identities', 'commits', 'ownership_delta', 'churn_day'] as const;
+
+export interface PurgeResult {
+  analyses: number;
+  /** Rows left without their analysis (only possible if foreign keys were ever off). */
+  orphans: number;
+  jobs: number;
+  /** Database pages given back to the file system by `incremental_vacuum`. */
+  freedPages: number;
+}
 
 const BATCH_ROWS = 2000;
 
@@ -195,7 +211,7 @@ export class Store {
   /** Creates the (invisible) analysis row; throws on a duplicate key. */
   beginAnalysis(
     key: AnalysisKey,
-    meta: { gitVersion: string; firstParentCommits: number },
+    meta: { gitVersion: string; firstParentCommits: number; projectPath?: string | null },
     now = Date.now(),
   ): number {
     return this.db
@@ -271,6 +287,49 @@ export class Store {
         ),
       )
       .run().changes;
+  }
+
+  /**
+   * The 7-day purge (PLAN §2): analyses created more than ANALYSIS_RETENTION_MS ago and their
+   * rows, rows left without an analysis, and jobs finished more than JOB_RETENTION_MS ago. Then
+   * the freed pages go back to the file system (`incremental_vacuum`, see enableIncrementalVacuum).
+   */
+  purgeExpired(now = Date.now()): PurgeResult {
+    const { removed, orphans, oldJobs } = this.db.transaction((tx) => {
+      const removed = tx
+        .delete(analyses)
+        .where(lt(analyses.createdAt, now - ANALYSIS_RETENTION_MS))
+        .run().changes;
+      let orphans = 0;
+      for (const table of ANALYSIS_TABLES) {
+        orphans += tx.run(
+          sql`delete from ${sql.identifier(table)} where analysis_id not in (select id from analyses)`,
+        ).changes;
+      }
+      return { removed, orphans, oldJobs: this.sweepJobs(now) };
+    });
+    let freedPages = 0;
+    const client = this.db.$client;
+    // Also pages freed since the last pass (the per-minute expiry of older heads deletes too).
+    if ((client.pragma('freelist_count', { simple: true }) as number) > 0) {
+      const before = client.pragma('page_count', { simple: true }) as number;
+      client.pragma('incremental_vacuum');
+      freedPages = before - (client.pragma('page_count', { simple: true }) as number);
+    }
+    return { analyses: removed, orphans, jobs: oldJobs, freedPages };
+  }
+
+  /**
+   * Turns on incremental auto-vacuum (once: a full VACUUM rebuilds the file), so that the purge
+   * can give space back without rewriting the whole database every time. Returns whether the
+   * VACUUM ran.
+   */
+  enableIncrementalVacuum(): boolean {
+    const client = this.db.$client;
+    if (client.pragma('auto_vacuum', { simple: true }) === 2) return false;
+    client.pragma('auto_vacuum = INCREMENTAL');
+    client.exec('VACUUM');
+    return true;
   }
 
   /** Tests and diagnostics. */

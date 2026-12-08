@@ -40,6 +40,11 @@ export const analyses = sqliteTable(
      * Superseded analyses are deleted 15 minutes later.
      */
     supersededAt: integer('superseded_at'),
+    /**
+     * `path_with_namespace` of the project when it was analysed (display and grouping by parent
+     * group); null for analyses published before it was recorded.
+     */
+    projectPath: text('project_path'),
   },
   (t) => [
     uniqueIndex('analyses_key').on(

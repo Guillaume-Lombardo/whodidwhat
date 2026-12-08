@@ -115,6 +115,50 @@ whose `info/attributes` defines attributes: analyse a clean clone.
   period is kept as a time range, so commits made in the same second as a period edge count
   together (known limit).
 
+### Several projects
+
+![Combined dashboard (light)](docs/screenshots/group-dashboard-light.png)
+![Combined dashboard (dark)](docs/screenshots/group-dashboard-dark.png)
+
+- **Analyze selection** (selection panel) shows how many projects are ready (*n/N ready*, with
+  the counts computing, to compute, failed and without access) and starts every branch that is
+  *To compute* or *Interrupted*, one at a time and at most 3 queued or running (the worker's
+  per-user limit). When the worker answers that it is busy (`429 worker_busy`) it waits and tries
+  again; a launch refused for another reason (`429 retry_limit`, access) is shown on that project
+  and not retried. Failed projects are retried one by one with *Retry*. Projects with a problem
+  are listed with the reason at the top of the panel.
+- **Combined dashboard** (`/dashboard?i=<instance>&p=<id>:<branch>&p=...`, "Open combined
+  dashboard" once a project is ready): every project is checked with the viewer's token on each
+  read (6 at a time, one 15 s deadline for all). The ready and readable ones are combined; the
+  others are listed with their state (computing with its progress, not analysed yet with
+  *Analyze missing*, failed or no access with the reason) and never counted. A token GitLab
+  refuses ends the session.
+- Lines are grouped by person (mailmapped identity, the same name and email across projects is
+  one person), language, project or parent GitLab group; top 3/5/8 plus "Others"; filters on
+  languages, projects and groups (each list shows the lines of its values with the other filters
+  applied). Each project's lines are carried forward between its commits, then summed per day,
+  week (from Monday) or month; *Auto* picks the size from the period (days up to 92 days, weeks
+  up to 2 years, months beyond) and a size giving more than 4000 points falls back to a coarser
+  one. Churn is summed per bucket. The period (drag under the chart, or the dates) is shared by
+  both charts and the summary table (lines at the end of the period, share, lines added and
+  removed in it; at most 1000 rows). The per-commit axis exists for a single project only.
+- Aggregation is computed per request from the stored deltas; nothing is precomputed on disk.
+  Published analyses never change, so their compact form is kept in an in-memory cache (96 MB)
+  after the database confirms the analysis still exists. On 50 projects × 10,000 commits (2.1
+  million delta rows, `WDW_BENCH=1 pnpm --filter @whodidwhat/web exec vitest run
+  test/aggregate.bench.test.ts`): 1.9 s to read them the first time, then 4 to 23 ms per
+  aggregation (by person, language or group, day to month buckets).
+- The group of a project is its namespace at analysis time; analyses made before this was
+  recorded show under "(unknown group)" until they are analysed again.
+
+### Retention
+
+The worker deletes every analysis 7 days after it was made, with its identities, commits,
+ownership deltas and churn, and the finished jobs older than 7 days; it runs at start and then
+hourly, and gives the space back to the file system (`PRAGMA incremental_vacuum`; the database is
+switched to incremental auto-vacuum once, at the first start of this version). A branch analysed
+again gets a fresh analysis.
+
 ### Security of the worker
 
 - The web app calls the worker over the compose network only (its port is not published), with
