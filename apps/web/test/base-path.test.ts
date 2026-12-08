@@ -23,6 +23,8 @@ describe('validateBasePath', () => {
     '/a/./b',
     '/é',
     '/a%2f',
+    PLACEHOLDER,
+    `/x${PLACEHOLDER}`,
   ])('rejects %j', (v) => {
     expect(() => validateBasePath(v)).toThrow();
   });

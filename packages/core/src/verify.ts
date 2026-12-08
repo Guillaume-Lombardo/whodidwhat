@@ -51,7 +51,8 @@ export async function verifyOwnership(
   sha: string,
   owners: ReadonlyMap<string, readonly number[]>,
   identities: IdentityTable,
-  concurrency: number,
+  /** Blame concurrency, or a limiter shared with the replay. */
+  concurrency: number | Limiter,
 ): Promise<VerifyResult> {
   const probe = new BlobProbe(ctx);
   const mismatches: OwnershipMismatch[] = [];
@@ -83,7 +84,8 @@ export async function verifyOwnership(
       if (!expectedSet.has(path))
         report({ path, line: 0, expected: '(not a text file)', actual: 'tracked' });
     }
-    const limiter = new Limiter(Math.max(1, concurrency));
+    const limiter =
+      concurrency instanceof Limiter ? concurrency : new Limiter(Math.max(1, concurrency));
     let lines = 0;
     await Promise.all(
       expectedFiles.map((path) =>

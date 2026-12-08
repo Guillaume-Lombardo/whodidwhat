@@ -1,7 +1,7 @@
 import { execFile } from 'node:child_process';
-import { mkdtemp, rm } from 'node:fs/promises';
+import { mkdtemp, readFile, rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
-import { join } from 'node:path';
+import { join, resolve } from 'node:path';
 import { promisify } from 'node:util';
 import { computeChurn } from './churn.js';
 import { EMPTY_TREE, type GitContext } from './git/commands.js';
@@ -86,6 +86,13 @@ export async function openRepository(
       .trim();
     const emptyTree = EMPTY_TREE[objectFormat];
     if (!emptyTree) throw new Error(`unsupported object format ${objectFormat}`);
+    // git always reads $GIT_DIR/info/attributes; attributes must not change the analysis (PLAN §1).
+    const infoAttributes = (await runGit(probe, ['rev-parse', '--git-path', 'info/attributes']))
+      .toString()
+      .replace(/\n$/, '');
+    const attributes = await readFile(resolve(gitDir, infoAttributes), 'utf8').catch(() => '');
+    if (attributes.split('\n').some((l) => l.trim() !== '' && !l.trim().startsWith('#')))
+      throw new Error(`${infoAttributes} defines attributes: analyse a clean clone`);
     const ref = sha ?? `refs/heads/${branch}`;
     const resolved = (
       await runGit({ ...probe, emptyTree }, [
@@ -156,7 +163,7 @@ export async function* analyze(opts: AnalyzeOptions): AsyncGenerator<AnalysisRec
           event.commit.sha,
           replay.snapshot(),
           identities,
-          jobs,
+          replay.limiter,
         );
         verifiedCommits++;
         if (result.mismatchCount > 0) verifyFailures++;

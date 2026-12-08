@@ -10,6 +10,9 @@ export const EMPTY_TREE: Readonly<Record<string, string>> = {
   sha256: '6ef19b41225c5369f1c104d45d8d85efa9b057b53b14b4b9b939dd74decc5321',
 };
 
+/** git's default core.bigFileThreshold (512 MiB), pinned: larger blobs are binary for git. */
+export const BIG_FILE_THRESHOLD = 512 * 1024 * 1024;
+
 /** Diff algorithm shared by the replay diff, churn numstat and blame. */
 export const DIFF_ALGORITHM = 'myers';
 
@@ -51,6 +54,7 @@ export function gitEnv(ctx: Pick<GitContext, 'emptyTree' | 'emptyHome'>): NodeJS
 export function gitConfigArgs(ctx: Pick<GitContext, 'sha' | 'emptyTree'>): string[] {
   const config: [string, string][] = [
     ['core.quotePath', 'false'],
+    ['core.bigFileThreshold', String(BIG_FILE_THRESHOLD)],
     ['core.attributesFile', '/dev/null'],
     ['attr.tree', ctx.emptyTree],
     ['mailmap.blob', `${ctx.sha}:.mailmap`],
@@ -165,6 +169,7 @@ export function gitCommandSpecFingerprint(): string {
     catFile: CAT_FILE_ARGS,
     lsTree: lsTreeArgs('<sha>'),
     binaryProbe: BINARY_PROBE_BYTES,
+    bigFileThreshold: BIG_FILE_THRESHOLD,
   };
   const { PATH: _path, ...env } = spec.env;
   return createHash('sha256')

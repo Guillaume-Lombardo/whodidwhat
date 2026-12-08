@@ -105,7 +105,9 @@ export class Replay {
   private readonly classes: FileClass[] = [];
   private readonly classIds = new Map<string, number>();
   private readonly pathClass = new Map<string, number>();
-  private readonly limiter: Limiter;
+  /** Blame slots, shared with the oracle so that `blameConcurrency` bounds both. */
+  readonly limiter: Limiter;
+  private closed = false;
   private readonly lookahead: number;
   private lastAxis = -Infinity;
   readonly stats: ReplayStats = { commits: 0, merges: 0, blames: 0, blobProbes: 0 };
@@ -138,6 +140,8 @@ export class Replay {
       while (window.length > 0) yield await this.apply(await (window.shift() as Promise<Planned>));
       await exited;
     } finally {
+      // Prefetched blames still queued must not start once the consumer has stopped.
+      this.closed = true;
       this.stats.blobProbes = probe.requests;
       if (child.exitCode === null) child.kill('SIGKILL');
       probe.kill();
@@ -163,7 +167,11 @@ export class Replay {
 
   private startBlame(sha: string, path: string): Op {
     this.stats.blames++;
-    const owners = this.limiter.run(() => blameForReplay(this.opts.ctx, sha, path));
+    const owners = this.limiter.run(() =>
+      this.closed
+        ? Promise.reject(new Error('replay closed'))
+        : blameForReplay(this.opts.ctx, sha, path),
+    );
     owners.catch(noop);
     return { kind: 'blame', path, owners };
   }

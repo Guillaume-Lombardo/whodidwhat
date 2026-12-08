@@ -25,6 +25,7 @@ export function validateBasePath(value) {
       `BASE_PATH must be empty or /segment(/segment)* without trailing slash: "${v}"`,
     );
   }
+  if (v.includes(PLACEHOLDER)) throw new Error('BASE_PATH must not contain the build placeholder');
   for (const segment of v.slice(1).split('/')) {
     if (!SEGMENT.test(segment) || segment === '.' || segment === '..') {
       throw new Error(`BASE_PATH segment "${segment}" is not allowed (use [A-Za-z0-9._-])`);

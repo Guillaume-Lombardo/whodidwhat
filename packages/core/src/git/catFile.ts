@@ -1,5 +1,10 @@
 import type { ChildProcessWithoutNullStreams } from 'node:child_process';
-import { BINARY_PROBE_BYTES, CAT_FILE_ARGS, type GitContext } from './commands.js';
+import {
+  BIG_FILE_THRESHOLD,
+  BINARY_PROBE_BYTES,
+  CAT_FILE_ARGS,
+  type GitContext,
+} from './commands.js';
 import { spawnGit, waitForExit } from './process.js';
 
 interface Pending {
@@ -10,7 +15,7 @@ interface Pending {
 
 /**
  * Persistent `git cat-file --batch` answering "is this blob binary?" with git's heuristic: a NUL
- * byte in the first 8000 bytes. Requests are pipelined; answers are cached by blob id.
+ * byte in the first 8000 bytes, or a blob larger than core.bigFileThreshold. Requests are pipelined; answers are cached by blob id.
  */
 export class BlobProbe {
   private readonly child: ChildProcessWithoutNullStreams;
@@ -79,7 +84,7 @@ export class BlobProbe {
           throw new Error(`cat-file: unexpected answer "${header}" for ${head.sha}`);
         }
         this.remaining = Number(size) + 1;
-        this.sawNul = false;
+        this.sawNul = Number(size) > BIG_FILE_THRESHOLD;
         this.probed = 0;
         continue;
       }

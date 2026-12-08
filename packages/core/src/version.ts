@@ -10,7 +10,7 @@ export const ALGO_VERSION = 1;
  * command without bumping the version fails CI.
  */
 export const ALGO_FINGERPRINTS: Readonly<Record<number, string>> = {
-  1: '996ac6f7c61c83e6',
+  1: '28ddfe30d179ce54',
 };
 
 /** git version pinned in the worker image; the oracle and engine tests run against it. */

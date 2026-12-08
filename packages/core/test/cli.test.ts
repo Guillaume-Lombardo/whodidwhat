@@ -1,5 +1,5 @@
 import { execFileSync, spawnSync } from 'node:child_process';
-import { mkdtempSync, rmSync } from 'node:fs';
+import { mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
@@ -68,5 +68,26 @@ describe.skipIf(!pinnedGit)('wdw-replay CLI', () => {
       spawnSync('node', [cli, gitDir, '--branch', 'main', '--sha', 'zz'], { encoding: 'utf8' })
         .status,
     ).toBe(2);
+    const badOut = spawnSync(
+      'node',
+      [cli, gitDir, '--branch', 'main', '--out', join(root, 'missing', 'out.ndjson')],
+      { encoding: 'utf8' },
+    );
+    expect(badOut.status).toBe(2);
+    expect(badOut.stderr).toMatch(/^error: .*ENOENT/m);
+  });
+
+  it('refuses a repository with local attributes', () => {
+    const attributes = join(gitDir, 'info', 'attributes');
+    writeFileSync(attributes, '# comment only\n');
+    try {
+      expect(spawnSync('node', [cli, gitDir, '--branch', 'main', '--no-churn']).status).toBe(0);
+      writeFileSync(attributes, '* -diff\n');
+      const res = spawnSync('node', [cli, gitDir, '--branch', 'main'], { encoding: 'utf8' });
+      expect(res.status).toBe(2);
+      expect(res.stderr).toMatch(/defines attributes/);
+    } finally {
+      rmSync(attributes, { force: true });
+    }
   });
 });

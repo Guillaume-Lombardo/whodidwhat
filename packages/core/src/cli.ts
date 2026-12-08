@@ -65,6 +65,11 @@ async function main(): Promise<number> {
   }
 
   const out = values.out ? createWriteStream(values.out) : process.stdout;
+  let outError: Error | undefined;
+  out.on('error', (err: Error) => {
+    outError ??= err;
+  });
+  if (out !== process.stdout) await once(out, 'open');
   let verifyFailures = 0;
   const options: AnalyzeOptions = {
     gitDir,
@@ -75,6 +80,7 @@ async function main(): Promise<number> {
   if (values.sha !== undefined) options.sha = values.sha;
   if (verify !== undefined) options.verify = verify;
   for await (const record of analyze(options)) {
+    if (outError) throw outError;
     if (!out.write(`${JSON.stringify(record)}\n`)) await once(out, 'drain');
     if (record.type === 'verify' && record.mismatchCount > 0) {
       process.stderr.write(
@@ -96,6 +102,7 @@ async function main(): Promise<number> {
     out.end();
     await once(out, 'finish');
   }
+  if (outError) throw outError;
   return verifyFailures > 0 ? 1 : 0;
 }
 

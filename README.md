@@ -53,8 +53,10 @@ and binary → text transitions, mailmap of the analysed revision, attributes di
 NUL in the first 8000 bytes, symlinks and submodules never tracked). All git commands live in
 `packages/core/src/git/commands.ts`; a test pins their fingerprint to `ALGO_VERSION`, so changing a
 command requires bumping the version. Documented approximations: in churn, a type change
-(symlink ↔ file) counts only the regular-file side of git's numstat; blobs over git's
-`core.bigFileThreshold` (512 MiB) are binary for git and therefore for the engine.
+(symlink ↔ file) counts only the regular-file side of git's numstat; blobs over
+`core.bigFileThreshold` (pinned to git's default, 512 MiB) are binary for git and therefore for the
+engine and the oracle. git always reads `$GIT_DIR/info/attributes`, so the CLI refuses a repository
+whose `info/attributes` defines attributes: analyse a clean clone.
 
 ## Tests
 
