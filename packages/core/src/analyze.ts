@@ -1,7 +1,7 @@
 import { execFile } from 'node:child_process';
 import { mkdtemp, readFile, rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
-import { join, resolve } from 'node:path';
+import { join } from 'node:path';
 import { promisify } from 'node:util';
 import { computeChurn } from './churn.js';
 import { EMPTY_TREE, type GitContext } from './git/commands.js';
@@ -87,10 +87,12 @@ export async function openRepository(
     const emptyTree = EMPTY_TREE[objectFormat];
     if (!emptyTree) throw new Error(`unsupported object format ${objectFormat}`);
     // git always reads $GIT_DIR/info/attributes; attributes must not change the analysis (PLAN §1).
-    const infoAttributes = (await runGit(probe, ['rev-parse', '--git-path', 'info/attributes']))
+    const infoAttributes = (
+      await runGit(probe, ['rev-parse', '--path-format=absolute', '--git-path', 'info/attributes'])
+    )
       .toString()
       .replace(/\n$/, '');
-    const attributes = await readFile(resolve(gitDir, infoAttributes), 'utf8').catch(() => '');
+    const attributes = await readFile(infoAttributes, 'utf8').catch(() => '');
     if (attributes.split('\n').some((l) => l.trim() !== '' && !l.trim().startsWith('#')))
       throw new Error(`${infoAttributes} defines attributes: analyse a clean clone`);
     const ref = sha ?? `refs/heads/${branch}`;

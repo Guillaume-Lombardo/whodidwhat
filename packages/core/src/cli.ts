@@ -69,6 +69,9 @@ async function main(): Promise<number> {
   out.on('error', (err: Error) => {
     outError ??= err;
   });
+  const checkOut = (): void => {
+    if (outError) throw outError;
+  };
   if (out !== process.stdout) await once(out, 'open');
   let verifyFailures = 0;
   const options: AnalyzeOptions = {
@@ -80,7 +83,7 @@ async function main(): Promise<number> {
   if (values.sha !== undefined) options.sha = values.sha;
   if (verify !== undefined) options.verify = verify;
   for await (const record of analyze(options)) {
-    if (outError) throw outError;
+    checkOut();
     if (!out.write(`${JSON.stringify(record)}\n`)) await once(out, 'drain');
     if (record.type === 'verify' && record.mismatchCount > 0) {
       process.stderr.write(
@@ -98,11 +101,12 @@ async function main(): Promise<number> {
       );
     }
   }
+  checkOut();
   if (out !== process.stdout) {
     out.end();
     await once(out, 'finish');
   }
-  if (outError) throw outError;
+  checkOut();
   return verifyFailures > 0 ? 1 : 0;
 }
 

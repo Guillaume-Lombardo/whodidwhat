@@ -1,7 +1,7 @@
 import { execFileSync, spawnSync } from 'node:child_process';
 import { mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
-import { join } from 'node:path';
+import { basename, dirname, join } from 'node:path';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import { merges } from './fixtures/fixtures.js';
 import { pinnedGit } from './helpers.js';
@@ -83,7 +83,10 @@ describe.skipIf(!pinnedGit)('wdw-replay CLI', () => {
     try {
       expect(spawnSync('node', [cli, gitDir, '--branch', 'main', '--no-churn']).status).toBe(0);
       writeFileSync(attributes, '* -diff\n');
-      const res = spawnSync('node', [cli, gitDir, '--branch', 'main'], { encoding: 'utf8' });
+      const res = spawnSync('node', [cli, basename(gitDir), '--branch', 'main'], {
+        cwd: dirname(gitDir),
+        encoding: 'utf8',
+      });
       expect(res.status).toBe(2);
       expect(res.stderr).toMatch(/defines attributes/);
     } finally {
