@@ -259,6 +259,8 @@ export class GitLabClient {
     const cached = codeDownloadCache.get(key);
     if (cached && cached.expires > now) return cached.value;
     codeDownloadCache.delete(key);
+    const deadline = this.#deadline;
+    if (deadline?.aborted) return null;
 
     let entry = codeDownloadInFlight.get(key);
     if (!entry) {
@@ -274,9 +276,7 @@ export class GitLabClient {
     const probe = entry;
     probe.waiters += 1;
     try {
-      const deadline = this.#deadline;
       if (!deadline) return await probe.promise;
-      if (deadline.aborted) return null;
       // Each caller stops at its own deadline; the probe goes on for the others.
       return await new Promise<boolean | null>((resolve) => {
         const onAbort = () => resolve(null);
@@ -314,7 +314,12 @@ export class GitLabClient {
     } catch {
       return null; // not cached: unreachable or too slow says nothing
     }
-    await response.body?.cancel();
+    try {
+      await response.body?.cancel();
+    } catch {
+      // the status is already known
+    }
+    if (stop.aborted) return null; // abandoned: never overwrite a newer probe's answer
     const value = response.status === 200 ? true : response.status === 401 ? false : null;
     if (codeDownloadCache.size >= CODE_DOWNLOAD_CACHE_SIZE) {
       const oldest = codeDownloadCache.keys().next();

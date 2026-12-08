@@ -215,4 +215,33 @@ describe('GitLabClient', () => {
     expect(seen).toHaveLength(1);
     expect(seen[0]?.aborted).toBe(true);
   });
+
+  it('sends no probe once the deadline has passed', async () => {
+    const seen: AbortSignal[] = [];
+    const client = new GitLabClient({
+      baseUrl: 'http://git.test',
+      token: 'glpat-shared-deadline-03',
+      fetch: slowGit(seen),
+      signal: AbortSignal.abort(),
+    });
+    expect(await client.canDownloadCode('data/pipeline', 'alice')).toBeNull();
+    expect(seen).toHaveLength(0);
+  });
+
+  it('answers even when discarding the probe body fails', async () => {
+    const client = new GitLabClient({
+      baseUrl: 'http://git.test',
+      token: 'glpat-shared-deadline-04',
+      fetch: () => {
+        const body = new ReadableStream({
+          cancel() {
+            throw new Error('cancel failed');
+          },
+        });
+        return Promise.resolve(new Response(body, { status: 401 }));
+      },
+      signal: AbortSignal.timeout(5000),
+    });
+    expect(await client.canDownloadCode('data/pipeline', 'alice')).toBe(false);
+  });
 });
