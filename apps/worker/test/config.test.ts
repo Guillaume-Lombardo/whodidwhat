@@ -1,6 +1,7 @@
-import { DEFAULT_EXCLUDE_PATHS } from '@whodidwhat/core';
+import { DEFAULT_EXCLUDE_PATHS, parseExcludePaths } from '@whodidwhat/core';
 import { describe, expect, it } from 'vitest';
 import { loadWorkerConfig, WorkerConfigError } from '../src/config.js';
+import { childExcludePaths } from '../src/runner.js';
 
 const SECRET = 'w'.repeat(32);
 const BASE = { WORKER_INTERNAL_SECRET: SECRET, GITLAB_DEFAULT_URL: 'https://gitlab.example.com' };
@@ -91,6 +92,14 @@ describe('loadWorkerConfig', () => {
       }).excludePaths,
     ).toEqual(['entry[[:digit:]].txt', 'entry[]].txt', 'secret\\ ']);
   });
+
+  it.each(['', 'none', 'none,none', '*.pem,none', undefined])(
+    'hands the analysis process the same exclusions (%s)',
+    (value) => {
+      const { excludePaths } = loadWorkerConfig({ ...BASE, WDW_EXCLUDE_PATHS: value });
+      expect(parseExcludePaths(childExcludePaths(excludePaths))).toEqual(excludePaths);
+    },
+  );
 
   it.each([
     ['*.csv,,*.pem', /pattern 2 is empty/],

@@ -14,6 +14,16 @@ import type { AnalysisKey, Store } from './store.js';
 const require = createRequire(import.meta.url);
 export const CLI_PATH = require.resolve('@whodidwhat/core/cli');
 
+/**
+ * The list as the child parses it back: empty would mean the default list, and a lone literal
+ * `none` pattern would mean no pattern, so both are spelled explicitly.
+ */
+export function childExcludePaths(patterns: readonly string[]): string {
+  const value = patterns.join(',');
+  if (value === '') return NO_EXCLUDE_PATHS;
+  return value === NO_EXCLUDE_PATHS ? `${value},${value}` : value;
+}
+
 export class AnalysisError extends Error {
   constructor(
     readonly code: 'analysis_failed' | 'timeout',
@@ -61,9 +71,7 @@ export async function runAnalysis(opts: RunAnalysisOptions): Promise<number> {
       env: {
         PATH: process.env.PATH ?? '/usr/bin:/bin',
         TMPDIR: opts.tmpDir,
-        // An empty value would mean the default list: pass `none` explicitly.
-        WDW_EXCLUDE_PATHS:
-          opts.excludePaths.length > 0 ? opts.excludePaths.join(',') : NO_EXCLUDE_PATHS,
+        WDW_EXCLUDE_PATHS: childExcludePaths(opts.excludePaths),
       },
       stdio: ['ignore', 'pipe', 'pipe'],
       detached: true,
