@@ -1,3 +1,4 @@
+import { DEFAULT_EXCLUDE_PATHS } from '@whodidwhat/core';
 import { describe, expect, it } from 'vitest';
 import { loadWorkerConfig, WorkerConfigError } from '../src/config.js';
 
@@ -16,7 +17,7 @@ describe('loadWorkerConfig', () => {
       minFreeBytes: 1024 * 1024 * 1024,
       blameJobs: 4,
       retention: { analysisRetentionMs: 7 * 86_400_000, purgeIntervalMs: 3_600_000 },
-      excludePaths: [],
+      excludePaths: [...DEFAULT_EXCLUDE_PATHS],
       gitCaFile: undefined,
       allowUnpinnedGit: false,
     });
@@ -74,8 +75,11 @@ describe('loadWorkerConfig', () => {
     expect(load).toThrow(new RegExp(`^${name} must be a duration`));
   });
 
-  it('normalizes the configured path exclusions and accepts an empty setting', () => {
-    expect(loadWorkerConfig({ ...BASE, WDW_EXCLUDE_PATHS: '' }).excludePaths).toEqual([]);
+  it('normalizes the configured path exclusions, defaulting when empty and none disabling', () => {
+    expect(loadWorkerConfig({ ...BASE, WDW_EXCLUDE_PATHS: '' }).excludePaths).toEqual([
+      ...DEFAULT_EXCLUDE_PATHS,
+    ]);
+    expect(loadWorkerConfig({ ...BASE, WDW_EXCLUDE_PATHS: 'none' }).excludePaths).toEqual([]);
     expect(
       loadWorkerConfig({ ...BASE, WDW_EXCLUDE_PATHS: ' data/**, *.pem,*.csv, *.pem ' })
         .excludePaths,

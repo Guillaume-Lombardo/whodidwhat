@@ -253,7 +253,9 @@ documented and versioned rules, not enterprise-critical. Repos < 10k commits eac
    the built-in vendored/generated/lockfile rules. Matching files are classified *excluded*
    exactly like the built-in exclusions (still replayed, so renames across the boundary stay
    exact; left out of ownership totals and churn). The patterns are part of `rulesHash`.
-   An analysis is reused when its key matches. Otherwise, the next request can start a fresh
+   Unset or empty, it defaults to a list of data, document, office, archive and package globs
+   (`*.csv`, `*.json`, `*.txt`, `*.docx`, `*.xlsx`, `*.pptx`, `*.zip`…, `DEFAULT_EXCLUDE_PATHS`);
+   `none` disables it. An analysis is reused when its key matches. Otherwise, the next request can start a fresh
    analysis. The active patterns are shown to users.
 8. **UBI 10 base images.** Web and worker images (and the engine test image) built from Red Hat
    UBI 10 (`registry.access.redhat.com/ubi10/...`), non-root, git from the UBI packages with its

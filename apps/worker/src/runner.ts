@@ -1,7 +1,7 @@
 import { spawn } from 'node:child_process';
 import { createRequire } from 'node:module';
 import { createInterface } from 'node:readline';
-import type { AnalysisRecord } from '@whodidwhat/core';
+import { NO_EXCLUDE_PATHS, type AnalysisRecord } from '@whodidwhat/core';
 import type { AnalysisKey, Store } from './store.js';
 
 /**
@@ -61,7 +61,9 @@ export async function runAnalysis(opts: RunAnalysisOptions): Promise<number> {
       env: {
         PATH: process.env.PATH ?? '/usr/bin:/bin',
         TMPDIR: opts.tmpDir,
-        WDW_EXCLUDE_PATHS: opts.excludePaths.join(','),
+        // An empty value would mean the default list: pass `none` explicitly.
+        WDW_EXCLUDE_PATHS:
+          opts.excludePaths.length > 0 ? opts.excludePaths.join(',') : NO_EXCLUDE_PATHS,
       },
       stdio: ['ignore', 'pipe', 'pipe'],
       detached: true,
