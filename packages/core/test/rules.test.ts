@@ -1,6 +1,12 @@
 import { describe, expect, it } from 'vitest';
 import { gitCommandSpecFingerprint } from '../src/git/commands.js';
-import { Classifier, DEFAULT_RULES, rulesHash } from '../src/rules.js';
+import {
+  Classifier,
+  DEFAULT_EXCLUDE_PATHS,
+  DEFAULT_RULES,
+  parseExcludePaths,
+  rulesHash,
+} from '../src/rules.js';
 import { ALGO_FINGERPRINTS, ALGO_VERSION } from '../src/version.js';
 
 describe('classification rules', () => {
@@ -72,6 +78,18 @@ describe('classification rules', () => {
     ['entry].txt', true],
   ])('matches configured path %s with excluded=%s', (path, excluded) => {
     expect(configured.classify(path).excluded).toBe(excluded);
+  });
+
+  it('applies the default exclusions when the setting is unset or empty, none disables them', () => {
+    expect(parseExcludePaths(undefined)).toEqual([...DEFAULT_EXCLUDE_PATHS]);
+    expect(parseExcludePaths('')).toEqual([...DEFAULT_EXCLUDE_PATHS]);
+    expect(parseExcludePaths(' none ')).toEqual([]);
+    expect(parseExcludePaths('*.pem')).toEqual(['*.pem']);
+    const defaults = new Classifier({ ...DEFAULT_RULES, excludePaths: parseExcludePaths('') });
+    for (const path of ['data/rows.csv', 'package.json', 'docs/spec.docx', 'a/b.pickle', 'x.zip'])
+      expect(defaults.classify(path).excluded).toBe(true);
+    for (const path of ['src/index.ts', 'rows.CSV', 'Dockerfile', 'notes.md'])
+      expect(defaults.classify(path).excluded).toBe(false);
   });
 
   it('normalizes configured patterns before hashing and preserves the default key', () => {

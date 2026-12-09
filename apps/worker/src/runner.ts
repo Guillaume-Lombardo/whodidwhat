@@ -1,7 +1,7 @@
 import { spawn } from 'node:child_process';
 import { createRequire } from 'node:module';
 import { createInterface } from 'node:readline';
-import type { AnalysisRecord } from '@whodidwhat/core';
+import { NO_EXCLUDE_PATHS, type AnalysisRecord } from '@whodidwhat/core';
 import type { AnalysisKey, Store } from './store.js';
 
 /**
@@ -13,6 +13,16 @@ import type { AnalysisKey, Store } from './store.js';
 
 const require = createRequire(import.meta.url);
 export const CLI_PATH = require.resolve('@whodidwhat/core/cli');
+
+/**
+ * The list as the child parses it back: empty would mean the default list, and a lone literal
+ * `none` pattern would mean no pattern, so both are spelled explicitly.
+ */
+export function childExcludePaths(patterns: readonly string[]): string {
+  const value = patterns.join(',');
+  if (value === '') return NO_EXCLUDE_PATHS;
+  return value === NO_EXCLUDE_PATHS ? `${value},${value}` : value;
+}
 
 export class AnalysisError extends Error {
   constructor(
@@ -61,7 +71,7 @@ export async function runAnalysis(opts: RunAnalysisOptions): Promise<number> {
       env: {
         PATH: process.env.PATH ?? '/usr/bin:/bin',
         TMPDIR: opts.tmpDir,
-        WDW_EXCLUDE_PATHS: opts.excludePaths.join(','),
+        WDW_EXCLUDE_PATHS: childExcludePaths(opts.excludePaths),
       },
       stdio: ['ignore', 'pipe', 'pipe'],
       detached: true,

@@ -55,8 +55,15 @@ rules behind it are in [PLAN.md](PLAN.md) §1–§3; this page says what they me
   `node_modules/`, `third_party/`, `external/`…), lockfiles (`package-lock.json`, `yarn.lock`,
   `pnpm-lock.yaml`, `Cargo.lock`, `go.sum`, `poetry.lock`…) and generated or minified code
   (`.min.js`, `.pb.go`, `_pb2.py`, `.generated.ts`…). The dashboards show how many lines were
-  left out. Administrators can add exclusions with `WDW_EXCLUDE_PATHS`, a comma-separated
-  list of case-sensitive, gitignore-style globs. For example, `*.csv` and `*.pem` match at
+  left out.
+- **Excluded by default, configurable:** data, document, office, archive and package files:
+  `*.csv`, `*.tsv`, `*.json`, `*.txt`, `*.svg`, `*.jmx`, `*.pdf`, `*.rtf`, `*.pickle`, `*.pkl`,
+  Word (`*.doc`, `*.docm`, `*.docx`, `*.dotm`, `*.dotx`), Excel (`*.xls`, `*.xlsb`, `*.xlsm`,
+  `*.xlsx`, `*.xltm`, `*.xltx`), PowerPoint (`*.ppt`, `*.pptm`, `*.pptx`, `*.pps`, `*.ppsm`,
+  `*.ppsx`, `*.potm`, `*.potx`), OpenDocument (`*.odt`, `*.ods`, `*.odp`), `*.zip`, `*.deb`
+  and `*.rpm`. This list applies when `WDW_EXCLUDE_PATHS` is unset or empty. Administrators
+  can replace it with their own comma-separated list of case-sensitive, gitignore-style globs,
+  or set `none` to keep only the built-in exclusions. For example, `*.csv` and `*.pem` match at
   any depth, `data/**` matches under the root's `data/`, and `docs/*.json` matches immediate
   children of the root's `docs/`. A leading slash anchors a pattern to the repository root.
   A trailing slash matches directories and their descendants. Use positive globs only and

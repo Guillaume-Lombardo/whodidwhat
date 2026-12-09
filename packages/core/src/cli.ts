@@ -23,7 +23,8 @@ Options:
   --out <file>           write records to <file> instead of stdout
   -h, --help             show this help
 
-WDW_EXCLUDE_PATHS adds comma-separated file exclusion patterns.
+WDW_EXCLUDE_PATHS adds comma-separated file exclusion patterns (unset or empty: the
+default list of data, document, office, archive and package files; none: no pattern).
 
 Exit code: 0 ok, 1 verification mismatches, 2 usage or analysis error.
 The git version should be ${PINNED_GIT_VERSION} (pinned in the worker image).`;

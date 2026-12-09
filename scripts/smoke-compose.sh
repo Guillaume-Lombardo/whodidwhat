@@ -54,7 +54,8 @@ check() {
   if [ -n "$bp" ]; then
     grep -Fq '"excludePaths":["*.csv","*.pem"]' <<<"$health"
   else
-    grep -Fq '"excludePaths":[]' <<<"$health"
+    # Unset or empty: the default list (data, documents, office files, archives, packages).
+    grep -Fq '"excludePaths":["*.csv","*.deb","*.doc",' <<<"$health"
   fi
   echo "health ok: ${health}"
   api="${base_url}${bp}/api/session"

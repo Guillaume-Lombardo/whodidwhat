@@ -222,9 +222,58 @@ function normalizeExcludePaths(patterns: readonly string[]): string[] {
   return [...new Set(patterns.map(trimPattern))].sort();
 }
 
-/** Parse the worker's comma-separated list. An unset or empty variable uses only built-in rules. */
+/**
+ * Exclusions applied when `WDW_EXCLUDE_PATHS` is unset or empty: data, documents, office files,
+ * archives and packages, which are rarely hand-written code.
+ */
+export const DEFAULT_EXCLUDE_PATHS: readonly string[] = [
+  '*.csv',
+  '*.deb',
+  '*.doc',
+  '*.docm',
+  '*.docx',
+  '*.dotm',
+  '*.dotx',
+  '*.jmx',
+  '*.json',
+  '*.odp',
+  '*.ods',
+  '*.odt',
+  '*.pdf',
+  '*.pickle',
+  '*.pkl',
+  '*.potm',
+  '*.potx',
+  '*.pps',
+  '*.ppsm',
+  '*.ppsx',
+  '*.ppt',
+  '*.pptm',
+  '*.pptx',
+  '*.rpm',
+  '*.rtf',
+  '*.svg',
+  '*.tsv',
+  '*.txt',
+  '*.xls',
+  '*.xlsb',
+  '*.xlsm',
+  '*.xlsx',
+  '*.xltm',
+  '*.xltx',
+  '*.zip',
+];
+
+/** Value of `WDW_EXCLUDE_PATHS` that disables every configurable exclusion. */
+export const NO_EXCLUDE_PATHS = 'none';
+
+/**
+ * Parse the worker's comma-separated list. An unset or empty variable gives
+ * `DEFAULT_EXCLUDE_PATHS`; `none` gives no additional pattern (built-in rules only).
+ */
 export function parseExcludePaths(raw: string | undefined): string[] {
-  if (raw === undefined || raw === '') return [];
+  if (raw === undefined || raw === '') return normalizeExcludePaths(DEFAULT_EXCLUDE_PATHS);
+  if (raw.trim() === NO_EXCLUDE_PATHS) return [];
   const maxPatterns = 100;
   const maxPatternBytes = 256;
   const patterns = raw.split(',');
