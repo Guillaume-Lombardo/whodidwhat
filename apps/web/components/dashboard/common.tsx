@@ -349,14 +349,17 @@ export function areaChart(
   xs: number[],
   theme: ChartTheme,
   hidden: ReadonlySet<string>,
-  commitPeriod: [number, number] | null = null,
+  period: [number, number] | null = data.period,
   commits?: DashboardData['commits'],
 ): ChartOption {
   const timePeriod = !commits && data.period ? wholeDays(...data.period) : null;
-  let zoom = timePeriod ? { startValue: timePeriod[0], endValue: timePeriod[1] } : {};
-  if (commitPeriod && commits) {
-    const first = commits.time.findIndex((t) => t * 1000 >= commitPeriod[0]);
-    const last = commits.time.findLastIndex((t) => t * 1000 <= commitPeriod[1]);
+  // A combined response can arrive during a newer drag. Keep the latest zoom,
+  // but use the response's own dates for its summary points and labels.
+  const range = !commits && period ? wholeDays(...period) : null;
+  let zoom = range ? { startValue: range[0], endValue: range[1] } : {};
+  if (period && commits) {
+    const first = commits.time.findIndex((t) => t * 1000 >= period[0]);
+    const last = commits.time.findLastIndex((t) => t * 1000 <= period[1]);
     // A gap without commits is bounded by the surrounding points.
     if (first >= 0 && last >= 0)
       zoom = { startValue: Math.min(first, last), endValue: Math.max(first, last) };

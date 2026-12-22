@@ -53,6 +53,37 @@ test.describe('combined dashboard', () => {
     await page.getByRole('button', { name: 'Clear filters' }).click();
     await expect(table.getByText('platform', { exact: true })).toBeVisible();
 
+    // Keep the dragged window in place while the aggregate still describes January.
+    await page.getByRole('radio', { name: 'Day', exact: true }).click();
+    await expect(page.getByText('per day', { exact: true })).toBeVisible();
+    const to = page.getByLabel('To', { exact: true });
+    await to.fill('2024-01-31');
+    await expect(to).toHaveValue('2024-01-31');
+    let resume!: () => void;
+    const pending = new Promise<void>((resolve) => {
+      resume = resolve;
+    });
+    await page.route(
+      '**/api/analyses/aggregate?**',
+      async (route) => {
+        await pending;
+        await route.continue();
+      },
+      { times: 1 },
+    );
+    const chart = page.getByRole('img', { name: /Stacked area chart/ });
+    const canvas = chart.locator('canvas');
+    const y = await canvas.evaluate((el) => el.clientHeight - 18);
+    try {
+      await canvas.dragTo(canvas, { sourcePosition: { x: 65, y }, targetPosition: { x: 450, y } });
+      await expect(page.getByText('Updating…')).toBeVisible();
+      await canvas.hover({ position: { x: 500, y: 120 } });
+      await expect(chart).toContainText(/End of (?!Jan )/);
+    } finally {
+      resume();
+    }
+    await expect(to).not.toHaveValue('2024-01-31');
+
     await page.getByRole('radio', { name: 'Month' }).click();
     await expect(page.getByText('per month', { exact: true })).toBeVisible();
   });
