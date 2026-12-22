@@ -356,6 +356,15 @@ one that made the backup is not supported.
 
 ## Upgrading
 
+**From 0.3.0 to 0.3.1**, [back up the database](#data-volume-backup-and-restore) before the
+worker runs its migrations and upgrade web and worker together. The worker recalculates
+analyses on demand because `ALGO_VERSION` changed from 2 to 3. Component rules
+(`WDW_COMPONENTS`) and scheduled refreshes (`WDW_SCHEDULE`) are off by default.
+
+If `WDW_EXCLUDE_PATHS` is unset or empty, the worker now excludes files such as `*.json`,
+`*.txt` and `*.csv`, which can change ownership and churn totals. Set `WDW_EXCLUDE_PATHS=none`
+before upgrading to keep the previous default exclusions.
+
 ```sh
 docker compose pull            # with WDW_IMAGE_TAG set to the new release
 docker compose up -d --wait
