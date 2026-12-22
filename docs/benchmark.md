@@ -9,8 +9,11 @@ pnpm --silent benchmark --verify-points 3 > result.json
 This builds the worker's `engine-test` target, runs a fresh container and removes it
 on exit. The scripts live only in that stage. The benchmark checks the installed
 Git against the engine pin and imports the compiled core. Build logs, a summary and
-individual oracle records go to stderr. Stdout holds one JSON object. Set
-`WDW_BENCH_NAME` to a unique local image name for concurrent checkouts.
+individual oracle records go to stderr. Stdout holds one JSON object. For concurrent
+checkouts set `WDW_BENCH_NAME` to a unique simple name such as `bench-local`.
+It also prefixes the container name, so omit registry paths and tags. The
+budget is checked after the run. If Ctrl-C leaves Node running as PID 1,
+use `docker ps` to identify the container and `docker stop <name>` to stop it.
 
 - `--seed 42` selects the unsigned 32-bit generator seed. The default is 42.
 - `--jobs 4` sets the maximum number of concurrent blames.
