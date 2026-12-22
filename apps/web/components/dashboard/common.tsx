@@ -442,9 +442,9 @@ export function areaChart(
       type: 'line',
       name: s.id,
       stack: 'lines',
-      // A one-point stack has no area to fill.
-      symbol: s.values.length === 1 ? 'circle' : 'none',
-      showSymbol: s.values.length === 1,
+      // A zero-height layer would cover the previous owner's marker.
+      symbol: s.values.length === 1 && s.values[0] !== 0 ? 'circle' : 'none',
+      showSymbol: s.values.length === 1 && s.values[0] !== 0,
       lineStyle: { width: 1.5, color: theme.surface },
       areaStyle: { color: s.color, opacity: 1 },
       itemStyle: { color: s.color },

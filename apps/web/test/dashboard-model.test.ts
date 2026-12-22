@@ -282,8 +282,13 @@ it('draws a marker when a whole history fits in one time bucket', () => {
   const data = sample();
   const start = day('2024-01-01') * 86400;
   data.commits.time = data.commits.time.map((_, i) => start + i * 3600);
+  // A churn-only author's zero would place a marker over the previous owner.
+  data.deltas = data.deltas.slice(0, 1);
   const result = view(data, { axis: 'time' });
   const series = result.series.map((s, i) => ({ ...s, id: String(i), color: LIGHT.others }));
   const chart = areaChart(result, series, pointTimes(result), LIGHT, new Set(), null);
-  expect(chart.series).toMatchObject(series.map(() => ({ symbol: 'circle', showSymbol: true })));
+  expect(chart.series).toMatchObject([
+    { symbol: 'circle', showSymbol: true },
+    ...series.slice(1).map(() => ({ symbol: 'none', showSymbol: false })),
+  ]);
 });
