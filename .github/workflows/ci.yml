@@ -37,6 +37,9 @@ jobs:
       - uses: actions/checkout@v7
       - run: docker build --target engine-test -t whodidwhat-engine-test -f apps/worker/Dockerfile .
       - run: docker run --rm whodidwhat-engine-test
+      - name: Replay benchmark smoke test
+        timeout-minutes: 2
+        run: docker run --rm whodidwhat-engine-test node /repo/scripts/benchmark/run.mjs --smoke --limit-seconds 60
 
   e2e:
     name: End-to-end tests (fake GitLab, BASE_PATH=/whodidwhat)

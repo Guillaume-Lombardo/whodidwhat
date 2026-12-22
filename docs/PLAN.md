@@ -304,3 +304,7 @@ Lots 7–10 shipped as version 0.2.0.
     image also checks four generated histories starting at seed 12345. Set `WDW_TEST_SEED`
     (unsigned 32-bit) and `WDW_TEST_HISTORIES` (positive count) for consecutive seeds. Each
     differential test names the command to replay that seed in the engine test image.
+13. **Reproducible replay benchmark.** Measure replay plus churn against the ten-minute
+    budget (§1) on a [synthetic repository](benchmark.md) with 5,201 commits using the
+    pinned Git. CI checks a smaller history for deterministic output and consistent counters.
+    Run the full benchmark on the target host when changing the engine or the Git pin.

@@ -38,6 +38,7 @@ RUN pnpm --filter @whodidwhat/worker deploy --prod --legacy /out
 FROM build AS engine-test
 ENV WDW_REQUIRE_PINNED_GIT=1
 RUN chown -R 10001:10001 /repo
+COPY scripts/benchmark /repo/scripts/benchmark
 USER 10001:10001
 WORKDIR /repo/packages/core
 CMD ["/repo/node_modules/.bin/vitest", "run"]
