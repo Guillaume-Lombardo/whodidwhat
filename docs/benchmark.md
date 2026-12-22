@@ -78,20 +78,25 @@ pnpm --silent benchmark --verify-points 3
 pnpm --silent benchmark
 ```
 
-Both runs used generator 1, seed 42, 800 pairs, algorithm 2, Git 2.52.1 and four
+Both runs used generator 1, seed 42, 800 pairs, algorithm 3, Git 2.52.1 and four
 blame slots. Both produced head `a057faf95a9263832a4a58c8ad028c807f5c9748`,
 5,201 reachable commits, 2,001 first-parent commits, 1,600 merges, 3,264 blames,
 85 blob probes, 3,601 churn commits and 61,450 final lines (2,141 excluded).
 
 | Metric | Run 1 | Run 2 |
 | --- | ---: | ---: |
-| Load before (1/5/15 min) | 4.31 / 2.19 / 1.50 | 5.81 / 2.76 / 1.71 |
-| Load after (1/5/15 min) | 4.73 / 2.35 / 1.56 | 6.21 / 3.00 / 1.81 |
-| Replay (ms) | 9,880.58 | 14,218.84 |
-| Churn (ms) | 178.31 | 179.45 |
-| Total (ms), budget 600,000 | 10,058.90 | 14,398.29 |
-| Node peak RSS (KiB) | 148,152 | 140,688 |
-| Container peak (bytes) | 128,462,848 | 126,144,512 |
+| Load before (1/5/15 min) | 2.23 / 1.59 / 1.45 | 3.83 / 2.01 / 1.59 |
+| Load after (1/5/15 min) | 2.73 / 1.72 / 1.49 | 3.71 / 2.08 / 1.62 |
+| Replay (ms) | 9,436.56 | 9,894.24 |
+| Churn (ms) | 171.17 | 209.62 |
+| Total (ms), budget 600,000 | 9,607.73 | 10,103.86 |
+| Node peak RSS (KiB) | 143,820 | 163,464 |
+| Container peak (bytes) | 131,350,528 | 141,176,832 |
+
+Algorithm 2 took 10.06 s and 14.40 s for the same 3,264 blames. The one-minute
+load was lower during the algorithm 3 runs, and two runs per version cannot
+establish a speedup. This workload renames one file at a time, so it does
+not trigger the extra blames for competing destinations.
 
 Resident shared pages can count towards RSS while charged to another cgroup,
 so the container peak can be lower. Run 1's separate oracle pass found zero
