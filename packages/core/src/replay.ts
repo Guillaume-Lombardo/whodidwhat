@@ -115,7 +115,8 @@ function competingDestinations(entries: EntryWithPatch[]): Set<EntryWithPatch> {
       sources++;
       copies.set(e.oldSha, (copies.get(e.oldSha) ?? 0) + 1);
     }
-    if ((e.status === 'R' || e.status === 'A') && isRegularMode(e.newMode)) destinations++;
+    // Even a symlink can change basename uniqueness in Git's rename detection.
+    if (e.status === 'R' || e.status === 'A') destinations++;
   }
   if (destinations < 2) return result;
   for (const e of entries) {

@@ -361,6 +361,23 @@ describe.skipIf(!pinnedGit)('replay engine vs git blame oracle', () => {
       checkInvariants(c);
     });
 
+    it.each(['add', 'move'])('handles a matching symlink basename (%s)', async (action) => {
+      const r = new FixtureRepo(root, `symlink-${action}`);
+      const lines = Array.from({ length: 20 }, (_, i) => String(i + 1));
+      r.lines('old/a.ts', lines);
+      if (action === 'move') r.symlink('a.ts', 'b.ts');
+      r.commit(people.alice, 'closer content');
+      r.lines('old/b.ts', lines.with(0, 'X')).commit(people.bob, 'matching basename');
+      r.rm('old/a.ts').rm('old/b.ts').lines('new/b.ts', lines.with(9, 'Y'));
+      // The symlink changes whether Git sees a unique basename during rename detection.
+      if (action === 'move') r.mv('b.ts', 'sym/b.ts');
+      else r.symlink('a.ts', 'b.ts');
+      r.commit(people.carol, 'rename and change symlink');
+      const c = await collect({ gitDir: r.bare(), branch: 'main', verify: 'all' });
+      expectOracle(c);
+      expect(c.stats.blames).toBe(1);
+    });
+
     it('keeps unique exact moves and a lone edited rename on the patch path', async () => {
       const r = new FixtureRepo(root, 'bulk');
       for (let i = 0; i < 20; i++) r.lines(`old/${String(i)}.ts`, ['common', String(i)]);

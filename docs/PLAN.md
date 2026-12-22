@@ -13,12 +13,13 @@ documented and versioned rules, not enterprise-critical. Repos < 10k commits eac
 - Ordinary non-merge patch: added lines → commit author; removed lines → removed from their
   current owner.
 - **Competing renames.** `log -M` uses each deleted source once. Blame follows one destination
-  at a time and may reuse that source. With a regular rename and multiple regular destinations
+  at a time and may reuse that source. With a regular rename and multiple destinations
   (R or A), run full-file blame on text additions and on text renames with multiple possible
-  sources (R or D). A matched rename with a single source is safe. So is an exact match to a
-  unique source blob, since Git matches identical blobs before comparing similarity. Count
-  source blob IDs from the raw entries in O(entries) time and space. A bulk move of distinct,
-  unchanged files needs no extra blames. Churn keeps the global `log -M` pairing.
+  regular sources (R or D). Count every destination because even symlinks affect basename
+  uniqueness in Git's rename detection. A matched rename with a single source is safe. So is
+  an exact match to a unique source blob, since Git matches identical blobs before comparing
+  similarity. Count source blob IDs from the raw entries in O(entries) time and space. A bulk
+  move of distinct, unchanged files needs no extra blames. Churn keeps the global `log -M` pairing.
 - **Merge commit M:** first-parent gives the timeline (when lines land on the branch), not the
   attribution. For every tracked text file that M changes relative to its first parent, run ONE
   full-file `git blame --incremental M -- <path>` (full history, no `--first-parent`) and replace that
