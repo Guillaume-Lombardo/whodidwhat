@@ -13,6 +13,8 @@ import type { AnalysisKey, Store } from './store.js';
 
 export interface JobRequest extends CloneRequest {
   projectId: number;
+  userId: number;
+  force?: boolean;
   /** Branch head seen by the requester: used to deduplicate before cloning. */
   expectedSha: string;
 }
@@ -31,7 +33,10 @@ export interface EnqueueResult {
 
 /** The queue refuses a new job: too many queued in all, active for this user, or retries. */
 export class QueueFull extends Error {
-  constructor(readonly scope: 'queue' | 'user' | 'retries') {
+  constructor(
+    readonly scope: 'queue' | 'user' | 'retries' | 'refresh' | 'branch',
+    readonly retryAfter = 30,
+  ) {
     super(`queue full (${scope})`);
     this.name = 'QueueFull';
   }
@@ -83,7 +88,7 @@ export interface QueueOptions {
 interface Job {
   id: string;
   key: string;
-  /** Instance and username of the requester (kept after the token is dropped). */
+  /** Instance and numeric id of the requester (kept after the token is dropped). */
   user: string;
   request: JobRequest | null;
   state: 'queued' | 'running';
@@ -96,10 +101,11 @@ export class JobQueue {
   private readonly byKey = new Map<string, Job>();
   private readonly pending: Job[] = [];
   /** Analyses being built, by analysis key: a second job on the same sha waits for the first. */
-  private readonly building = new Map<string, Promise<number | null>>();
+  private readonly building = new Map<string, { force: boolean; result: Promise<number | null> }>();
   private running = 0;
   /** Times of the recent retries, per user. */
   private readonly retries = new Map<string, number[]>();
+  private readonly refreshes = new Map<string, { branch: string; at: number }[]>();
   private readonly idle = new Set<() => void>();
   private closed = false;
 
@@ -122,12 +128,11 @@ export class JobQueue {
    * Requests are deduplicated per requester before the clone (another user's token may fail where
    * theirs works); jobs of different users that clone the same sha still build one analysis.
    */
-  private dedupKey(
-    r: Pick<JobRequest, 'instance' | 'username' | 'projectId' | 'branch' | 'expectedSha'>,
-  ): string {
+  private dedupKey(r: JobRequest, force: boolean): string {
     return JSON.stringify([
       r.instance,
-      r.username,
+      r.userId,
+      force,
       r.projectId,
       r.branch,
       r.expectedSha,
@@ -147,28 +152,31 @@ export class JobQueue {
       algoVersion: ALGO_VERSION,
       rulesHash: this.rulesHash,
     };
-    const existing = store.readyAnalysis({ ...base, sha: request.expectedSha });
+    const force = request.force === true;
+    const existing = !force && store.readyAnalysis({ ...base, sha: request.expectedSha });
     if (existing) {
       const id = randomUUID();
       store.createDoneJob({ id, ...base }, existing.id);
       return { jobId: id, state: 'done', analysisId: existing.id, deduplicated: false };
     }
-    const key = this.dedupKey(request);
-    const active = this.byKey.get(key);
+    const key = this.dedupKey(request, force);
+    const active = this.byKey.get(key) ?? this.byKey.get(this.dedupKey(request, true));
     if (active) {
       return { jobId: active.id, state: active.state, analysisId: null, deduplicated: true };
     }
     const now = Date.now();
-    const permanent = store.lastJob(base, {
-      codes: PERMANENT_FAILURES,
-      since: now - FAILURE_COOLDOWN_MS,
-    });
+    const permanent =
+      !force &&
+      store.lastJob(base, {
+        codes: PERMANENT_FAILURES,
+        since: now - FAILURE_COOLDOWN_MS,
+      });
     if (permanent) {
       return { jobId: permanent.id, state: 'failed', analysisId: null, deduplicated: true };
     }
     const last = store.lastJob(base);
     const retry = last?.state === 'failed' || last?.state === 'interrupted';
-    const user = JSON.stringify([request.instance, request.username]);
+    const user = JSON.stringify([request.instance, request.userId]);
     let mine = 0;
     for (const j of this.byKey.values()) if (j.user === user) mine++;
     if (mine >= (this.opts.maxActivePerUser ?? 3)) throw new QueueFull('user');
@@ -176,9 +184,23 @@ export class JobQueue {
     if (recent.length > 0) this.retries.set(user, recent);
     else this.retries.delete(user);
     if (retry && recent.length >= (this.opts.maxRetriesPerUser ?? 10)) {
-      throw new QueueFull('retries');
+      throw new QueueFull(
+        'retries',
+        Math.ceil(((recent[0] ?? now) + RETRY_WINDOW_MS - now) / 1000),
+      );
     }
     if (this.pending.length >= (this.opts.maxQueued ?? 50)) throw new QueueFull('queue');
+    const branch = JSON.stringify([request.projectId, request.branch]);
+    const refreshes = (this.refreshes.get(user) ?? []).filter((r) => now - r.at < RETRY_WINDOW_MS);
+    if (force) {
+      const same = refreshes.filter((r) => r.branch === branch);
+      const full = refreshes.length >= 10 ? refreshes[0] : same.length >= 3 ? same[0] : null;
+      if (full)
+        throw new QueueFull(
+          refreshes.length >= 10 ? 'refresh' : 'branch',
+          Math.ceil((full.at + RETRY_WINDOW_MS - now) / 1000),
+        );
+    }
     const wait = this.opts.maxQueueWaitMs ?? 15 * 60_000;
     const job: Job = {
       id: randomUUID(),
@@ -188,7 +210,14 @@ export class JobQueue {
       state: 'queued',
       deadline: now + wait,
     };
-    store.createJob({ id: job.id, ...base });
+    store.createJob({ id: job.id, ...base, force });
+    if (force) {
+      const entries = [...refreshes, { branch, at: now }];
+      this.refreshes.set(user, entries);
+      setTimeout(() => {
+        if (this.refreshes.get(user) === entries) this.refreshes.delete(user);
+      }, RETRY_WINDOW_MS).unref();
+    }
     if (retry) this.retries.set(user, [...recent, now]);
     this.byKey.set(key, job);
     this.pending.push(job);
@@ -215,8 +244,8 @@ export class JobQueue {
   }
 
   private release(job: Job): void {
-    this.byKey.delete(job.key);
-    if (this.byKey.size === 0) {
+    if (this.byKey.get(job.key) === job) this.byKey.delete(job.key);
+    if (this.byKey.size === 0 && this.running === 0) {
       for (const resolve of this.idle) resolve();
       this.idle.clear();
     }
@@ -229,7 +258,7 @@ export class JobQueue {
 
   /** Resolves once no job is queued or running. */
   whenIdle(): Promise<void> {
-    if (this.byKey.size === 0) return Promise.resolve();
+    if (this.byKey.size === 0 && this.running === 0) return Promise.resolve();
     return new Promise((resolve) => this.idle.add(resolve));
   }
 
@@ -294,18 +323,38 @@ export class JobQueue {
         rulesHash: this.rulesHash,
       };
       const analysisKey = JSON.stringify(key);
-      const ready = store.readyAnalysis(key);
-      const inFlight = this.building.get(analysisKey);
+      const force = request.force === true;
+      const ready = !force && store.readyAnalysis(key);
+      let inFlight = this.building.get(analysisKey);
+      // An ordinary replay may eventually use checkpoints. Wait for it to leave the key,
+      // then start a full replay or join a concurrent full replay of the same cloned sha.
+      const waitFor = (result: Promise<number | null>) =>
+        Promise.race([
+          result,
+          new Promise<never>((_, reject) => {
+            controller.signal.throwIfAborted();
+            controller.signal.addEventListener('abort', () => reject(new CloneError('timeout')), {
+              once: true,
+            });
+          }),
+        ]);
+      while (force && inFlight && !inFlight.force) {
+        await waitFor(inFlight.result);
+        inFlight = this.building.get(analysisKey);
+      }
+      controller.signal.throwIfAborted();
       if (ready) {
         store.finishWithExisting(job.id, ready.id);
       } else if (inFlight) {
-        const id = await inFlight;
+        const id = await waitFor(inFlight.result);
+        controller.signal.throwIfAborted();
         if (id === null)
           throw new AnalysisError('analysis_failed', 'The analysis of the repository failed.');
         store.finishWithExisting(job.id, id);
       } else {
         const run = (this.opts.analyse ?? runAnalysis)({
           jobId: job.id,
+          force,
           gitDir: cloned.gitDir,
           tmpDir: jobDir,
           key,
@@ -319,7 +368,7 @@ export class JobQueue {
           (id) => id,
           () => null,
         );
-        this.building.set(analysisKey, shared);
+        this.building.set(analysisKey, { force, result: shared });
         try {
           await run;
         } finally {
@@ -347,6 +396,8 @@ export class JobQueue {
       log(`job ${job.id}: failed (${code}) ${detail}`.trim());
     } finally {
       clearTimeout(timer);
+      // The job is terminal in SQLite. A new refresh during clone cleanup must get a new job.
+      this.byKey.delete(job.key);
       await rm(jobDir, { recursive: true, force: true });
     }
   }

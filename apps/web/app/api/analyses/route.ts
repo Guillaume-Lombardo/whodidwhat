@@ -61,7 +61,7 @@ export function GET(request: Request): Promise<Response> {
 
 const MAX_BODY = 2048;
 
-/** `POST {projectId, branch}`: starts (or joins) the analysis of the branch's current head. */
+/** `POST {projectId, branch, force?, instance?}`: starts (or joins) the analysis of the branch's current head. */
 export const POST = withOriginCheck((request: Request): Promise<Response> =>
   withGitLab(request, async (client, session) => {
     let text: string;
@@ -78,7 +78,23 @@ export const POST = withOriginCheck((request: Request): Promise<Response> =>
     } catch {
       throw new BadRequest('Malformed request.');
     }
-    const { projectId: rawId, branch } = (body ?? {}) as { projectId?: unknown; branch?: unknown };
+    const {
+      projectId: rawId,
+      branch,
+      force,
+      instance,
+    } = (body ?? {}) as {
+      projectId?: unknown;
+      branch?: unknown;
+      force?: unknown;
+      instance?: unknown;
+    };
+    if (force !== undefined && typeof force !== 'boolean')
+      throw new BadRequest('Invalid force flag.');
+    if (instance !== undefined && typeof instance !== 'string')
+      throw new BadRequest('Invalid instance.');
+    checkInstanceParam(instance ?? null, session);
+    checkInstanceParam(new URL(request.url).searchParams.get(INSTANCE_PARAM), session);
     const projectId = positiveInt(typeof rawId === 'number' ? String(rawId) : null, 'projectId');
     if (typeof branch !== 'string' || !isValidBranchName(branch))
       throw new BadRequest('Invalid branch.');
@@ -102,9 +118,11 @@ export const POST = withOriginCheck((request: Request): Promise<Response> =>
     const ref = { instance: session.instance, projectId, branch };
     const before = analysisStatus(db, ref, granted.headSha);
     // Queued or running jobs are joined by the worker, per requester (their token may fail).
-    if (before.state === 'ready') return before;
+    if (!force && before.state === 'ready') return before;
     // Clone URL built by the worker from the allowed instance and this path (never http_url_to_repo).
     const project = toProject(await client.get(`/projects/${String(projectId)}`));
+    if (project.id !== projectId)
+      throw new RequestError(502, 'bad_response', 'GitLab returned an unexpected project.');
     let queued;
     try {
       queued = await enqueueAnalysis(worker, {
@@ -113,15 +131,22 @@ export const POST = withOriginCheck((request: Request): Promise<Response> =>
         projectPath: project.pathWithNamespace,
         branch,
         expectedSha: granted.headSha,
+        userId: session.user.id,
         username: session.user.username,
         token: session.token,
+        ...(force && { force }),
       });
     } catch (err) {
       if (err instanceof WorkerBusy)
         throw new RequestError(
           429,
-          err.scope === 'retries' ? 'retry_limit' : 'worker_busy',
+          err.scope === 'retries'
+            ? 'retry_limit'
+            : err.scope === 'branch' || err.scope === 'refresh'
+              ? 'refresh_limit'
+              : 'worker_busy',
           err.message,
+          { 'Retry-After': String(err.retryAfter) },
         );
       if (err instanceof WorkerUnavailable)
         throw new RequestError(503, 'worker_unavailable', err.message);

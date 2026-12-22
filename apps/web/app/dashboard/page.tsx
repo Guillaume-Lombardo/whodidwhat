@@ -76,7 +76,12 @@ export default async function DashboardPage({
             </Link>
           </div>
         ) : entries.length === 1 && entry.branch !== null ? (
-          <Dashboard instance={session.instance} projectId={entry.id} branch={entry.branch} />
+          <Dashboard
+            key={JSON.stringify([session.instance, entry.id, entry.branch])}
+            instance={session.instance}
+            projectId={entry.id}
+            branch={entry.branch}
+          />
         ) : (
           <GroupDashboard
             instance={session.instance}

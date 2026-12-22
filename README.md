@@ -126,8 +126,15 @@ and [project picker (light)](docs/screenshots/picker-light.png).
   restarted), *No access*.
 - **Analyze** sends the job to the worker with the viewer's token. The worker clones the branch
   (see Security below), reads the cloned sha, runs the replay engine on exactly that sha and
-  publishes the result atomically. The same branch at the same head is analysed once, whoever
+  publishes the result atomically. Ordinary requests reuse an analysis of the same head, whoever
   asks (each requester's job clones with their own token, then joins the shared analysis).
+- **Force refresh** on a project dashboard or in *Analysed projects* asks for confirmation
+  before rebuilding that one branch. GitLab checks your access and the current head again.
+  The worker clones the repository and recomputes ownership and churn even for an unchanged
+  commit. You can follow progress above the charts. A successful refresh replaces the matching
+  result for all viewers in one step. A failure leaves it available under normal retention.
+  Each user can start 10 refreshes per hour, including up to 3 per project branch.
+  *Analyze selection* never forces a refresh.
 - **Access check on every read** of a status, a progress or a dashboard:
   `GET /projects/:id/repository/branches/:branch` with the viewer's own token, cached 5 minutes
   per (HMAC of instance and token, project, branch) and dropped at sign-out; any failure denies.
@@ -317,7 +324,7 @@ Current analyses retain authors’ names and emails until replaced or erased. Se
   later"). A job still waiting after 15 minutes expires and forgets the token (signing out does
   not cancel a waiting job: revoke the token in GitLab to cut it sooner). A head that failed for a
   reason a retry cannot fix (repository too large, not found, branch gone, time limit, analysis
-  error) is not cloned again for 15 minutes, whoever asks; each user may retry failed or
+  error) has a 15-minute cooldown unless you explicitly force a refresh. Each user may retry failed or
   interrupted analyses 10 times an hour. Finished jobs follow the configured retention.
   Compose caps the worker container's memory (`WDW_WORKER_MEM_LIMIT`, default `2g`) and
   processes (256).

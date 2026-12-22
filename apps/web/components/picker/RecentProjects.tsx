@@ -6,6 +6,7 @@ import { type FuzzyResult, fuzzyResults } from '@/lib/fuzzy';
 import { fitsInUrl, selectionSearch } from '@/lib/selection';
 import type { RecentAnalysis } from '@/lib/types';
 import { Badge, Card, Checkbox } from '../ui';
+import { ForceRefresh } from '../analysis/ForceRefresh';
 import { Highlighted } from './Highlighted';
 
 type AnalysisMatch = FuzzyResult<RecentAnalysis>;
@@ -245,6 +246,12 @@ function GroupRows({
             >
               Open dashboard
             </Link>
+            <ForceRefresh
+              instance={instance}
+              projectId={item.id}
+              name={item.path}
+              branch={item.branch}
+            />
           </li>
         ))}
       </ul>

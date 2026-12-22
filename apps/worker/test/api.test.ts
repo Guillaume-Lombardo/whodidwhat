@@ -119,6 +119,7 @@ describe('worker internal API', () => {
     projectPath: 'team/app',
     branch: 'main',
     expectedSha: headSha(source, 'main'),
+    userId: 1,
     username: 'alice',
     token: TOKEN,
   });
@@ -141,8 +142,10 @@ describe('worker internal API', () => {
       { branch: '--upload-pack=x' },
       { expectedSha: 'HEAD' },
       { username: 'a b' },
+      { userId: -1 },
       { projectId: -1 },
       { token: 'short' },
+      { force: 'true' },
     ]) {
       expect((await post('/jobs', { ...job(), ...bad })).status, JSON.stringify(bad)).toBe(400);
     }
@@ -190,6 +193,18 @@ describe('worker internal API', () => {
     expect(await readdir(join(dir, 'clones'))).toEqual([]);
     // The token never reaches the database.
     expect(JSON.stringify(db.$client.prepare('select * from jobs').all())).not.toContain(TOKEN);
+  });
+
+  it('limits even failed refreshes of one branch and returns the rolling retry delay', async () => {
+    const body = { ...job(), projectId: 43, force: true, token: 'incorrect-test-value' };
+    for (let i = 0; i < 3; i++) {
+      expect((await post('/jobs', body)).status).toBe(202);
+      await queue.whenIdle();
+    }
+    const limited = await post('/jobs', body);
+    expect(limited.status).toBe(429);
+    expect(Number(limited.headers.get('Retry-After'))).toBeGreaterThan(0);
+    expect(await limited.json()).toEqual({ error: 'busy_branch' });
   });
 
   it('records the head seen by the web app', async () => {

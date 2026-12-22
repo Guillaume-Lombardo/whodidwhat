@@ -37,6 +37,8 @@ export class AnalysisError extends Error {
 
 export interface RunAnalysisOptions {
   jobId: string;
+  /** Always replay from scratch. Any future checkpoint lookup must skip forced jobs. */
+  force: boolean;
   gitDir: string;
   /** Directory for the engine's temporary files. */
   tmpDir: string;

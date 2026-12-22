@@ -14,7 +14,7 @@ import type { Store } from './store.js';
  * Internal HTTP API of the worker, reachable only on the compose network (no published port).
  * Every route but /health requires `Authorization: Bearer <WORKER_INTERNAL_SECRET>`.
  *
- * - `POST /jobs` {instance, projectId, projectPath, branch, expectedSha, username, token}:
+ * - `POST /jobs` {instance, projectId, projectPath, branch, expectedSha, userId, username, token, force?}:
  *   queue (or join this requester's) analysis. The token is held in memory until the clone ends
  *   or the job expires in the queue.
  * - `POST /heads` {instance, projectId, branch, sha}: the branch head the web app just saw;
@@ -81,7 +81,7 @@ function str(v: unknown): string {
   return v;
 }
 
-function projectId(v: unknown): number {
+function positiveId(v: unknown): number {
   if (typeof v !== 'number' || !Number.isSafeInteger(v) || v < 1)
     throw new HttpError(400, 'bad_request');
   return v;
@@ -126,7 +126,7 @@ export function createApp(deps: AppDeps): Server {
     if (path === '/heads') {
       deps.store.observeHead({
         instance: instance(body.instance, deps.allowedInstances),
-        projectId: projectId(body.projectId),
+        projectId: positiveId(body.projectId),
         branch: branch(body.branch),
         sha: sha(body.sha),
       });
@@ -142,19 +142,26 @@ export function createApp(deps: AppDeps): Server {
     if (!/^[\x21-\x7e]{8,512}$/.test(token)) throw new HttpError(400, 'bad_request');
     const inst = instance(body.instance, deps.allowedInstances);
     if (!inst.startsWith('https://')) throw new HttpError(400, 'protocol_refused');
+    if (body.force !== undefined && typeof body.force !== 'boolean')
+      throw new HttpError(400, 'bad_request');
     let result;
     try {
       result = deps.queue.enqueue({
         instance: inst,
-        projectId: projectId(body.projectId),
+        projectId: positiveId(body.projectId),
         projectPath,
         branch: branch(body.branch),
         expectedSha: sha(body.expectedSha),
+        force: body.force === true,
+        userId: positiveId(body.userId),
         username,
         token,
       });
     } catch (err) {
-      if (err instanceof QueueFull) throw new HttpError(429, `busy_${err.scope}`);
+      if (err instanceof QueueFull) {
+        res.setHeader('Retry-After', String(err.retryAfter));
+        throw new HttpError(429, `busy_${err.scope}`);
+      }
       throw err;
     }
     send(res, 202, result);

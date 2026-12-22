@@ -1,4 +1,5 @@
-import type { Db } from '@whodidwhat/core/db';
+import { type Db, jobs } from '@whodidwhat/core/db';
+import { and, eq, gt, ne, or } from 'drizzle-orm';
 import {
   AccessDenied,
   type BranchAccess,
@@ -87,6 +88,28 @@ export async function statusFor(
 ): Promise<{ access: BranchAccess; status: AnalysisStatus }> {
   const ref: BranchRef = { instance: session.instance, projectId, branch };
   let granted = await access(client, session, projectId, branch);
+  // Another viewer (or web process) may have refreshed a moved branch while our old
+  // head still has a ready analysis. Only GitLab can tell this viewer the new head.
+  if (
+    granted.cached &&
+    db
+      .select({ id: jobs.id })
+      .from(jobs)
+      .where(
+        and(
+          eq(jobs.instance, session.instance),
+          eq(jobs.projectId, projectId),
+          eq(jobs.branch, branch),
+          eq(jobs.force, true),
+          or(
+            and(gt(jobs.createdAt, granted.checkedAt), ne(jobs.expectedSha, granted.headSha)),
+            and(gt(jobs.finishedAt, granted.checkedAt), ne(jobs.sha, granted.headSha)),
+          ),
+        ),
+      )
+      .get()
+  )
+    granted = await access(client, session, projectId, branch, true);
   let status = analysisStatus(db, ref, granted.headSha);
   if (
     status.state === 'missing' &&

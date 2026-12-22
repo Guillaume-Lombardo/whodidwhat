@@ -47,7 +47,7 @@ export function GET(request: Request): Promise<Response> {
               status: { state: 'missing', sha: result.access.headSha },
               data: null,
             };
-          const status = readyStatus(analysis);
+          const status = readyStatus(db, analysis);
           const rows = dashboardData(db, analysis.id);
           const people = readPeople(db, { instance: session.instance, userId: session.user.id });
           return {

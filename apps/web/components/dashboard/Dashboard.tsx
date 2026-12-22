@@ -11,9 +11,16 @@ import {
   type GroupBy,
 } from '@/lib/aggregate';
 import { selectionSearch } from '@/lib/selection';
-import type { AnalysisStatus, DashboardData, ProjectDto, ProjectLookup } from '@/lib/types';
+import type {
+  AnalysisStatus,
+  DashboardData,
+  ProjectDto,
+  ProjectLookup,
+  ProjectAnalysisStatus,
+} from '@/lib/types';
 import {
   isActive,
+  isComputing,
   launchAnalysis,
   POLL_ACTIVE_MS,
   POLL_RETRY_MS,
@@ -21,6 +28,7 @@ import {
   StatusBadge,
   statusMessage,
 } from '../analysis/status';
+import { ForceRefresh } from '../analysis/ForceRefresh';
 import { ApiError, apiFetch, isSessionEnded } from '../fetch-json';
 import { Alert, Button, Card, cx, Spinner } from '../ui';
 import {
@@ -77,19 +85,58 @@ export function Dashboard({
   useEffect(() => {
     let cancelled = false;
     let timer: ReturnType<typeof setTimeout> | undefined;
+    let polling = false;
     const read = async () => {
       try {
+        // Poll progress without downloading the full history or resetting chart filters.
+        if (
+          polling &&
+          lastStatus.current?.state === 'ready' &&
+          isActive(lastStatus.current.refresh)
+        ) {
+          const [current] = await apiFetch<ProjectAnalysisStatus[]>(`/api/analyses${query}`);
+          if (cancelled) return;
+          const status = current?.status;
+          if (
+            status?.state === 'ready' &&
+            isActive(status.refresh) &&
+            status.sha === lastStatus.current.sha &&
+            status.publishedAt === lastStatus.current.publishedAt
+          ) {
+            setLoad((prev) =>
+              prev.state === 'loaded' && prev.view.data?.analysis.sha === status.sha
+                ? { state: 'loaded', view: { ...prev.view, status } }
+                : prev,
+            );
+            timer = setTimeout(() => void read(), POLL_ACTIVE_MS);
+            return;
+          }
+        }
         const view = await apiFetch<View>(`/api/analyses/data${query}`);
         if (cancelled) return;
+        polling = true;
         lastStatus.current = view.status;
-        setLoad({ state: 'loaded', view });
-        if (isActive(view.status)) timer = setTimeout(() => void read(), POLL_ACTIVE_MS);
+        setLoad((prev) => {
+          // A fresh check may have found a new head. Keep the already displayed charts
+          // labelled with their original sha during the refresh and on job failure.
+          if (
+            !view.data &&
+            (isActive(view.status) ||
+              view.status.state === 'failed' ||
+              view.status.state === 'interrupted') &&
+            prev.state === 'loaded' &&
+            prev.view.data
+          )
+            return { state: 'loaded', view: { ...view, data: prev.view.data } };
+          return { state: 'loaded', view };
+        });
+        if (isComputing(view.status)) timer = setTimeout(() => void read(), POLL_ACTIVE_MS);
       } catch (err) {
         if (cancelled) return;
         const transient = !(err instanceof ApiError) || err.status === 0 || err.status >= 500;
         if (isSessionEnded(err)) setLoad({ state: 'session_ended' });
         // A transient failure while an analysis runs: keep its progress and read again later.
-        else if (transient && lastStatus.current && isActive(lastStatus.current))
+        else if (transient && lastStatus.current && isComputing(lastStatus.current))
           timer = setTimeout(() => void read(), POLL_RETRY_MS);
         else
           setLoad({
@@ -133,6 +180,7 @@ export function Dashboard({
   const title = project?.nameWithNamespace ?? `Project #${String(projectId)}`;
   const status = load.state === 'loaded' ? load.view.status : undefined;
   const data = load.state === 'loaded' ? load.view.data : null;
+  const refresh = status?.state === 'ready' ? status.refresh : data ? status : undefined;
   useRefreshRulesFooter(data === null ? undefined : status);
 
   return (
@@ -167,7 +215,29 @@ export function Dashboard({
           </p>
         </div>
         {status && <StatusBadge status={status} />}
+        {status && (
+          <ForceRefresh
+            instance={instance}
+            projectId={projectId}
+            name={title}
+            branch={branch}
+            disabled={isActive(refresh)}
+            onStarted={(next) => {
+              lastStatus.current = next;
+              setLoad({ state: 'loaded', view: { status: next, data } });
+              setRound((r) => r + 1);
+            }}
+          />
+        )}
       </div>
+      {isActive(refresh) ? (
+        <Alert tone="info">
+          <p className="mb-1 font-medium">Refreshing analysis · showing the previous results</p>
+          <Progress status={refresh} />
+        </Alert>
+      ) : refresh && statusMessage(refresh) ? (
+        <Alert>Refresh failed. {statusMessage(refresh)} Showing the previous results.</Alert>
+      ) : null}
 
       {load.state === 'loading' && (
         <Card className="flex h-64 items-center justify-center">

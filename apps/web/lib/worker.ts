@@ -11,6 +11,8 @@ export class WorkerUnavailable extends Error {
 }
 
 const BUSY_MESSAGES = {
+  branch: 'You can force refresh this branch 3 times per hour.',
+  refresh: 'You can force refresh up to 10 analyses per hour.',
   user: 'You already have several analyses waiting or running. Start this one when they finish.',
   retries: 'You retried failed analyses too often. Try again later.',
   queue: 'Too many analyses are waiting. Try again in a few minutes.',
@@ -18,8 +20,16 @@ const BUSY_MESSAGES = {
 
 /** The worker refuses a new job (HTTP 429): queue full, for this user, or retries: try later. */
 export class WorkerBusy extends Error {
-  constructor(readonly scope: keyof typeof BUSY_MESSAGES) {
-    super(BUSY_MESSAGES[scope]);
+  constructor(
+    readonly scope: keyof typeof BUSY_MESSAGES,
+    readonly retryAfter: number,
+  ) {
+    super(
+      BUSY_MESSAGES[scope] +
+        (scope === 'branch' || scope === 'refresh'
+          ? ` Try again in ${String(Math.ceil(retryAfter / 60))} min.`
+          : ''),
+    );
     this.name = 'WorkerBusy';
   }
 }
@@ -35,8 +45,10 @@ export interface EnqueueBody {
   projectPath: string;
   branch: string;
   expectedSha: string;
+  userId: number;
   username: string;
   token: string;
+  force?: boolean;
 }
 
 async function post(
@@ -70,9 +82,11 @@ export async function enqueueAnalysis(
   const res = await post(worker, '/jobs', body, 10_000);
   const text = await res.text().catch(() => '');
   if (res.status === 429) {
-    throw new WorkerBusy(
-      text.includes('busy_user') ? 'user' : text.includes('busy_retries') ? 'retries' : 'queue',
-    );
+    const scope =
+      (Object.keys(BUSY_MESSAGES) as (keyof typeof BUSY_MESSAGES)[]).find((key) =>
+        text.includes(`busy_${key}`),
+      ) ?? 'queue';
+    throw new WorkerBusy(scope, Number(res.headers.get('Retry-After')) || 30);
   }
   if (res.status !== 202) {
     throw new WorkerUnavailable(

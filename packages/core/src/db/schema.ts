@@ -62,6 +62,7 @@ export const analyses = sqliteTable(
       t.sha,
       t.algoVersion,
       t.rulesHash,
+      t.state,
     ),
     index('analyses_branch').on(t.instance, t.projectId, t.branch),
   ],
@@ -154,6 +155,7 @@ export const jobs = sqliteTable(
     branch: text('branch').notNull(),
     /** Branch head seen by the requester (dedup only); the analysed sha is the cloned one. */
     expectedSha: text('expected_sha').notNull(),
+    force: integer('force', { mode: 'boolean' }).notNull().default(false),
     algoVersion: integer('algo_version').notNull(),
     rulesHash: text('rules_hash').notNull(),
     state: text('state', { enum: JOB_STATES }).notNull(),

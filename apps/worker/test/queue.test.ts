@@ -1,4 +1,4 @@
-import { mkdir, mkdtemp, readdir, rm, writeFile } from 'node:fs/promises';
+import { readFile, copyFile, mkdir, mkdtemp, readdir, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import {
@@ -10,7 +10,8 @@ import {
   rulesHash,
   type Db,
 } from '@whodidwhat/core/db';
-import { migrateDatabase } from '@whodidwhat/core/db/migrate';
+import { migrate } from 'drizzle-orm/better-sqlite3/migrator';
+import { migrateDatabase, MIGRATIONS_DIR } from '@whodidwhat/core/db/migrate';
 import { eq } from 'drizzle-orm';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { CloneError, type hardenedClone } from '../src/clone.js';
@@ -21,7 +22,7 @@ import {
   QueueFull,
   type QueueOptions,
 } from '../src/queue.js';
-import type { runAnalysis } from '../src/runner.js';
+import { AnalysisError, type runAnalysis } from '../src/runner.js';
 import { startPurge } from '../src/purge.js';
 import { Store, SUPERSEDED_TTL_MS } from '../src/store.js';
 
@@ -37,6 +38,7 @@ function request(over: Partial<JobRequest> = {}): JobRequest {
     projectPath: 'team/app',
     branch: 'main',
     expectedSha: SHA_A,
+    userId: 1,
     username: 'alice',
     token: 'glpat-secret-token-value-0001',
     ...over,
@@ -113,7 +115,9 @@ describe('job queue', () => {
     const first = q.enqueue(request());
     expect(q.enqueue(request())).toMatchObject({ jobId: first.jobId, deduplicated: true });
     // Another user never joins Alice's clone (her token may be refused where Bob's works)...
-    const bob = q.enqueue(request({ token: 'glpat-another-users-token-02', username: 'bob' }));
+    const bob = q.enqueue(
+      request({ token: 'glpat-another-users-token-02', userId: 2, username: 'bob' }),
+    );
     expect(bob).toMatchObject({ deduplicated: false });
     expect(bob.jobId).not.toBe(first.jobId);
     const other = q.enqueue(request({ branch: 'dev', expectedSha: SHA_B }));
@@ -145,7 +149,9 @@ describe('job queue', () => {
     await q.whenIdle();
     expect(jobRow(first.jobId)).toMatchObject({ state: 'failed', errorCode: 'repo_too_large' });
     // Same head, any user: the failure is returned, nothing is cloned or recorded.
-    const again = q.enqueue(request({ username: 'bob', token: 'glpat-another-users-token-02' }));
+    const again = q.enqueue(
+      request({ userId: 2, username: 'bob', token: 'glpat-another-users-token-02' }),
+    );
     expect(again).toMatchObject({ jobId: first.jobId, state: 'failed' });
     expect(clones).toBe(1);
     expect(store.count('jobs')).toBe(1);
@@ -166,7 +172,7 @@ describe('job queue', () => {
         updatedAt: late,
       })
       .run();
-    expect(q.enqueue(request({ username: 'carol' }))).toMatchObject({
+    expect(q.enqueue(request({ userId: 3, username: 'carol' }))).toMatchObject({
       jobId: first.jobId,
       state: 'failed',
     });
@@ -187,7 +193,7 @@ describe('job queue', () => {
       expect.objectContaining({ scope: 'retries' }) as Error,
     );
     // Bob has his own retry budget.
-    q.enqueue(request({ username: 'bob', token: 'glpat-another-users-token-02' }));
+    q.enqueue(request({ userId: 2, username: 'bob', token: 'glpat-another-users-token-02' }));
     await q.whenIdle();
     expect(clones).toBe(4);
   });
@@ -230,9 +236,9 @@ describe('job queue', () => {
     expect(() => q.enqueue(request({ expectedSha: sha(3) }))).toThrow(QueueFull);
     expect(q.enqueue(request({ expectedSha: sha(2) })).deduplicated).toBe(true);
     await Promise.resolve(); // the first job starts: one job waits
-    q.enqueue(request({ expectedSha: sha(4), username: 'bob' }));
+    q.enqueue(request({ expectedSha: sha(4), userId: 2, username: 'bob' }));
     // Two jobs wait: the queue is full for everyone.
-    expect(() => q.enqueue(request({ expectedSha: sha(5), username: 'carol' }))).toThrow(
+    expect(() => q.enqueue(request({ expectedSha: sha(5), userId: 3, username: 'carol' }))).toThrow(
       expect.objectContaining({ scope: 'queue' }) as Error,
     );
     release.open();
@@ -278,6 +284,143 @@ describe('job queue', () => {
     release.open();
     await q.whenIdle();
     expect(peak).toBe(1);
+  });
+
+  const cloneHead: typeof hardenedClone = (_req, opts) =>
+    Promise.resolve({ gitDir: opts.jobDir, sha: SHA_A });
+
+  it('coalesces repeated refreshes per requester and shares a full replay after independent clones', async () => {
+    const release = gate();
+    const clone = vi.fn(cloneHead);
+    const analyse = vi.fn<typeof runAnalysis>(async (opts) => {
+      if (opts.force) await release.promise;
+      return fakeAnalyse(opts);
+    });
+    const q = makeQueue({ clone, analyse });
+    const old = q.enqueue(request());
+    await q.whenIdle();
+    const original = jobRow(old.jobId)?.analysisId;
+    const req = request({ force: true });
+    const first = q.enqueue(req);
+    expect(q.enqueue(request({ force: true })).jobId).toBe(first.jobId);
+    const other = q.enqueue(request({ force: true, userId: 2, username: 'bob' }));
+    await Promise.resolve();
+    await Promise.resolve();
+    const duplicate = q.enqueue(request({ force: true }));
+    const ordinary = q.enqueue(request());
+    release.open();
+    await q.whenIdle();
+    expect(duplicate).toMatchObject({ jobId: first.jobId, state: 'running' });
+    expect(ordinary.analysisId).toBe(original);
+    expect(clone).toHaveBeenCalledTimes(3);
+    expect(req.token).toBe('');
+    expect(analyse.mock.calls.map(([opts]) => opts.force)).toEqual([false, true]);
+    const replacement = jobRow(first.jobId)?.analysisId;
+    expect(replacement).toBeGreaterThan(original ?? 0);
+    expect(jobRow(other.jobId)).toMatchObject({ state: 'done', analysisId: replacement });
+    expect(store.count('analyses')).toBe(1);
+  });
+
+  it.each([true, false])(
+    'serializes competing ordinary and forced replays (force first: %s)',
+    async (force) => {
+      const release = gate();
+      const entered = gate();
+      const calls: boolean[] = [];
+      let running = 0;
+      let peak = 0;
+      const q = makeQueue({
+        clone: cloneHead,
+        analyse: async (opts) => {
+          calls.push(opts.force);
+          peak = Math.max(peak, ++running);
+          entered.open();
+          await release.promise;
+          running--;
+          return fakeAnalyse(opts);
+        },
+      });
+      q.enqueue(request({ force }));
+      await entered.promise;
+      const next = q.enqueue(request({ force: !force, userId: 2, username: 'bob' }));
+      await Promise.resolve();
+      release.open();
+      await q.whenIdle();
+      expect(peak).toBe(1);
+      expect(calls).toEqual(force ? [true] : [false, true]);
+      expect(jobRow(next.jobId)?.state).toBe('done');
+      expect(store.count('analyses')).toBe(1);
+    },
+  );
+
+  it('bypasses permanent failures, counts refreshes across heads, branches and projects per user', async () => {
+    const q = makeQueue({ clone: () => Promise.reject(new CloneError('repo_too_large')) });
+    q.enqueue(request());
+    await q.whenIdle();
+    expect(q.enqueue(request()).state).toBe('failed');
+    for (let i = 0; i < 10; i++) {
+      const result = q.enqueue(request({ force: true, projectId: 7 + Math.floor(i / 3) }));
+      expect(result.state).toBe('queued');
+      await q.whenIdle();
+      if (i === 2)
+        expect(() =>
+          q.enqueue(request({ force: true, expectedSha: SHA_B, username: 'renamed' })),
+        ).toThrow(expect.objectContaining({ scope: 'branch' }) as Error);
+    }
+    expect(() => q.enqueue(request({ force: true, branch: 'dev' }))).toThrow(
+      expect.objectContaining({ scope: 'refresh' }) as Error,
+    );
+    expect(q.enqueue(request({ force: true, userId: 2, username: 'bob' })).state).toBe('queued');
+  });
+
+  it.each(['clone_denied', 'timeout', 'analysis_failed'])(
+    'keeps the previous result after %s',
+    async (failure) => {
+      const q = makeQueue({ clone: cloneHead });
+      const first = q.enqueue(request());
+      await q.whenIdle();
+      const old = jobRow(first.jobId)?.analysisId;
+      const broken = makeQueue({
+        jobTimeoutMs: 40,
+        clone: (req, opts) => {
+          if (failure === 'clone_denied') return Promise.reject(new CloneError('clone_denied'));
+          if (failure === 'timeout')
+            return new Promise((_resolve, reject) =>
+              opts.signal.addEventListener('abort', () => reject(new CloneError('timeout'))),
+            );
+          return cloneHead(req, opts);
+        },
+        analyse: () => Promise.reject(new AnalysisError('analysis_failed', 'Failed')),
+      });
+      const { jobId } = broken.enqueue(request({ force: true }));
+      await broken.whenIdle();
+      expect(jobRow(jobId)).toMatchObject({ state: 'failed', errorCode: failure, force: true });
+      expect(db.select().from(analyses).all()).toMatchObject([{ id: old, state: 'ready' }]);
+    },
+  );
+
+  it('expires a queued refresh without losing the published result or retaining its token', async () => {
+    const release = gate();
+    const q = makeQueue({
+      concurrency: 1,
+      maxQueueWaitMs: 60,
+      clone: async (req, opts) => {
+        if (req.branch === 'busy') await release.promise;
+        return cloneHead(req, opts);
+      },
+    });
+    const first = q.enqueue(request());
+    await q.whenIdle();
+    const previous = jobRow(first.jobId)?.analysisId;
+    q.enqueue(request({ branch: 'busy' }));
+    const refresh = request({ force: true });
+    const waiting = q.enqueue(refresh);
+    await new Promise((resolve) => setTimeout(resolve, 100));
+    release.open();
+    await q.whenIdle();
+    expect(refresh.token).toBe('');
+    expect(jobRow(waiting.jobId)).toMatchObject({ state: 'failed', errorCode: 'expired' });
+    expect(q.enqueue(request()).analysisId).toBe(previous);
   });
 
   it('two jobs that clone the same sha build one analysis', async () => {
@@ -398,6 +541,96 @@ describe('store', () => {
     sha,
     algoVersion: ALGO_VERSION,
     rulesHash: rulesHash(),
+  });
+
+  it('upgrades a populated database, pins through purge and swaps atomically across WAL readers', async () => {
+    const folder = join(dir, 'old');
+    await mkdir(join(folder, 'meta'), { recursive: true });
+    const journal = JSON.parse(
+      await readFile(join(MIGRATIONS_DIR, 'meta/_journal.json'), 'utf8'),
+    ) as {
+      entries: { tag: string }[];
+    };
+    journal.entries = journal.entries.slice(0, 4);
+    for (const { tag } of journal.entries)
+      await copyFile(join(MIGRATIONS_DIR, tag + '.sql'), join(folder, tag + '.sql'));
+    await writeFile(join(folder, 'meta/_journal.json'), JSON.stringify(journal));
+    const file = join(dir, 'old.sqlite');
+    const old = openDatabase(file);
+    try {
+      migrate(old, { migrationsFolder: folder });
+      const storage = new Store(old);
+      const meta = { gitVersion: 'test', firstParentCommits: 1 };
+      const first = storage.beginAnalysis(key(SHA_A), meta, 1);
+      const writer = storage.writer(first);
+      writer.identity(0, 'Before', 'a@example.org');
+      writer.flush();
+      storage.publish('none', first, 1, 2);
+      old.$client
+        .prepare(
+          `insert into jobs (id,instance,project_id,branch,expected_sha,algo_version,
+        rules_hash,state,phase,created_at,analysis_id)
+        select 'existing',instance,project_id,branch,sha,algo_version,rules_hash,'done','done',1,id from analyses`,
+        )
+        .run();
+      expect(() => storage.beginAnalysis(key(SHA_A), meta)).toThrow(/UNIQUE/);
+      migrateDatabase(old);
+      expect(old.select().from(jobs).get()).toMatchObject({ force: false, analysisId: first });
+      storage.createJob({ id: 'refresh', ...key(SHA_A), expectedSha: SHA_A, force: true });
+      const older = storage.beginAnalysis(key('c'.repeat(40)), meta, 1);
+      storage.publish('none', older, 1, 2);
+      storage.observeHead(key(SHA_B), 3);
+      expect(storage.sweep(SUPERSEDED_TTL_MS + 4)).toBe(1);
+      expect(storage.readyAnalysis(key(SHA_A))?.id).toBe(first);
+      storage.startJob('refresh');
+      const second = storage.beginAnalysis(key(SHA_A), meta);
+      const next = storage.writer(second);
+      next.identity(0, 'After', 'b@example.org');
+      next.flush();
+      expect(storage.purgeExpired(RETENTION_MS).analyses).toBe(0);
+      const reader = openDatabase(file, { readonly: true });
+      const read = () =>
+        reader.$client
+          .prepare(
+            `select a.id,i.name from analyses a join identities i
+        on i.analysis_id=a.id where a.state='ready'`,
+          )
+          .all();
+      try {
+        reader.transaction(() => {
+          expect(read()).toEqual([{ id: first, name: 'Before' }]);
+          storage.publish('refresh', second, 1);
+          expect(read()).toEqual([{ id: first, name: 'Before' }]);
+        });
+        expect(read()).toEqual([{ id: second, name: 'After' }]);
+        expect(old.select().from(jobs).where(eq(jobs.id, 'existing')).get()?.analysisId).toBeNull();
+        expect(old.$client.pragma('foreign_key_check')).toEqual([]);
+      } finally {
+        reader.$client.close();
+      }
+    } finally {
+      old.$client.close();
+    }
+  });
+
+  it('rolls back a failed swap and recovers an interrupted refresh without orphan rows', () => {
+    const meta = { gitVersion: 'test', firstParentCommits: 0 };
+    const old = store.beginAnalysis(key(SHA_A), meta);
+    store.publish('none', old, 1);
+    store.createJob({ id: 'retry', ...key(SHA_A), expectedSha: SHA_A, force: true });
+    store.startJob('retry');
+    const partial = store.beginAnalysis(key(SHA_A), meta);
+    const writer = store.writer(partial);
+    writer.identity(0, 'Partial', 'p@example.org');
+    writer.flush();
+    db.$client.exec(`create trigger reject_swap before update of state on analyses
+      begin select raise(abort,'failed swap'); end`);
+    expect(() => store.publish('retry', partial, 1)).toThrow(/failed swap/);
+    expect(store.readyAnalysis(key(SHA_A))?.id).toBe(old);
+    expect(store.recover()).toEqual({ interrupted: 1, discarded: 1 });
+    expect(store.readyAnalysis(key(SHA_A))?.id).toBe(old);
+    expect(db.select().from(jobs).get()).toMatchObject({ state: 'interrupted', force: true });
+    expect(db.$client.prepare('select * from identities').all()).toEqual([]);
   });
 
   it('publishes atomically: rows of a building analysis are never ready', () => {

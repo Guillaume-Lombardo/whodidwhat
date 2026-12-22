@@ -11,7 +11,7 @@ import {
   rulesHash,
 } from '@whodidwhat/core/db';
 import { and, desc, eq, or, sql } from 'drizzle-orm';
-import type { AnalysisStatus, DashboardData } from './types';
+import type { AnalysisStatus, DashboardData, JobStatus } from './types';
 
 /**
  * Reads of analyses. Callers pass the head sha returned by the viewer's access check: the
@@ -53,10 +53,18 @@ export function currentAnalysis(db: Db, ref: BranchRef, headSha: string) {
 
 /** Both status and dashboard reads describe the same published analysis. */
 export function readyStatus(
+  db: Db,
   analysis: typeof analyses.$inferSelect,
 ): Extract<AnalysisStatus, { state: 'ready' }> {
+  const job = latestJob(db, analysis, analysis.sha, true);
+  const refresh =
+    job &&
+    (job.finishedAt === null || job.finishedAt >= (analysis.publishedAt ?? analysis.createdAt))
+      ? jobStatus(job, analysis.sha)
+      : null;
   return {
     state: 'ready',
+    ...(refresh && { refresh }),
     sha: analysis.sha,
     rulesHash: analysis.rulesHash,
     publishedAt: analysis.publishedAt ?? analysis.createdAt,
@@ -76,29 +84,40 @@ export function analysisStatus(db: Db, ref: BranchRef, headSha: string): Analysi
 
 function readStatus(db: Db, ref: BranchRef, headSha: string): AnalysisStatus {
   const ready = currentAnalysis(db, ref, headSha);
-  if (ready) return readyStatus(ready);
-  const job = db
-    .select()
-    .from(jobs)
-    .where(
-      and(
-        eq(jobs.instance, ref.instance),
-        eq(jobs.projectId, ref.projectId),
-        eq(jobs.branch, ref.branch),
-        eq(jobs.algoVersion, ALGO_VERSION),
-        eq(jobs.rulesHash, currentRulesHash),
-        or(eq(jobs.expectedSha, headSha), eq(jobs.sha, headSha)),
-      ),
-    )
-    // Jobs are per requester: one still queued or running wins over a newer one that already
-    // failed (maybe another user's token), so nobody is shown a failure while a job is pending.
-    .orderBy(
-      desc(sql`${jobs.state} in ('queued', 'running')`),
-      desc(jobs.createdAt),
-      desc(sql`rowid`),
-    )
-    .get();
+  if (ready) return readyStatus(db, ready);
+  const job = latestJob(db, ref, headSha, false);
   if (!job) return { state: 'missing', sha: headSha };
+  return jobStatus(job, headSha) ?? { state: 'missing', sha: headSha, jobEnded: true };
+}
+
+function latestJob(db: Db, ref: BranchRef, headSha: string, forcedOnly: boolean) {
+  return (
+    db
+      .select()
+      .from(jobs)
+      .where(
+        and(
+          forcedOnly ? eq(jobs.force, true) : undefined,
+          eq(jobs.instance, ref.instance),
+          eq(jobs.projectId, ref.projectId),
+          eq(jobs.branch, ref.branch),
+          eq(jobs.algoVersion, ALGO_VERSION),
+          eq(jobs.rulesHash, currentRulesHash),
+          or(eq(jobs.expectedSha, headSha), eq(jobs.sha, headSha)),
+        ),
+      )
+      // Jobs are per requester: one still queued or running wins over a newer one that already
+      // failed (maybe another user's token), so nobody is shown a failure while a job is pending.
+      .orderBy(
+        desc(sql`${jobs.state} in ('queued', 'running')`),
+        desc(jobs.createdAt),
+        desc(sql`rowid`),
+      )
+      .get()
+  );
+}
+
+function jobStatus(job: typeof jobs.$inferSelect, headSha: string): JobStatus | null {
   switch (job.state) {
     case 'queued':
     case 'running':
@@ -120,8 +139,7 @@ function readStatus(db: Db, ref: BranchRef, headSha: string): AnalysisStatus {
     case 'interrupted':
       return { state: 'interrupted', sha: headSha };
     default:
-      // Done, but its analysis is not this head's (the branch moved while it ran) or was removed.
-      return { state: 'missing', sha: headSha, jobEnded: true };
+      return null;
   }
 }
 

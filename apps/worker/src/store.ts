@@ -39,6 +39,14 @@ export interface PurgeResult {
   freedPages: number;
 }
 
+// Protect only the requested and cloned revisions, not unrelated history of the branch.
+const notRefreshing = sql`not exists (
+  select 1 from jobs j where j.instance = analyses.instance and j.project_id = analyses.project_id
+  and j.branch = analyses.branch and analyses.sha in (j.expected_sha, j.sha)
+  and j.algo_version = analyses.algo_version and j.rules_hash = analyses.rules_hash
+  and j.force = 1 and j.state in ('queued', 'running')
+)`;
+
 const BATCH_ROWS = 2000;
 
 interface HeadKey {
@@ -99,6 +107,7 @@ export class Store {
     projectId: number;
     branch: string;
     expectedSha: string;
+    force?: boolean;
     algoVersion: number;
     rulesHash: string;
     now?: number;
@@ -220,16 +229,27 @@ export class Store {
 
   /** Atomic publication: the analysis becomes visible and its job done, in one transaction. */
   publish(jobId: string, analysisId: number, durationMs: number, now = Date.now()): void {
-    this.db.transaction((tx) => {
-      tx.update(analyses)
-        .set({ state: 'ready', publishedAt: now, durationMs })
-        .where(eq(analyses.id, analysisId))
-        .run();
-      tx.update(jobs)
-        .set({ state: 'done', phase: 'done', analysisId, finishedAt: now, updatedAt: now })
-        .where(eq(jobs.id, jobId))
-        .run();
-    });
+    this.db.transaction(
+      (tx) => {
+        const building = tx
+          .select()
+          .from(analyses)
+          .where(and(eq(analyses.id, analysisId), eq(analyses.state, 'building')))
+          .get();
+        if (!building) throw new Error('Missing analysis to publish');
+        const previous = this.readyAnalysis(building);
+        if (previous) tx.delete(analyses).where(eq(analyses.id, previous.id)).run();
+        tx.update(analyses)
+          .set({ state: 'ready', publishedAt: now, durationMs })
+          .where(eq(analyses.id, analysisId))
+          .run();
+        tx.update(jobs)
+          .set({ state: 'done', phase: 'done', analysisId, finishedAt: now, updatedAt: now })
+          .where(eq(jobs.id, jobId))
+          .run();
+      },
+      { behavior: 'immediate' },
+    );
   }
 
   discardAnalysis(analysisId: number): void {
@@ -265,7 +285,13 @@ export class Store {
   sweep(now = Date.now()): number {
     return this.db
       .delete(analyses)
-      .where(and(eq(analyses.state, 'ready'), lt(analyses.supersededAt, now - SUPERSEDED_TTL_MS)))
+      .where(
+        and(
+          eq(analyses.state, 'ready'),
+          notRefreshing,
+          lt(analyses.supersededAt, now - SUPERSEDED_TTL_MS),
+        ),
+      )
       .run().changes;
   }
 
@@ -282,7 +308,7 @@ export class Store {
         const cutoff = now - retentionMs;
         removed = tx
           .delete(analyses)
-          .where(and(eq(analyses.state, 'ready'), lt(analyses.createdAt, cutoff)))
+          .where(and(eq(analyses.state, 'ready'), notRefreshing, lt(analyses.createdAt, cutoff)))
           .run().changes;
         oldJobs = tx
           .delete(jobs)

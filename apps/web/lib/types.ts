@@ -52,16 +52,7 @@ export interface ApiErrorBody {
   error: { code: string; message: string };
 }
 
-/** Status of the analysis of one branch at its current head (as seen by the viewer). */
-export type AnalysisStatus =
-  | {
-      state: 'ready';
-      sha: string;
-      rulesHash: string;
-      publishedAt: number;
-      commits: number;
-      durationMs: number | null;
-    }
+export type JobStatus =
   | {
       state: 'queued' | 'running';
       sha: string;
@@ -71,7 +62,20 @@ export type AnalysisStatus =
       startedAt: number | null;
     }
   | { state: 'failed'; sha: string; code: string; message: string }
-  | { state: 'interrupted'; sha: string }
+  | { state: 'interrupted'; sha: string };
+
+/** Status of the analysis of one branch at its current head (as seen by the viewer). */
+export type AnalysisStatus =
+  | {
+      state: 'ready';
+      refresh?: JobStatus;
+      sha: string;
+      rulesHash: string;
+      publishedAt: number;
+      commits: number;
+      durationMs: number | null;
+    }
+  | JobStatus
   | {
       state: 'missing';
       sha: string;
