@@ -18,6 +18,7 @@ import type {
   DashboardData,
   ProjectDto,
   ProjectLookup,
+  ScheduleStatus,
   ProjectAnalysisStatus,
 } from '@/lib/types';
 import {
@@ -53,6 +54,7 @@ import { TeamSelect } from './TeamSelect';
 import { slotColor, useChartTheme } from './theme';
 
 interface View {
+  schedule?: ScheduleStatus;
   status: AnalysisStatus;
   data: DashboardData | null;
 }
@@ -237,6 +239,9 @@ export function Dashboard({
           />
         )}
       </div>
+      {load.state === 'loaded' && load.view.schedule && (
+        <ScheduleInfo schedule={load.view.schedule} />
+      )}
       {isActive(refresh) ? (
         <Alert tone="info">
           <p className="mb-1 font-medium">Refreshing analysis · showing the previous results</p>
@@ -279,6 +284,36 @@ export function Dashboard({
         />
       )}
     </div>
+  );
+}
+
+function ScheduleInfo({ schedule }: { schedule: ScheduleStatus }) {
+  const format = (at: number) =>
+    new Date(at).toLocaleString('en', { dateStyle: 'medium', timeStyle: 'short' });
+  return (
+    <section
+      aria-label="Scheduled refresh"
+      className="flex flex-wrap items-center gap-x-4 gap-y-1 rounded-lg border border-zinc-200 bg-zinc-50 px-3 py-2 text-sm text-zinc-600 dark:border-zinc-800 dark:bg-zinc-900 dark:text-zinc-300"
+    >
+      <span className="font-medium text-zinc-900 dark:text-zinc-100">
+        Scheduled refresh{schedule.branch === null ? ' · default branch' : ''}
+      </span>
+      <span
+        className={
+          schedule.state === 'failed'
+            ? 'font-medium text-red-700 dark:text-red-300'
+            : 'font-medium text-indigo-700 dark:text-indigo-300'
+        }
+      >
+        {schedule.state[0]?.toUpperCase()}
+        {schedule.state.slice(1)}
+        {schedule.error && ' · ' + schedule.error.replaceAll('_', ' ')}
+      </span>
+      <span>Last check {schedule.lastAt === null ? '—' : format(schedule.lastAt)}</span>
+      <span>
+        Next check {schedule.state === 'running' ? 'after completion' : format(schedule.nextAt)}
+      </span>
+    </section>
   );
 }
 

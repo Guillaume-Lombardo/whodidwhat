@@ -1,3 +1,5 @@
+import { schedules } from '@whodidwhat/core/db';
+import { and, eq, isNull, or } from 'drizzle-orm';
 import { BadRequest, withGitLab } from '@/lib/api';
 import {
   AccessDenied,
@@ -10,7 +12,7 @@ import { currentAnalysis, dashboardData, readyStatus } from '@/lib/analyses';
 import { groupIdentities } from '@/lib/people';
 import { readPeople } from '@/lib/people-store';
 import { INSTANCE_PARAM, parseSelection, SELECTION_PARAM } from '@/lib/selection';
-import type { AnalysisStatus, DashboardData } from '@/lib/types';
+import type { AnalysisStatus, DashboardData, ScheduleStatus } from '@/lib/types';
 
 export const dynamic = 'force-dynamic';
 
@@ -24,7 +26,14 @@ export function GET(request: Request): Promise<Response> {
   const [entry, ...rest] = parseSelection(url.searchParams.getAll(SELECTION_PARAM), 2);
   return withGitLab(
     request,
-    async (client, session): Promise<{ status: AnalysisStatus; data: DashboardData | null }> => {
+    async (
+      client,
+      session,
+    ): Promise<{
+      status: AnalysisStatus;
+      data: DashboardData | null;
+      schedule?: ScheduleStatus;
+    }> => {
       if (!entry || entry.branch === null || rest.length > 0)
         throw new BadRequest('Select exactly one project and branch.');
       checkInstanceParam(url.searchParams.get(INSTANCE_PARAM), session);
@@ -36,21 +45,41 @@ export function GET(request: Request): Promise<Response> {
         if (err instanceof AccessDenied) throw deniedError(err);
         throw err;
       }
-      if (result.status.state !== 'ready') return { status: result.status, data: null };
       const ref = { instance: session.instance, projectId: entry.id, branch: entry.branch };
+      // Never list targets. An unresolved default exposes only project-level timing.
+      const schedule = db
+        .select({
+          state: schedules.state,
+          lastAt: schedules.lastAt,
+          nextAt: schedules.nextAt,
+          error: schedules.error,
+          branch: schedules.branch,
+        })
+        .from(schedules)
+        .where(
+          and(
+            eq(schedules.instance, ref.instance),
+            eq(schedules.projectId, ref.projectId),
+            or(eq(schedules.branch, ref.branch), isNull(schedules.branch)),
+          ),
+        )
+        .get();
+      if (result.status.state !== 'ready') return { status: result.status, data: null, schedule };
       // One read transaction: a purge cannot remove the analysis between its reads.
       return db.transaction(
-        (): { status: AnalysisStatus; data: DashboardData | null } => {
+        () => {
           const analysis = currentAnalysis(db, ref, result.access.headSha);
           if (!analysis)
             return {
-              status: { state: 'missing', sha: result.access.headSha },
+              schedule,
+              status: { state: 'missing' as const, sha: result.access.headSha },
               data: null,
             };
           const status = readyStatus(db, analysis);
           const rows = dashboardData(db, analysis.id);
           const people = readPeople(db, { instance: session.instance, userId: session.user.id });
           return {
+            schedule,
             status,
             data: {
               analysis: {

@@ -134,3 +134,11 @@ export interface DashboardData {
   /** The viewer's people and main teams of these identities (applied at read time). */
   groups: IdentityGroups;
 }
+
+export interface ScheduleStatus {
+  branch: string | null;
+  state: 'pending' | 'running' | 'updated' | 'unchanged' | 'failed';
+  lastAt: number | null;
+  nextAt: number;
+  error: string | null;
+}

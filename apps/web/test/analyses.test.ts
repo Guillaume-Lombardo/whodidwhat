@@ -15,6 +15,7 @@ import {
   openDatabase,
   ownershipDelta,
   rulesHash,
+  schedules,
   type Db,
 } from '@whodidwhat/core/db';
 import { eq } from 'drizzle-orm';
@@ -122,7 +123,9 @@ beforeEach(() => {
   resetAccessCache();
   workerCalls.length = 0;
   jobsReply = { status: 202, body: '{}' };
-  db.$client.exec('delete from jobs; delete from analyses; delete from analysis_rules;');
+  db.$client.exec(
+    'delete from schedules; delete from jobs; delete from analyses; delete from analysis_rules;',
+  );
   for (const id of [101, 111]) {
     setProjectAccess(GOOD, id, true);
     setProjectAccess(OTHER, id, true);
@@ -249,6 +252,37 @@ function job(
 }
 
 describe('access check on every read', () => {
+  it('shows only this instance and branch schedule after viewer access succeeds', async () => {
+    const cookie = await cookieFor(GOOD);
+    const denied = await cookieFor(OTHER);
+    setBranchHead(111, 'main', S1);
+    publish(111, 'main', S1, 1000, 10);
+    const row = {
+      instance: fake.url,
+      projectId: 111,
+      selector: 'main',
+      branch: 'main',
+      intervalMs: 900000,
+      state: 'failed' as const,
+      lastAt: 1,
+      nextAt: 2,
+      error: 'token_rejected',
+    };
+    db.insert(schedules)
+      .values([{ ...row, instance: 'https://other.invalid', error: 'other' }, row])
+      .run();
+    expect((await data(cookie, '111:main')).body).toMatchObject({
+      schedule: { lastAt: 1, nextAt: 2, error: 'token_rejected' },
+    });
+    expect((await data(cookie, '111:develop')).body).not.toHaveProperty('schedule');
+    setProjectAccess(OTHER, 111, false);
+    const result = await data(denied, '111:main');
+    expect(result.status).toBe(403);
+    expect(JSON.stringify(result.body)).not.toMatch(/schedule|token_rejected|Author of/);
+    db.delete(schedules).run();
+    expect(await data(denied, '111:main')).toEqual(result);
+  });
+
   it('a cached grant on one project never allows reading another project or branch', async () => {
     const cookie = await cookieFor(GOOD);
     setBranchHead(101, 'main', S1);

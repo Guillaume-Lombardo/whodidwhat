@@ -20,6 +20,13 @@ export interface JobRequest extends CloneRequest {
   expectedSha: string;
 }
 
+type ScheduledRequest = Omit<JobRequest, 'userId' | 'force'> & {
+  origin: 'schedule';
+  userId?: never;
+  force?: never;
+};
+type Request = JobRequest | ScheduledRequest;
+
 export interface EnqueueResult {
   jobId: string;
   /**
@@ -92,7 +99,9 @@ interface Job {
   key: string;
   /** Instance and numeric id of the requester (kept after the token is dropped). */
   user: string;
-  request: JobRequest | null;
+  request: Request | null;
+  scheduled: boolean;
+  onRelease?: () => void;
   state: 'queued' | 'running';
   expiry?: NodeJS.Timeout;
   /** Epoch ms after which the job may no longer start. */
@@ -134,10 +143,10 @@ export class JobQueue {
    * Requests are deduplicated per requester before the clone (another user's token may fail where
    * theirs works); jobs of different users that clone the same sha still build one analysis.
    */
-  private dedupKey(r: JobRequest, force: boolean): string {
+  private dedupKey(r: Request, force: boolean): string {
     return JSON.stringify([
       r.instance,
-      r.userId,
+      r.userId ?? 'schedule',
       force,
       r.projectId,
       r.branch,
@@ -148,9 +157,32 @@ export class JobQueue {
   }
 
   enqueue(request: JobRequest): EnqueueResult {
+    return this.submit(request);
+  }
+
+  /** Internal only. The scheduler waits for this job, never for the whole queue. */
+  async enqueueScheduled(request: ScheduledRequest): Promise<string> {
+    const result = this.submit(request);
+    const job = this.byKey.get(this.dedupKey(request, false));
+    if (job?.request !== request) request.token = '';
+    if (job) {
+      await new Promise<void>((resolve) => {
+        const previous = job.onRelease;
+        job.onRelease = () => {
+          previous?.();
+          resolve();
+        };
+      });
+    }
+    return result.jobId;
+  }
+
+  private submit(request: Request): EnqueueResult {
+    const scheduled = 'origin' in request && request.origin === 'schedule';
     if (this.closed) throw new Error('the worker is shutting down');
     const { store } = this.opts;
     const base = {
+      scheduled,
       instance: request.instance,
       projectId: request.projectId,
       branch: request.branch,
@@ -183,7 +215,7 @@ export class JobQueue {
     }
     const last = store.lastJob(base);
     const retry = last?.state === 'failed' || last?.state === 'interrupted';
-    const user = JSON.stringify([request.instance, request.userId]);
+    const user = JSON.stringify([request.instance, request.userId ?? 'schedule']);
     let mine = 0;
     for (const j of this.byKey.values()) if (j.user === user) mine++;
     if (mine >= (this.opts.maxActivePerUser ?? 3)) throw new QueueFull('user');
@@ -196,7 +228,7 @@ export class JobQueue {
         Math.ceil(((recent[0] ?? now) + RETRY_WINDOW_MS - now) / 1000),
       );
     }
-    if (this.pending.length >= (this.opts.maxQueued ?? 50)) throw new QueueFull('queue');
+
     const branch = JSON.stringify([request.projectId, request.branch]);
     const refreshes = (this.refreshes.get(user) ?? []).filter((r) => now - r.at < RETRY_WINDOW_MS);
     if (force) {
@@ -208,10 +240,16 @@ export class JobQueue {
           Math.ceil((full.at + RETRY_WINDOW_MS - now) / 1000),
         );
     }
+    if (this.pending.length >= (this.opts.maxQueued ?? 50)) {
+      const background = this.pending.find((j) => j.scheduled);
+      if (scheduled || !background) throw new QueueFull('queue');
+      this.expire(background, true);
+    }
     const wait = this.opts.maxQueueWaitMs ?? 15 * 60_000;
     const job: Job = {
       id: randomUUID(),
       key,
+      scheduled,
       user,
       request,
       state: 'queued',
@@ -227,7 +265,9 @@ export class JobQueue {
     }
     if (retry) this.retries.set(user, [...recent, now]);
     this.byKey.set(key, job);
-    this.pending.push(job);
+    const background = this.pending.findIndex((j) => j.scheduled);
+    if (!scheduled && background !== -1) this.pending.splice(background, 0, job);
+    else this.pending.push(job);
     job.expiry = setTimeout(() => this.expire(job), Math.max(0, job.deadline - Date.now()));
     job.expiry.unref();
     queueMicrotask(() => this.pump());
@@ -235,7 +275,7 @@ export class JobQueue {
   }
 
   /** A job that waited too long: failed, and its token forgotten. */
-  private expire(job: Job): void {
+  private expire(job: Job, displaced = false): void {
     if (job.state !== 'queued') return;
     clearTimeout(job.expiry);
     const i = this.pending.indexOf(job);
@@ -244,13 +284,16 @@ export class JobQueue {
     job.request = null;
     this.opts.store.failJob(
       job.id,
-      'expired',
-      'The analysis waited too long in the queue. Start it again.',
+      displaced ? 'displaced' : 'expired',
+      displaced
+        ? 'A user request took the last queue slot.'
+        : 'The analysis waited too long in the queue. Start it again.',
     );
     this.release(job);
   }
 
   private release(job: Job): void {
+    job.onRelease?.();
     if (this.byKey.get(job.key) === job) this.byKey.delete(job.key);
     if (this.byKey.size === 0 && this.running === 0) {
       for (const resolve of this.idle) resolve();
@@ -304,6 +347,23 @@ export class JobQueue {
     let waitingForReplay = false;
     store.startJob(job.id, started);
     try {
+      // An interactive request may have overtaken us while we waited.
+      if (job.scheduled) {
+        const ready = store.readyAnalysis({
+          instance: request.instance,
+          projectId: request.projectId,
+          branch: request.branch,
+          sha: request.expectedSha,
+          algoVersion: ALGO_VERSION,
+          rulesHash: this.rulesHash,
+        });
+        if (ready) {
+          request.token = '';
+          job.request = null;
+          store.finishWithExisting(job.id, ready.id);
+          return;
+        }
+      }
       let cloned: { gitDir: string; sha: string };
       try {
         cloned = await (this.opts.clone ?? hardenedClone)(request, {
@@ -321,6 +381,7 @@ export class JobQueue {
         request.token = '';
         job.request = null;
       }
+      if (job.scheduled && cloned.sha !== request.expectedSha) throw new CloneError('head_changed');
       store.progress(job.id, 'replaying', 0, 0, { sha: cloned.sha });
       const key: AnalysisKey = {
         instance: request.instance,
@@ -407,7 +468,8 @@ export class JobQueue {
           : 'Unexpected worker error.';
       store.failJob(job.id, code, message);
       // Clone diagnostics can contain arbitrary remote output.
-      const detail = err instanceof AnalysisError ? err.detail : '';
+      const detail =
+        err instanceof CloneError ? err.diagnostic : err instanceof AnalysisError ? err.detail : '';
       log(`job ${job.id}: failed (${code}) ${detail}`.trim());
     } finally {
       clearTimeout(timer);

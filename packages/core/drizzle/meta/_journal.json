@@ -57,6 +57,13 @@
       "when": 1797949908631,
       "tag": "0007_components",
       "breakpoints": true
+    },
+    {
+      "idx": 8,
+      "version": "6",
+      "when": 1797952547011,
+      "tag": "0008_scheduled_refresh",
+      "breakpoints": true
     }
   ]
 }

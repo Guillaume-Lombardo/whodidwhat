@@ -138,6 +138,12 @@ and [project picker (light)](docs/screenshots/picker-light.png).
   (see Security below), reads the cloned sha, runs the replay engine on exactly that sha and
   publishes the result atomically. Ordinary requests reuse an analysis of the same head, whoever
   asks (each requester's job clones with their own token, then joins the shared analysis).
+- **[Scheduled refresh](docs/deployment.md#scheduled-refresh)** is off by default.
+  Administrators can set `WDW_SCHEDULE` and mount one read-only credential per instance.
+  The worker checks selected branches in the background. Your own GitLab access controls
+  whether you see the result, last check, next deadline and errors on a branch dashboard.
+  Each successful check protects that result from age-based deletion through the next
+  deadline plus 15 minutes. An unchanged head with matching rules skips analysis.
 - **Force refresh** on a project dashboard or in *Analysed projects* asks for confirmation
   before rebuilding that one branch. GitLab checks your access and the current head again.
   The worker clones the repository and recomputes ownership and churn even for an unchanged
@@ -340,11 +346,10 @@ Current analyses retain authors’ names and emails until replaced or erased. Se
 - The clone URL is built from the allowed instance and the project's `path_with_namespace` (each
   segment URL-encoded), never from `http_url_to_repo`. The command is
   `git clone --bare --single-branch --branch <b> --no-tags --template=` with `GIT_ASKPASS` (user =
-  the token's username), `credential.helper=`, `GIT_TERMINAL_PROMPT=0`, `GIT_ALLOW_PROTOCOL=https`,
+  the token's username or `oauth2` for scheduled jobs), `credential.helper=`, `GIT_TERMINAL_PROMPT=0`, `GIT_ALLOW_PROTOCOL=https`,
   `protocol.allow=never` except https, `http.followRedirects=false`, `core.hooksPath=/dev/null`, no
-  system or global git configuration, no LFS, no submodules, no bundle URIs. git's error output is
-  scrubbed of the token (raw, URL-encoded and base64 forms, and the `user:token` HTTP Basic
-  pair) before it is logged; users see a short reason. The `GIT_ASKPASS` script lives in the
+  system or global git configuration, no LFS, no submodules, no bundle URIs. Only fixed diagnostic
+  categories and numeric exit codes reach the log. The `GIT_ASKPASS` script lives in the
   worker's private temporary directory, not on the shared volume.
 - Limits: job duration (`WDW_JOB_TIMEOUT_MINUTES`), clone size (`WDW_MAX_REPO_MB`, watched while
   cloning), free space left on the data volume (`WDW_MIN_FREE_MB`), 1 or 2 analyses at a time,

@@ -98,6 +98,7 @@ function latestJob(db: Db, ref: BranchRef, headSha: string, forcedOnly: boolean)
       .from(jobs)
       .where(
         and(
+          eq(jobs.scheduled, false),
           forcedOnly ? eq(jobs.force, true) : undefined,
           eq(jobs.instance, ref.instance),
           eq(jobs.projectId, ref.projectId),
