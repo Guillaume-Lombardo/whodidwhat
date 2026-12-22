@@ -10,11 +10,19 @@ documented and versioned rules, not enterprise-critical. Repos < 10k commits eac
 - Worker clones the branch (bare), replays first-parent history once, oldest → newest, maintaining
   per-file arrays of line owners (interned identity ids). `--root`: root commit diffed against the
   empty tree. Output streamed, never buffered.
-- Non-merge first-parent commit: added lines → commit author; removed lines → removed from their
+- Ordinary non-merge patch: added lines → commit author; removed lines → removed from their
   current owner.
+- **Competing renames.** `log -M` uses each deleted source once. Blame follows one destination
+  at a time and may reuse that source. With a regular rename and multiple destinations
+  (R or A), run full-file blame on text additions and on text renames with multiple possible
+  regular sources (R or D). Count every destination because even symlinks affect basename
+  uniqueness in Git's rename detection. A matched rename with a single source is safe. So is
+  an exact match to a unique source blob, since Git matches identical blobs before comparing
+  similarity. Count source blob IDs from the raw entries in O(entries) time and space. A bulk
+  move of distinct, unchanged files needs no extra blames. Churn keeps the global `log -M` pairing.
 - **Merge commit M:** first-parent gives the timeline (when lines land on the branch), not the
   attribution. For every tracked text file that M changes relative to its first parent, run ONE
-  full-file `git blame --porcelain M -- <path>` (full history, no `--first-parent`) and replace that
+  full-file `git blame --incremental M -- <path>` (full history, no `--first-parent`) and replace that
   file's owner array with the result, emitting the resulting re-attribution deltas. This matches
   blame even when the merge result is identical to a second-parent blob (blame passes the whole file
   to that parent). Conflict-resolution lines stay with the merger, as in blame.
@@ -54,10 +62,9 @@ documented and versioned rules, not enterprise-critical. Repos < 10k commits eac
 - **Oracle / tests (lot 1):** scripted fixture repos (renames, merge-commit MRs, conflicts, merge
   result equal to the second-parent blob, same line added on both sides, squash, binaries, symlinks,
   submodules, type changes, mode changes, no-EOL, CRLF, quoted/non-UTF-8 paths, empty commits,
-  exclusion-crossing renames, `.mailmap`). On non-ambiguous fixtures, ownership must equal
-  `git blame --porcelain <commit>` (no `--first-parent`) for every file and line, checked at several
-  first-parent commits. Ambiguous `log -M` pairings (identical files renamed together): replay is the
-  reference, expected owners stated explicitly.
+  exclusion-crossing renames, `.mailmap`). On all fixtures, including competing renames, ownership
+  must equal `git blame --porcelain <commit>` (no `--first-parent`) for every text file and line
+  at every first-parent commit.
 
 ## 2. Time model & data model
 - Per first-parent commit: sha, first-parent rank, author date, committer date, mailmapped identity.
@@ -287,3 +294,13 @@ Lots 7–10 shipped as version 0.2.0.
     scoring and highlights. Member projects, visible groups and each expanded group's subgroups
     and projects load in batches of at most 500, using GitLab pages of 100. Lists with further
     results can also search GitLab and load another batch.
+
+
+### Version 0.4 (lots 12–19)
+
+12. **Git attribution parity and differential tests.** Algorithm version 3 uses targeted blame
+    for competing rename destinations (§1). Scripted cases cover identical and edited copies
+    of a deleted file, competing sources and exclusion or language changes. The pinned Git
+    image also checks four generated histories starting at seed 12345. Set `WDW_TEST_SEED`
+    (unsigned 32-bit) and `WDW_TEST_HISTORIES` (positive count) for consecutive seeds. Each
+    differential test names the command to replay that seed in the engine test image.

@@ -30,7 +30,7 @@ type Op =
   | { kind: 'patch'; from: string; to: string; hunks: number[] }
   /** New text file built from hunks against the empty file. */
   | { kind: 'add'; path: string; hunks: number[] }
-  /** Owners replaced by a full-file blame (merges, binary → text). */
+  /** Owners replaced by a full-file blame (merges, competing renames, binary → text). */
   | { kind: 'blame'; path: string; owners: Promise<LocalOwners> };
 
 interface Planned {
@@ -94,6 +94,40 @@ function applyHunks(
   }
   for (let j = oldPos; j < old.length; j++) out.push(old[j] ?? -1);
   return out;
+}
+
+/**
+ * log -M consumes each deleted source once. Blame searches independently for each new path,
+ * so an A may reuse an R's source, and an R may prefer a source taken by another destination.
+ * With no rename or just one destination there is no competition. A matched R is safe with
+ * only one source, or with a unique exact match (Git pairs exact blobs before similarity).
+ * Count regular sources, including unpaired deletions, in linear time and space per commit.
+ */
+function competingDestinations(entries: EntryWithPatch[]): Set<EntryWithPatch> {
+  const result = new Set<EntryWithPatch>();
+  if (!entries.some((e) => e.status === 'R' && isRegularMode(e.newMode))) return result;
+
+  const copies = new Map<string, number>();
+  let sources = 0;
+  let destinations = 0;
+  for (const e of entries) {
+    if ((e.status === 'R' || e.status === 'D') && isRegularMode(e.oldMode)) {
+      sources++;
+      copies.set(e.oldSha, (copies.get(e.oldSha) ?? 0) + 1);
+    }
+    // Even a symlink can change basename uniqueness in Git's rename detection.
+    if (e.status === 'R' || e.status === 'A') destinations++;
+  }
+  if (destinations < 2) return result;
+  for (const e of entries) {
+    if (!isRegularMode(e.newMode)) continue;
+    if (
+      e.status === 'A' ||
+      (e.status === 'R' && sources > 1 && (e.oldSha !== e.newSha || copies.get(e.oldSha) !== 1))
+    )
+      result.add(e);
+  }
+  return result;
 }
 
 /**
@@ -177,10 +211,10 @@ export class Replay {
   }
 
   private async plan(commit: LogCommit, idx: number, probe: BlobProbe): Promise<Planned> {
-    const isMerge = commit.parents.length > 1;
+    const competing = commit.parents.length > 1 ? undefined : competingDestinations(commit.entries);
     const ops: Op[] = [];
     for (const e of commit.entries) {
-      if (isMerge) await this.planMergeEntry(commit, e, probe, ops);
+      if (!competing || competing.has(e)) await this.planBlameEntry(commit, e, probe, ops);
       else await this.planEntry(commit, e, probe, ops);
     }
     return { commit, idx, ops };
@@ -232,8 +266,8 @@ export class Replay {
     }
   }
 
-  /** Merge: every text file changed relative to the first parent is re-blamed in full. */
-  private async planMergeEntry(
+  /** Drop the old side and re-blame the destination if it is text. */
+  private async planBlameEntry(
     commit: LogCommit,
     e: EntryWithPatch,
     probe: BlobProbe,

@@ -301,3 +301,27 @@ export function ambiguous(root: string): FixtureRepo {
   r.commit(carol, 'rename both');
   return r;
 }
+
+const ten = Array.from({ length: 10 }, (_, i) => String(i + 1));
+
+/** Only one destination gets the deleted source in log -M. Blame can follow it twice. */
+export function splitRename(root: string, destination: string, edited: boolean): FixtureRepo {
+  const r = new FixtureRepo(
+    root,
+    `split-${edited ? 'edited' : 'exact'}-${destination.replace('/', '-')}`,
+  );
+  r.lines('a.ts', ten).commit(alice, 'original');
+  r.mv('a.ts', 'b.ts').lines(destination, edited ? ten.with(-1, '11') : ten);
+  r.commit(bob, 'replace one file with two');
+  return r;
+}
+
+/** Two R entries. Both destinations are closer to Alice's source. */
+export function competing(root: string): FixtureRepo {
+  const r = new FixtureRepo(root, 'competing');
+  r.lines('a.ts', ten).commit(alice, 'original');
+  r.lines('b.ts', ten.with(0, 'x').with(1, 'y')).commit(bob, 'similar source');
+  r.mv('a.ts', 'c.ts').mv('b.ts', 'd.ts').lines('d.ts', ten.with(-1, '11'));
+  r.commit(carol, 'rename both');
+  return r;
+}
