@@ -134,3 +134,21 @@ results. A single run includes variation from host load and file caches.
 The full run took 7.2% longer with checkpoints enabled. The final snapshot was
 1.51 MiB. A separate pinned-Git differential campaign covered seeds 171700–171799
 (`WDW_TEST_SEED=171700 WDW_TEST_HISTORIES=100`) at four cuts per history.
+
+## Optional components
+
+On the version 1 workload (seed 42, four jobs), three full replays per configuration
+gave the following medians. Each run used a fresh repository in the pinned engine image,
+the default exclusions and an empty checkpoint store. Timings include checkpoint creation
+and one SQLite transaction for ownership and churn, excluding repository generation.
+Database sizes cover the migrated schema and those two tables only. The final checkpoint
+was measured separately in memory.
+
+| Rules | Median | Delta rows | Churn rows | SQLite | Checkpoint bytes | Included lines |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: |
+| Disabled | 11.15 s | 5,908 | 2,758 | 480 KiB | 1,584,317 | 59,309 |
+| 13 components | 11.19 s | 7,131 | 3,602 | 620 KiB | 1,985,907 | 59,309 |
+
+The rules ran from `Area0=src/module0/**` through `Area12=src/module12/**`.
+Splitting classes increased row counts and storage. The time difference was smaller
+than the variation between runs.

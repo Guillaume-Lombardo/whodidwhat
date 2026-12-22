@@ -37,6 +37,8 @@ WDW_COMPONENTS enables ordered name=glob rules separated by commas.
 Exit code: 0 ok, 1 verification mismatches, 2 usage or analysis error.
 The git version should be ${PINNED_GIT_VERSION} (pinned in the worker image).`;
 
+class UsageError extends Error {}
+
 async function main(): Promise<number> {
   const { values, positionals } = parseArgs({
     allowPositionals: true,
@@ -63,13 +65,14 @@ async function main(): Promise<number> {
     return 2;
   }
   const jobs = values.jobs === undefined ? 4 : Number(values.jobs);
-  if (!Number.isInteger(jobs) || jobs < 1) throw new Error('--jobs must be a positive integer');
+  if (!Number.isInteger(jobs) || jobs < 1)
+    throw new UsageError('--jobs must be a positive integer');
   let verify: AnalyzeOptions['verify'];
   if (values['verify-all']) verify = 'all';
   else if (values.verify || values['verify-points'] !== undefined) {
     const points = values['verify-points'] === undefined ? 5 : Number(values['verify-points']);
     if (!Number.isInteger(points) || points < 1)
-      throw new Error('--verify-points must be a positive integer');
+      throw new UsageError('--verify-points must be a positive integer');
     verify = { points };
   }
 
@@ -160,12 +163,17 @@ main().then(
     // Never relay arbitrary diagnostics from Git or the parser.
     let reason = 'Replay failed.';
     if (
+      err instanceof UsageError ||
       err instanceof ComponentsError ||
       err instanceof ExcludePathsError ||
       err instanceof LocalAttributesError
     )
       reason = err.message;
-    else if ((err as NodeJS.ErrnoException)?.code === 'ENOENT') reason = 'ENOENT';
+    else {
+      const code = (err as NodeJS.ErrnoException)?.code;
+      if (code === 'ENOENT') reason = code;
+      if (code?.startsWith('ERR_PARSE_ARGS_')) reason = USAGE;
+    }
     process.stderr.write(`error: ${reason}\n`);
     process.exitCode = 2;
   },

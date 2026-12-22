@@ -142,7 +142,8 @@ changes the analysis key. Request analysis again to compute missing results. Ear
 expire under the usual retention policy. The first replay after upgrading from snapshot
 format 1 runs in full. Use non-sensitive labels as they appear in dashboards, saved filters,
 aggregate request URLs and potentially proxy logs. Keep patterns in the worker environment.
-Neither the footer nor the public health endpoint lists component rules.
+Choose non-sensitive patterns too. The footer and public health endpoint expose a rules
+fingerprint that can confirm a guess of the complete configuration.
 
 ## Images
 

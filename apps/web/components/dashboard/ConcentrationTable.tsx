@@ -13,7 +13,7 @@ function Metrics({ value }: { value: Concentration['people'] }) {
 }
 
 export function ConcentrationTable({ data }: { data: AggregateData }) {
-  if (!data.concentration) return null;
+  if (!data.concentration?.length) return null;
   return (
     <Card className="p-4">
       <h2 className="text-sm font-semibold">Ownership concentration by component</h2>

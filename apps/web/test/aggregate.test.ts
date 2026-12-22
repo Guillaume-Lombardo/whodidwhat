@@ -102,6 +102,25 @@ const total = (data: ReturnType<typeof aggregate>) =>
   data.buckets.map((_, i) => data.series.reduce((a, s) => a + (s.values[i] ?? 0), 0));
 
 describe('multi-project aggregation', () => {
+  it('omits empty and churn-only components from period-end concentration', () => {
+    const project = cube(
+      1,
+      'team/a',
+      [
+        { day: 0, who: 'Ann', delta: 1 },
+        { day: 1, who: 'Ann', delta: -1 },
+      ],
+      [{ day: 0, who: 'Ann', lang: 'CSS', added: 1, removed: 1 }],
+      [0, 2],
+    );
+    project.components = ['API', 'UI'];
+    expect(aggregate([project], opts()).concentration).toEqual([]);
+    expect(aggregate([project], opts({ period: [D0, D0 + 1] })).concentration).toEqual([]);
+    expect(
+      aggregate([project], opts({ period: [D0, D0] })).concentration?.map((r) => r.component),
+    ).toEqual(['API']);
+  });
+
   // Project A lives on days 0..3, project B starts later (days 2..5): offset histories.
   const a = cube(1, 'team/a', [
     { day: 0, who: 'Alice', delta: 10 },

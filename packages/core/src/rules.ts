@@ -375,7 +375,7 @@ export function rulesHash(rules: Rules = DEFAULT_RULES): string {
 
 /** Classifies paths (binary strings) into language + excluded, with a per-path cache. */
 export class Classifier {
-  private readonly components;
+  private components: { name: string; glob: ReturnType<typeof matcher> }[] = [];
   private readonly cache = new Map<string, FileClass>();
   private readonly excludedDirs: Set<string>;
   private readonly excludedNames: Set<string>;
@@ -384,10 +384,6 @@ export class Classifier {
   private readonly excludedPaths: ReturnType<typeof ignore> | undefined;
 
   constructor(private readonly rules: Rules = DEFAULT_RULES) {
-    this.components = rules.components?.map(({ name, pattern }) => ({
-      name,
-      glob: matcher(pattern),
-    }));
     this.excludedDirs = new Set(rules.excludedDirectories);
     this.excludedNames = new Set(rules.excludedFilenames);
     this.byFilename = new Map(Object.entries(rules.languageByFilename));
@@ -425,8 +421,16 @@ export class Classifier {
     if (!excluded) excluded = this.rules.excludedSuffixes.some((s) => lower.endsWith(s));
     if (!excluded && this.excludedPaths) excluded = this.excludedPaths.ignores(path);
     const cls: FileClass = { language: this.language(name, lower), excluded };
-    if (this.components?.length)
+    if (this.rules.components?.length) {
+      // Each matcher caches every path it sees. Bound those duplicate caches
+      // while retaining the final classification once per distinct path.
+      if (this.cache.size % 1024 === 0)
+        this.components = this.rules.components.map(({ name, pattern }) => ({
+          name,
+          glob: matcher(pattern),
+        }));
       cls.component = this.components.find(({ glob }) => glob.ignores(path))?.name ?? 'Other';
+    }
     return cls;
   }
 

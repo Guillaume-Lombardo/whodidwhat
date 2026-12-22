@@ -60,6 +60,19 @@ describe.skipIf(!pinnedGit)('wdw-replay CLI', () => {
     );
   });
 
+  it.each([
+    ['--jobs', '--jobs must be a positive integer'],
+    ['--verify-points', '--verify-points must be a positive integer'],
+    ['--private-path/marker', 'Usage: wdw-replay'],
+  ])('prints safe usage for %s', (flag, message) => {
+    const res = spawnSync('node', [cli, gitDir, '--branch', 'main', flag, '0'], {
+      encoding: 'utf8',
+    });
+    expect(res.status).toBe(2);
+    expect(res.stderr).toContain(message);
+    expect(res.stderr).not.toContain('private-path');
+  });
+
   it('rejects bad usage with exit code 2', () => {
     expect(spawnSync('node', [cli, gitDir], { encoding: 'utf8' }).status).toBe(2);
     expect(spawnSync('node', [cli, gitDir, '--branch', 'nope'], { encoding: 'utf8' }).status).toBe(

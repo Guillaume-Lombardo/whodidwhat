@@ -4,6 +4,7 @@ import {
   Classifier,
   DEFAULT_EXCLUDE_PATHS,
   DEFAULT_RULES,
+  parseComponents,
   parseExcludePaths,
   rulesHash,
 } from '../src/rules.js';
@@ -31,6 +32,18 @@ describe('classification rules', () => {
     ['vendor', 'Other', false],
   ])('%s → %s (excluded: %s)', (path, language, excluded) => {
     expect(c.classify(path)).toEqual({ language, excluded });
+  });
+
+  it('keeps first-match precedence across matcher cache resets', () => {
+    const classifier = new Classifier({
+      ...DEFAULT_RULES,
+      components: parseComponents('API=apps/api/**,Apps=apps/**'),
+    });
+    const first = classifier.classify('apps/api/first.ts');
+    for (let i = 0; i < 2048; i++) classifier.classify(`other/${String(i)}.ts`);
+    expect(classifier.classify('apps/api/next.ts').component).toBe('API');
+    expect(classifier.classify('apps/web/index.ts').component).toBe('Apps');
+    expect(classifier.classify('apps/api/first.ts')).toBe(first);
   });
 
   const configured = new Classifier({

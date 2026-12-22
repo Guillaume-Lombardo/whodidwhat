@@ -679,16 +679,24 @@ export function aggregate(cubes: readonly ProjectCube[], opts: AggregateOptions)
   selected.forEach((c, ci) => {
     const map = entityOf[ci];
     if (!map) return;
-    for (let i = 0; i < c.head.length; i++) {
-      const e = map[i] ?? -1;
-      if (e >= 0) inc(headLines, e, c.head[i] ?? 0);
+    let end = c.head;
+    if (commitWindow || c.lastDay === null || c.lastDay > pEnd) {
+      // Sum by pair first so each owner is resolved only once per file class.
+      end = new Float64Array(c.head.length);
+      for (let i = 0; i < c.own.day.length && (c.own.day[i] ?? 0) <= pEnd; i++) {
+        if (commitWindow && commits && (commits.time[commits.index[i] ?? 0] ?? 0) * 1000 > to)
+          break;
+        inc(end, c.own.pair[i]!, c.own.delta[i] ?? 0);
+      }
     }
     const owners = c.components ? resolve(c) : undefined;
-    function addEnd(i: number, lines: number) {
-      const e = map?.[i] ?? -1;
-      if (e < 0) return;
+    for (let i = 0; i < c.head.length; i++) {
+      const e = map[i] ?? -1;
+      if (e < 0) continue;
+      inc(headLines, e, c.head[i] ?? 0);
+      const lines = end[i] ?? 0;
       inc(endLines, e, lines);
-      if (!owners || !c.components) return;
+      if (!owners || !c.components || lines <= 0) continue;
       const pair = c.pairs[i]!;
       const owner = owners[Math.floor(pair / c.languages.length)]!;
       const component = c.components[pair % c.languages.length]!;
@@ -698,17 +706,6 @@ export function aggregate(cubes: readonly ProjectCube[], opts: AggregateOptions)
         distributions.set(component, dist);
       }
       dist.add(owner, rollup.get(owner.teamKey)?.key ?? owner.teamKey, lines);
-    }
-    if (!commitWindow && c.lastDay !== null && c.lastDay <= pEnd) {
-      for (let i = 0; i < c.head.length; i++) {
-        addEnd(i, c.head[i] ?? 0);
-      }
-      return;
-    }
-    // Rows are sorted by day.
-    for (let i = 0; i < c.own.day.length && (c.own.day[i] ?? 0) <= pEnd; i++) {
-      if (commitWindow && commits && (commits.time[commits.index[i] ?? 0] ?? 0) * 1000 > to) break;
-      addEnd(c.own.pair[i]!, c.own.delta[i] ?? 0);
     }
   });
 

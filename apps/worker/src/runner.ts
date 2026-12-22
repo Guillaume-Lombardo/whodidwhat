@@ -282,7 +282,13 @@ async function attempt(
     )
       throw new AnalysisError('interrupted', 'The replay engine was interrupted.');
     if (err instanceof AnalysisError) throw err;
-    throw new AnalysisError('analysis_failed', 'The analysis of the repository failed.');
+    // Only SQLite codes are safe to log. Messages can include repository data.
+    const code = (err as NodeJS.ErrnoException)?.code;
+    throw new AnalysisError(
+      'analysis_failed',
+      'The analysis of the repository failed.',
+      typeof code === 'string' && /^SQLITE_[A-Z_]+$/.test(code) ? code : '',
+    );
   } finally {
     opts.signal.removeEventListener('abort', kill);
   }
