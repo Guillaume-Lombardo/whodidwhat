@@ -14,7 +14,7 @@ export interface Settings {
   top: number;
   bucket: BucketChoice;
   axis: 'time' | 'commit';
-  filters: { lang: string[]; project: string[]; group: string[] };
+  filters: { component?: string[]; lang: string[]; project: string[]; group: string[] };
 }
 
 export interface SavedView {

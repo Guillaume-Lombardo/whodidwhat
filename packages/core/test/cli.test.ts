@@ -60,6 +60,31 @@ describe.skipIf(!pinnedGit)('wdw-replay CLI', () => {
     );
   });
 
+  it.each([
+    ['--jobs', '--jobs must be a positive integer'],
+    ['--verify-points', '--verify-points must be a positive integer'],
+    ['--private-path/marker', 'Usage: wdw-replay'],
+  ])('prints safe usage for %s', (flag, message) => {
+    const res = spawnSync('node', [cli, gitDir, '--branch', 'main', flag, '0'], {
+      encoding: 'utf8',
+    });
+    expect(res.status).toBe(2);
+    expect(res.stderr).toContain(message);
+    expect(res.stderr).not.toContain('private-path');
+  });
+
+  it('handles a numeric Git exit code without leaking paths or a stack trace', () => {
+    writeFileSync(join(root, 'git'), '#!/bin/sh\necho private-marker/file >&2\nexit 1\n', {
+      mode: 0o755,
+    });
+    const res = spawnSync(process.execPath, [cli, gitDir, '--branch', 'main'], {
+      env: { PATH: root },
+      encoding: 'utf8',
+    });
+    expect(res.stderr).toBe('error: Replay failed.\n');
+    expect(res.status).toBe(2);
+  });
+
   it('rejects bad usage with exit code 2', () => {
     expect(spawnSync('node', [cli, gitDir], { encoding: 'utf8' }).status).toBe(2);
     expect(spawnSync('node', [cli, gitDir, '--branch', 'nope'], { encoding: 'utf8' }).status).toBe(

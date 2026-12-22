@@ -15,7 +15,7 @@ const PEOPLE = [
 
 const FILES = [
   'src/server.ts',
-  'src/routes.ts',
+  'src/hidden-marker/routes.ts',
   'src/db.ts',
   'web/app.tsx',
   'web/styles.css',

@@ -210,7 +210,7 @@ export class Replay {
     let id = this.pathClass.get(path);
     if (id === undefined) {
       const cls = this.opts.classifier.classify(path);
-      const key = `${cls.language}\0${cls.excluded ? 1 : 0}`;
+      const key = `${cls.language}\0${cls.excluded ? 1 : 0}\0${cls.component ?? ''}`;
       id = this.classIds.get(key);
       if (id === undefined) {
         id = this.classes.length;
@@ -354,13 +354,13 @@ export class Replay {
         const old = taken.get(op.from);
         if (!old) {
           // Old side untracked: a binary blob renamed or re-moded without content change.
-          if (op.hunks.length > 0) throw new Error(`${where}: hunks for untracked ${op.from}`);
+          if (op.hunks.length > 0) throw new Error(`${where}: hunks for untracked file`);
           continue;
         }
-        owners = applyHunks(old, op.hunks, author, `${where} ${op.to}`);
+        owners = applyHunks(old, op.hunks, author, where);
         path = op.to;
       } else if (op.kind === 'add') {
-        owners = applyHunks([], op.hunks, author, `${where} ${op.path}`);
+        owners = applyHunks([], op.hunks, author, where);
         path = op.path;
       } else {
         this.stats.blames++;
@@ -369,7 +369,7 @@ export class Replay {
         owners = local.lines.map((i) => ids[i] ?? -1);
         path = op.path;
       }
-      if (this.state.has(path)) throw new Error(`${where}: ${path} written twice`);
+      if (this.state.has(path)) throw new Error(`${where}: file written twice`);
       this.state.set(path, owners);
       add(owners, this.classOf(path), 1);
     }
@@ -389,8 +389,7 @@ export class Replay {
       rows.push({
         commitIdx: idx,
         identityId: owner,
-        language: cls.language,
-        excluded: cls.excluded,
+        ...cls,
         delta,
       });
     }
@@ -425,18 +424,19 @@ export class Replay {
     for (const [key, lines] of counts) {
       const [owner, classId] = key.split(':').map(Number) as [number, number];
       const cls = this.classes[classId] as FileClass;
-      rows.push({ identityId: owner, language: cls.language, excluded: cls.excluded, lines });
+      rows.push({ identityId: owner, ...cls, lines });
     }
     return rows.sort(compareRows);
   }
 }
 
 function compareRows(
-  a: { identityId: number; language: string; excluded: boolean },
-  b: { identityId: number; language: string; excluded: boolean },
+  a: FileClass & { identityId: number },
+  b: FileClass & { identityId: number },
 ): number {
   if (a.identityId !== b.identityId) return a.identityId - b.identityId;
   if (a.language !== b.language) return a.language < b.language ? -1 : 1;
+  if (a.component !== b.component) return (a.component ?? '') < (b.component ?? '') ? -1 : 1;
   return Number(a.excluded) - Number(b.excluded);
 }
 

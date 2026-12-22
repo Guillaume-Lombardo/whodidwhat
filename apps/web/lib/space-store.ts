@@ -64,12 +64,14 @@ function settingsFor(value: unknown, entries: Branch[], instance: string): Setti
     if (!Array.isArray(list) || list.length > MAX_SELECTION) invalid();
     return list.map((v: unknown) => {
       const s = text(v);
+      if (key === 'component' && (!s || s.length > 64 || /[\\/\p{Cc}\p{Cs}]/u.test(s))) invalid();
       if (key === 'project' && !entries.some((e) => String(e.id) === s)) invalid();
       params.append(key, s);
       return s;
     });
   };
   const result = {
+    ...(record(filters).component !== undefined ? { component: values('component') } : {}),
     lang: values('lang'),
     project: values('project'),
     group: values('group'),

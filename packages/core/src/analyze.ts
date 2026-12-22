@@ -20,6 +20,12 @@ import type {
 import { verifyOwnership, type VerifyResult } from './verify.js';
 import { ALGO_VERSION } from './version.js';
 
+export class LocalAttributesError extends Error {
+  constructor() {
+    super('Repository defines attributes: analyse a clean clone');
+  }
+}
+
 export interface AnalyzeOptions {
   /** Bare repository path. */
   gitDir: string;
@@ -96,7 +102,7 @@ export async function openRepository(
       .replace(/\n$/, '');
     const attributes = await readFile(infoAttributes, 'utf8').catch(() => '');
     if (attributes.split('\n').some((l) => l.trim() !== '' && !l.trim().startsWith('#')))
-      throw new Error(`${infoAttributes} defines attributes: analyse a clean clone`);
+      throw new LocalAttributesError();
     const ref = sha ?? `refs/heads/${branch}`;
     const resolved = (
       await runGit({ ...probe, emptyTree }, [

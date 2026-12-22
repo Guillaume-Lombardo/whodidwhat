@@ -38,9 +38,12 @@ export async function computeChurn(opts: ChurnOptions, stats?: ChurnStats): Prom
   const days = new Map<string, ChurnDayRow>();
   if (stats && prefix) stats.commits += prefix.commits;
   for (const row of prefix?.rows ?? []) {
-    days.set(`${row.dayUtc}\0${String(row.identityId)}\0${row.language}\0${row.excluded ? 1 : 0}`, {
-      ...row,
-    });
+    days.set(
+      `${row.dayUtc}\0${String(row.identityId)}\0${row.language}\0${row.excluded ? 1 : 0}\0${row.component ?? ''}`,
+      {
+        ...row,
+      },
+    );
   }
   try {
     for (;;) {
@@ -74,14 +77,13 @@ export async function computeChurn(opts: ChurnOptions, stats?: ChurnStats): Prom
         const r = oldReg ? Number(removed) : 0;
         if (a === 0 && r === 0) continue;
         const cls = classifier.classify(e.status === 'D' ? e.oldPath : e.newPath);
-        const key = `${dayUtc}\0${String(identityId)}\0${cls.language}\0${cls.excluded ? 1 : 0}`;
+        const key = `${dayUtc}\0${String(identityId)}\0${cls.language}\0${cls.excluded ? 1 : 0}\0${cls.component ?? ''}`;
         let row = days.get(key);
         if (!row) {
           row = {
             dayUtc,
             identityId,
-            language: cls.language,
-            excluded: cls.excluded,
+            ...cls,
             added: 0,
             removed: 0,
           };
@@ -104,6 +106,11 @@ export async function computeChurn(opts: ChurnOptions, stats?: ChurnStats): Prom
       (x.dayUtc < y.dayUtc ? -1 : x.dayUtc > y.dayUtc ? 1 : 0) ||
       x.identityId - y.identityId ||
       (x.language < y.language ? -1 : x.language > y.language ? 1 : 0) ||
+      ((x.component ?? '') < (y.component ?? '')
+        ? -1
+        : (x.component ?? '') > (y.component ?? '')
+          ? 1
+          : 0) ||
       Number(x.excluded) - Number(y.excluded),
   );
 }

@@ -3,7 +3,13 @@ import { migrateDatabase } from '@whodidwhat/core/db/migrate';
 import { expect, it } from 'vitest';
 import { dashboardData } from '../lib/analyses';
 import { readCube } from '../lib/cubes';
-import { aggregate, dashboardCube, OTHERS_KEY, type AggregateOptions } from '../lib/aggregate';
+import {
+  concentration,
+  aggregate,
+  dashboardCube,
+  OTHERS_KEY,
+  type AggregateOptions,
+} from '../lib/aggregate';
 import { emptyPeopleDoc, groupIdentities, peopleResolver, teamKey } from '../lib/people';
 import type { DashboardData } from '../lib/types';
 
@@ -30,7 +36,7 @@ const doc = {
 
 // Read the same stored history through both production readers. Sparse ids, simultaneous
 // commits, idle days, excluded files and author dates outside each project's own timeline.
-function project(db: Db, projectId: number, days: number[]) {
+function project(db: Db, projectId: number, days: number[], components = false) {
   const branch = 'main';
   const sha = String(projectId).repeat(40);
   const projectPath = 'org/' + String(projectId);
@@ -78,6 +84,14 @@ function project(db: Db, projectId: number, days: number[]) {
     churn.run(id, authorDay, who, lang, 0, add, random(5));
     churn.run(id, authorDay, who, 'Other', 1, 3, 0);
   });
+  if (components) {
+    for (const table of ['ownership_delta', 'churn_day'])
+      sql
+        .prepare(
+          `update ${table} set component=case when identity_id=8 then 'Web' else 'API' end where analysis_id=?`,
+        )
+        .run(id);
+  }
   const rows = dashboardData(db, id);
   const data: DashboardData = {
     ...rows,
@@ -294,6 +308,105 @@ it('compares the same snapshots from daily and commit rows including simultaneou
         aggregate([local], { ...opts, filters: { languages: new Set(['Go']) } }).comparison?.total
           .commits,
       ).toBeUndefined();
+    }
+  } finally {
+    db.$client.close();
+  }
+});
+
+it('counts people after aliases, separates ungrouped identities and leaves unassigned lines out of team metrics', () => {
+  expect(concentration([])).toBeNull();
+  expect(concentration([1, 0])).toEqual({ top: 1, half: 1, hhi: 1 });
+  expect(concentration([3, 3, 3, 3])).toEqual({ top: 0.25, half: 2, hhi: 0.25 });
+  const db = openDatabase(':memory:');
+  try {
+    migrateDatabase(db);
+    const { data } = project(db, 1, [0, 1, 2, 3], true);
+    const alias = { name: 'Another Ana', email: 'alias@example.org' };
+    const people = [
+      { ...doc.people[0]!, identities: [identities[0]!, alias] },
+      doc.people[1]!,
+      { name: 'No team', identities: [{ name: 'Extra', email: 'extra@example.org' }], teams: [] },
+    ];
+    const ids = [
+      ...data.identities.map((id) => (id.id === 9 ? { id: 9, ...alias } : id)),
+      { id: 11, ...people[2]!.identities[0]! },
+    ];
+    const local = dashboardCube({
+      ...data,
+      identities: ids,
+      groups: groupIdentities(ids, { ...doc, people }),
+      languages: ['Go'],
+      components: ['Backend'],
+      deltas: [
+        [0, 7, 0, 1],
+        [1, 8, 0, 2],
+        [2, 9, 0, 1],
+        [3, 10, 0, 2],
+        [3, 11, 0, 2],
+      ],
+      churn: [],
+    });
+    const result = aggregate([local], options);
+    expect(result.concentration).toEqual([
+      {
+        component: 'Backend',
+        lines: 8,
+        ungrouped: 2,
+        unassigned: 4,
+        people: { top: 0.25, half: 2, hhi: 0.25 },
+        teams: { top: 1, half: 1, hhi: 1 },
+      },
+    ]);
+    expect(aggregate([local], { ...options, groupBy: 'team' }).concentration?.[0]?.teams).toEqual({
+      top: 0.5,
+      half: 1,
+      hhi: 0.5,
+    });
+    expect(
+      aggregate([local], { ...options, period: [first, first] }).concentration?.[0],
+    ).toMatchObject({ lines: 1, people: { top: 1, half: 1, hhi: 1 } });
+    expect(
+      aggregate([local], { ...options, filters: { team: 'u' } }).concentration?.[0],
+    ).toMatchObject({ lines: 4, teams: null });
+  } finally {
+    db.$client.close();
+  }
+});
+
+it('cross filters components before ranking, comparing and combining identical names', () => {
+  const db = openDatabase(':memory:');
+  try {
+    migrateDatabase(db);
+    const projects = [1, 2].map((id) => project(db, id, [0, 1, 2, 3, 4, 5], true));
+    const cubes = projects.map((p) => p.cube);
+    const locals = projects.map((p) => dashboardCube(p.data));
+    const all = aggregate(cubes, { ...options, groupBy: 'component' });
+    expect(all.facets.components?.map((f) => f.value).sort()).toEqual(['API', 'Web']);
+    expect(all.concentration?.reduce((n, r) => n + r.lines, 0)).toEqual(all.totalLines);
+    for (const groupBy of ['component', 'language', 'team', 'person', 'project'] as const) {
+      const opts: AggregateOptions = {
+        ...options,
+        groupBy,
+        compare: [first, first + 5],
+        filters: {
+          components: new Set(['API']),
+          languages: new Set(['Go']),
+          team: teamKey('Root'),
+          projects: new Set([1]),
+        },
+      };
+      const server = aggregate(cubes, opts);
+      const local = aggregate([locals[0]!], opts);
+      expect(server.totalLines).toBeGreaterThan(0);
+      expect(server.totalLines).toBe(server.comparison?.total.b);
+      expect(server.concentration).toEqual(local.concentration);
+      expect(server.concentration?.map((r) => r.component)).toEqual(['API']);
+      expect(server.facets.components).toEqual(local.facets.components);
+      expect(server.facets.languages).toEqual(local.facets.languages);
+      expect(server.comparison?.total).toEqual(local.comparison?.total);
+      expect(server.series.map((s) => s.values)).toEqual(local.series.map((s) => s.values));
+      if (groupBy !== 'project') expect(server.comparison).toEqual(local.comparison);
     }
   } finally {
     db.$client.close();

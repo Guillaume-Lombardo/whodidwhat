@@ -85,7 +85,7 @@ documented and versioned rules, not enterprise-critical. Repos < 10k commits eac
 - Per first-parent commit: sha, first-parent rank, author date, committer date, mailmapped identity.
 - Ownership x-axis: committer date of the first-parent commit, made monotonic
   (`max(previous, current)`), documented. Per-commit axis available for a single repo.
-- Ownership storage: `ownership_delta(analysis_id, commit_idx, identity_id, language, excluded,
+- Ownership storage: `ownership_delta(analysis_id, commit_idx, identity_id, language, component, excluded,
   delta)`; cumulative at read; multi-project aggregation resamples on time buckets with
   carry-forward.
 - **Shared dashboard analytics (lot 14).** One pure calculation runs locally on a single
@@ -129,11 +129,20 @@ documented and versioned rules, not enterprise-critical. Repos < 10k commits eac
   form is cached in memory (LRU, 96 MB) after its row was looked up in the request's read
   transaction. Measured on 50 projects × 10k commits (2.1 M delta rows): 1.9 s to read them cold,
   4–23 ms per aggregation afterwards.
+- **Components (lot 18).** Migration 0007 adds nullable labels to ownership and churn.
+  Ordered worker rules classify each current path during replay. The first match wins,
+  falling back to Other. Include ordered rules in the fingerprint only when configured.
+  Store observed identity and file class pairs sparsely. Filter and group by component
+  alongside language, with the same commit-count restrictions. Combine identical labels
+  across projects because the rules are server-wide. Compare dates after filtering.
+  Compute people and team concentration at period end before folding chart series,
+  using §5 mappings. Include ungrouped identities individually and omit Unassigned from
+  team denominators, reporting both line counts. See [definitions](accuracy-and-privacy.md#components-and-ownership-concentration).
 - **Purge:** at startup and every `WDW_PURGE_INTERVAL` (default `1h`), the worker deletes
   published analyses and finished jobs older than `WDW_ANALYSIS_RETENTION` (default `7d`), with
   their analysis rows (identities, commits, deltas, churn). With `never`, only orphan cleanup and
   `PRAGMA incremental_vacuum` run on this schedule. The web cache uses the same age limit.
-- **Churn storage (separate):** `churn_day(analysis_id, day_utc, identity_id, language,
+- **Churn storage (separate):** `churn_day(analysis_id, day_utc, identity_id, language, component,
   excluded, added, removed)` from `--raw --numstat -z` over all non-merge commits reachable from the
   analysed sha, attributed to the commit author, dated by author date; symlinks/submodules/binaries
   skipped; same exclusion rules; same `-M`, `diff.renameLimit=0` and `--diff-algorithm` as the
@@ -217,10 +226,13 @@ documented and versioned rules, not enterprise-critical. Repos < 10k commits eac
   deadline for all); a refused, failed or late check leaves that project out of the data and lists
   it with its reason, never counted silently; a token GitLab refuses ends the session (401).
 - **Checkpoint privacy.** The worker sends a digest of the branch scope and a bounded
-  snapshot to the engine after clone authentication. The engine gets no token. Format 1
-  stores commit metadata, numeric deltas, owner ids, counters and optional churn. SHA-256
+  snapshot to the engine after clone authentication. The engine gets no token. Format 2
+  stores commit metadata, deltas, owner ids, counters and optional churn, including the
+  configured component labels when enabled. No component pattern is published. Only
+  authorised analysis reads expose the labels. Saved component filters belong to the
+  viewer's private space. Git diagnostics can contain paths and stay out of worker logs. SHA-256
   keys with a fresh random salt identify raw-byte paths and mailmapped identity pairs.
-  Rebuild them from the authorised tree and log. No paths, names, email addresses, blob
+  Rebuild them from the authorised tree and log. No raw paths, author names, email addresses, blob
   contents, credentials or commit messages enter the snapshot. A SHA-256 checksum detects
   accidental corruption. As with published rows, database writers are trusted.
 - **Personal data:** analyses (git names/emails) follow the configured retention. Alias/team configurations
@@ -435,3 +447,7 @@ Lots 7–10 shipped as version 0.2.0.
     compute churn over newly reachable commits (§1–§4). Compare complete outputs and
     per-file owners across fixture and generated history cuts. Exercise process death,
     forced replacement, corruption and retention. See [measurements](benchmark.md).
+18. **Components and ownership concentration.** Opt in with `WDW_COMPONENTS` (§2–§3).
+    Transfer ownership on renames and preserve exclusions. Support both dashboards,
+    saved selections and date comparisons. Report largest share, minimum owners covering
+    half the lines and sum of squared shares, without inferring personal risk.

@@ -1,5 +1,6 @@
 import type { DashboardData } from './types';
 import {
+  UNASSIGNED_KEY,
   emptyPeopleDoc,
   identityKey,
   peopleResolver,
@@ -25,12 +26,14 @@ import { teamHierarchy, teamMatches, teamRollup } from './team-hierarchy';
  * `team`: the main team of each person ("Unassigned" otherwise), `identity`: mailmapped
  * identities (same name and email without case across projects).
  */
-export type GroupBy = 'person' | 'team' | 'identity' | 'language' | 'project' | 'group';
+export type GroupBy =
+  'person' | 'team' | 'identity' | 'language' | 'component' | 'project' | 'group';
 export const GROUP_BYS: readonly GroupBy[] = [
   'person',
   'team',
   'identity',
   'language',
+  'component',
   'project',
   'group',
 ];
@@ -73,7 +76,7 @@ export const MAX_SUMMARY_ROWS = 1000;
 export const OTHERS_KEY = '\u0000others';
 
 /** One published analysis, in the compact form the aggregation reads (immutable). */
-export interface ProjectCube {
+interface CubeInput {
   analysisId?: number;
   /** Available only on a single project in the browser. */
   commits?: {
@@ -94,10 +97,7 @@ export interface ProjectCube {
   /** Mailmapped identities, indexed by the rows' person index. */
   people: { name: string; email: string }[];
   languages: string[];
-  /** Surviving lines at the head per (person × languages.length + language). */
-  head: Float64Array;
-  /** Whether a (person, language) pair has any ownership or churn row (same layout as head). */
-  present: Uint8Array;
+  components?: string[];
   /** Non-excluded deltas in commit order, optionally compacted by day on the server. */
   own: { day: Int32Array; person: Int32Array; lang: Int32Array; delta: Float64Array };
   /** Non-excluded churn per (day clamped into the project's timeline, person, language). */
@@ -113,6 +113,7 @@ export interface ProjectCube {
 }
 
 export interface AggregateFilters {
+  components?: ReadonlySet<string>;
   languages?: ReadonlySet<string>;
   projects?: ReadonlySet<number>;
   groups?: ReadonlySet<string>;
@@ -209,6 +210,7 @@ export interface Comparison {
 }
 
 export interface AggregateData {
+  concentration?: Concentration[];
   comparison?: Comparison;
   commitCount?: number;
   groupBy: GroupBy;
@@ -231,6 +233,7 @@ export interface AggregateData {
   /** Lines at the end of the period of the entities left out of `rows`, per series key. */
   moreRowLines: Record<string, number>;
   facets: {
+    components?: Facet<string>[];
     languages: Facet<string>[];
     projects: Facet<number>[];
     groups: Facet<string>[];
@@ -252,25 +255,68 @@ function inc(arr: Float64Array, i: number, v: number): void {
   arr[i] = (arr[i] ?? 0) + v;
 }
 
-/** Finish a fresh set of columns from either reader before sharing the immutable cube. */
-export function buildCube(input: Omit<ProjectCube, 'head' | 'present'>): ProjectCube {
-  const { people, languages, own, churn, firstDay, lastDay } = input;
+/** A class indexes a language and, when enabled, a component at the same position. */
+export function fileClasses() {
+  const languages: string[] = [];
+  const components: string[] = [];
+  const indexes = new Map<string, number>();
+  function lang(language: string, component: string | null) {
+    const key = component === null ? language : `${language}\0${component}`;
+    let i = indexes.get(key);
+    if (i === undefined) {
+      i = languages.length;
+      languages.push(language);
+      if (component !== null) components.push(component);
+      indexes.set(key, i);
+    }
+    return i;
+  }
+  return { languages, components, lang };
+}
+
+export interface ProjectCube extends Omit<CubeInput, 'own' | 'churn'> {
+  /** Only observed identity/class pairs, encoded as person × width + class. */
+  pairs: Float64Array;
+  head: Float64Array;
+  own: { day: Int32Array; pair: Int32Array; delta: Float64Array };
+  churn: { day: Int32Array; pair: Int32Array; added: Float64Array; removed: Float64Array };
+}
+
+/** Avoid allocating identities × languages × components for sparse histories. */
+export function buildCube(input: CubeInput): ProjectCube {
+  const { own, churn, firstDay, lastDay, ...meta } = input;
   const days =
     firstDay === null || lastDay === null
       ? churn.day
       : churn.day.map((day) => Math.min(lastDay, Math.max(firstDay, day)));
-  const width = languages.length;
-  const head = new Float64Array(people.length * width);
-  const present = new Uint8Array(people.length * width);
-  for (let i = 0; i < own.day.length; i++) {
-    const at = (own.person[i] ?? 0) * width + (own.lang[i] ?? 0);
+  const width = input.languages.length;
+  const indexes = new Map<number, number>();
+  const key = (rows: CubeInput['own'] | CubeInput['churn'], i: number) =>
+    (rows.person[i] ?? 0) * width + (rows.lang[i] ?? 0);
+  for (const rows of [own, churn])
+    for (let i = 0; i < rows.day.length; i++) indexes.set(key(rows, i), 0);
+  const pairs = Float64Array.from(indexes.keys()).sort();
+  pairs.forEach((value, i) => indexes.set(value, i));
+  const head = new Float64Array(pairs.length);
+  const pair = own.day.map((_, i) => {
+    const at = indexes.get(key(own, i))!;
     inc(head, at, own.delta[i] ?? 0);
-    present[at] = 1;
-  }
-  for (let i = 0; i < churn.day.length; i++)
-    present[(churn.person[i] ?? 0) * width + (churn.lang[i] ?? 0)] = 1;
-
-  return { ...input, churn: { ...churn, day: days }, head, present };
+    return at;
+  });
+  return {
+    ...meta,
+    firstDay,
+    lastDay,
+    pairs,
+    head,
+    own: { day: own.day, pair, delta: own.delta },
+    churn: {
+      day: days,
+      pair: churn.day.map((_, i) => indexes.get(key(churn, i))!),
+      added: churn.added,
+      removed: churn.removed,
+    },
+  };
 }
 
 /** Decode the compact API rows once per load. Keep commit indexes even for equal timestamps. */
@@ -300,6 +346,7 @@ export function dashboardCube(data: DashboardData): ProjectCube {
     lastDay: commits.time.length ? day(commits.time.length - 1) : null,
     people: identities,
     languages,
+    components: data.components,
     excludedLines,
     commits: {
       time: commits.time,
@@ -401,6 +448,11 @@ function entityKeys(
         },
       };
     }
+    case 'component':
+      return {
+        ofRow: (_p, l) => cube.components?.[l] ?? '',
+        info: (key) => ({ key, name: key, detail: null }),
+      };
     case 'language':
       return {
         ofRow: (_p, lang) => cube.languages[lang] ?? '',
@@ -426,6 +478,7 @@ function entityKeys(
 /** The aggregated dashboard of `cubes` (each one a project the viewer was granted). */
 export function aggregate(cubes: readonly ProjectCube[], opts: AggregateOptions): AggregateData {
   const {
+    components: componentFilter,
     languages: langFilter,
     projects: projectFilter,
     groups: groupFilter,
@@ -459,6 +512,8 @@ export function aggregate(cubes: readonly ProjectCube[], opts: AggregateOptions)
   const langPassOf = (c: ProjectCube) => c.languages.map((l) => !langFilter || langFilter.has(l));
 
   // Facets: lines at the head per value, with the other facets' filters applied (cross filters).
+  const componentFacet = new Map<string, number>();
+  const componentPass = (name?: string) => !name || !componentFilter || componentFilter.has(name);
   const langFacet = new Map<string, number>();
   const projectFacet = new Map<number, { name: string; lines: number }>();
   const groupFacet = new Map<string, number>();
@@ -471,13 +526,22 @@ export function aggregate(cubes: readonly ProjectCube[], opts: AggregateOptions)
     const width = c.languages.length;
     const perLang = new Float64Array(width);
     const pass = teamPass.get(c);
-    for (let i = 0; i < c.head.length; i++)
-      if (!pass || pass[Math.floor(i / width)]) inc(perLang, i % width, c.head[i] ?? 0);
+    for (let i = 0; i < c.head.length; i++) {
+      const pair = c.pairs[i]!;
+      if (!pass || pass[Math.floor(pair / width)]) inc(perLang, pair % width, c.head[i] ?? 0);
+    }
     let langLines = 0;
     c.languages.forEach((l, i) => {
       const lines = perLang[i] ?? 0;
-      if (langPass[i]) langLines += lines;
-      langFacet.set(l, (langFacet.get(l) ?? 0) + (pPass && gPass ? lines : 0));
+      const name = c.components?.[i];
+      if (name)
+        componentFacet.set(
+          name,
+          (componentFacet.get(name) ?? 0) + (pPass && gPass && langPass[i] ? lines : 0),
+        );
+      const matches = componentPass(name);
+      if (matches && langPass[i]) langLines += lines;
+      langFacet.set(l, (langFacet.get(l) ?? 0) + (pPass && gPass && matches ? lines : 0));
     });
     const p = projectFacet.get(c.projectId) ?? { name: c.path, lines: 0 };
     if (gPass) p.lines += langLines;
@@ -487,6 +551,13 @@ export function aggregate(cubes: readonly ProjectCube[], opts: AggregateOptions)
   const byLines = <T>(a: Facet<T>, b: Facet<T>) =>
     b.lines - a.lines || a.name.localeCompare(b.name, 'en');
   const facets = {
+    ...(componentFacet.size
+      ? {
+          components: [...componentFacet]
+            .map(([value, lines]) => ({ value, name: value, lines }))
+            .sort(byLines),
+        }
+      : {}),
     languages: [...langFacet]
       .map(([value, lines]) => ({ value, name: value, lines }))
       .sort(byLines),
@@ -550,7 +621,8 @@ export function aggregate(cubes: readonly ProjectCube[], opts: AggregateOptions)
   const entities: EntityInfo[] = [];
   // The storage format has no commit-to-language relation. A language filter
   // therefore suppresses commit counts instead of guessing them from ownership.
-  const countCommits = !!commits && !langFilter;
+  const countCommits = !!commits && !langFilter && !(componentFacet.size && componentFilter);
+  const fileGrouping = opts.groupBy === 'language' || opts.groupBy === 'component';
   const commitCounts = new Map<string, number>();
   let commitCount = 0;
   const commitOnly = new Map<string, EntityInfo>();
@@ -560,37 +632,34 @@ export function aggregate(cubes: readonly ProjectCube[], opts: AggregateOptions)
     const pass = teamPass.get(c);
     const langPass = langPassOf(c);
     const width = c.languages.length;
-    const map = new Int32Array(c.people.length * width);
-    for (let person = 0; person < c.people.length; person++) {
-      for (let l = 0; l < width; l++) {
-        if ((pass && !pass[person]) || !langPass[l] || !c.present[person * width + l]) {
-          map[person * width + l] = -1;
-          continue;
-        }
-        const key = keys.ofRow(person, l);
-        let e = entityIndex.get(key);
-        if (e === undefined) {
-          e = entities.length;
-          entityIndex.set(key, e);
-          entities.push(keys.info(key));
-        }
-        map[person * width + l] = e;
+    const map = new Int32Array(c.pairs.length).fill(-1);
+    c.pairs.forEach((pair, i) => {
+      const person = Math.floor(pair / width);
+      const l = pair % width;
+      if ((pass && !pass[person]) || !langPass[l] || !componentPass(c.components?.[l])) return;
+      const key = keys.ofRow(person, l);
+      let e = entityIndex.get(key);
+      if (e === undefined) {
+        e = entities.length;
+        entityIndex.set(key, e);
+        entities.push(keys.info(key));
       }
-    }
+      map[i] = e;
+    });
     if (countCommits && commits) {
       for (let i = 0; i < commits.time.length; i++) {
         const ms = (commits.time[i] ?? 0) * 1000;
         const author = commits.author[i] ?? -1;
         if (pass && !pass[author]) continue;
         const day = Math.floor(ms / DAY_MS);
-        if (comparing && day > dates[0] && day <= dates[1] && opts.groupBy !== 'language') {
+        if (comparing && day > dates[0] && day <= dates[1] && !fileGrouping) {
           const key = keys.ofRow(author, 0);
           comparisonCommits.set(key, (comparisonCommits.get(key) ?? 0) + 1);
           if (!entityIndex.has(key)) commitOnly.set(key, keys.info(key));
         }
         if (ms < from || ms > to) continue;
         commitCount++;
-        if (opts.groupBy === 'language') continue;
+        if (fileGrouping) continue;
         const key = keys.ofRow(author, 0);
         commitCounts.set(key, (commitCounts.get(key) ?? 0) + 1);
         // Empty commits count in the table without displacing an active series.
@@ -603,29 +672,40 @@ export function aggregate(cubes: readonly ProjectCube[], opts: AggregateOptions)
   for (const entity of commitOnly.values()) entities.push(entity);
   const ne = entities.length;
 
+  const distributions = new Map<string, Distribution>();
   // Lines per entity at the head and at the end of the period.
   const headLines = new Float64Array(ne);
   const endLines = new Float64Array(ne);
   selected.forEach((c, ci) => {
     const map = entityOf[ci];
     if (!map) return;
+    let end = c.head;
+    if (commitWindow || c.lastDay === null || c.lastDay > pEnd) {
+      // Sum by pair first so each owner is resolved only once per file class.
+      end = new Float64Array(c.head.length);
+      for (let i = 0; i < c.own.day.length && (c.own.day[i] ?? 0) <= pEnd; i++) {
+        if (commitWindow && commits && (commits.time[commits.index[i] ?? 0] ?? 0) * 1000 > to)
+          break;
+        inc(end, c.own.pair[i]!, c.own.delta[i] ?? 0);
+      }
+    }
+    const owners = c.components ? resolve(c) : undefined;
     for (let i = 0; i < c.head.length; i++) {
       const e = map[i] ?? -1;
-      if (e >= 0) inc(headLines, e, c.head[i] ?? 0);
-    }
-    if (!commitWindow && c.lastDay !== null && c.lastDay <= pEnd) {
-      for (let i = 0; i < c.head.length; i++) {
-        const e = map[i] ?? -1;
-        if (e >= 0) inc(endLines, e, c.head[i] ?? 0);
+      if (e < 0) continue;
+      inc(headLines, e, c.head[i] ?? 0);
+      const lines = end[i] ?? 0;
+      inc(endLines, e, lines);
+      if (!owners || !c.components || lines <= 0) continue;
+      const pair = c.pairs[i]!;
+      const owner = owners[Math.floor(pair / c.languages.length)]!;
+      const component = c.components[pair % c.languages.length]!;
+      let dist = distributions.get(component);
+      if (!dist) {
+        dist = new Distribution(component);
+        distributions.set(component, dist);
       }
-      return;
-    }
-    const width = c.languages.length;
-    // Rows are sorted by day.
-    for (let i = 0; i < c.own.day.length && (c.own.day[i] ?? 0) <= pEnd; i++) {
-      if (commitWindow && commits && (commits.time[commits.index[i] ?? 0] ?? 0) * 1000 > to) break;
-      const e = map[(c.own.person[i] ?? 0) * width + (c.own.lang[i] ?? 0)] ?? -1;
-      if (e >= 0) inc(endLines, e, c.own.delta[i] ?? 0);
+      dist.add(owner, rollup.get(owner.teamKey)?.key ?? owner.teamKey, lines);
     }
   });
 
@@ -652,9 +732,7 @@ export function aggregate(cubes: readonly ProjectCube[], opts: AggregateOptions)
         b: 0,
         added: 0,
         removed: 0,
-        ...(countCommits && opts.groupBy !== 'language'
-          ? { commits: comparisonCommits.get(key) ?? 0 }
-          : {}),
+        ...(countCommits && !fileGrouping ? { commits: comparisonCommits.get(key) ?? 0 } : {}),
       }))
     : [];
   const periodAdded = new Float64Array(ne);
@@ -666,10 +744,9 @@ export function aggregate(cubes: readonly ProjectCube[], opts: AggregateOptions)
   selected.forEach((c, ci) => {
     const map = entityOf[ci];
     if (!map) return;
-    const width = c.languages.length;
     const own = c.own;
     for (let i = 0; i < own.day.length; i++) {
-      const e = map[(own.person[i] ?? 0) * width + (own.lang[i] ?? 0)] ?? -1;
+      const e = map[own.pair[i]!] ?? -1;
       if (e < 0) continue;
       const s = seriesOf[e] ?? others;
       const row = compared[e];
@@ -684,7 +761,7 @@ export function aggregate(cubes: readonly ProjectCube[], opts: AggregateOptions)
     }
     const churn = c.churn;
     for (let i = 0; i < churn.day.length; i++) {
-      const e = map[(churn.person[i] ?? 0) * width + (churn.lang[i] ?? 0)] ?? -1;
+      const e = map[churn.pair[i]!] ?? -1;
       if (e < 0) continue;
       const day = churn.day[i] ?? 0;
       const added = churn.added[i] ?? 0;
@@ -728,9 +805,7 @@ export function aggregate(cubes: readonly ProjectCube[], opts: AggregateOptions)
       const lines = endLines[e] ?? 0;
       return {
         ...entity,
-        ...(countCommits && opts.groupBy !== 'language'
-          ? { commits: commitCounts.get(entity.key) ?? 0 }
-          : {}),
+        ...(countCommits && !fileGrouping ? { commits: commitCounts.get(entity.key) ?? 0 } : {}),
         series: seriesOf[e] === others ? OTHERS_KEY : info(e).key,
         lines,
         share: periodTotal > 0 ? lines / periodTotal : 0,
@@ -756,6 +831,13 @@ export function aggregate(cubes: readonly ProjectCube[], opts: AggregateOptions)
             othersUsed ? others : -1,
             commits ? ne : MAX_SUMMARY_ROWS,
           ),
+        }
+      : {}),
+    ...(componentFacet.size
+      ? {
+          concentration: [...distributions.values()]
+            .map((d) => d.result())
+            .sort((a, b) => b.lines - a.lines || a.component.localeCompare(b.component, 'en')),
         }
       : {}),
     ...(countCommits ? { commitCount } : {}),
@@ -869,4 +951,45 @@ function comparisonRows(
       ? result({ key: OTHERS_KEY, name: 'Of which Others', detail: null }, sum(folded))
       : null,
   };
+}
+
+export function concentration(counts: Iterable<number>) {
+  const values = [...counts].filter((n) => n > 0).sort((a, b) => b - a);
+  const total = values.reduce((sum, n) => sum + n, 0);
+  if (!total) return null;
+  let covered = 0;
+  let half = 0;
+  while (covered * 2 < total) covered += values[half++]!;
+  return {
+    top: values[0]! / total,
+    half,
+    hhi: values.reduce((sum, n) => sum + (n / total) ** 2, 0),
+  };
+}
+
+export type Concentration = ReturnType<Distribution['result']>;
+class Distribution {
+  private people = new Map<string, number>();
+  private teams = new Map<string, number>();
+  private lines = 0;
+  private ungrouped = 0;
+  private unassigned = 0;
+  constructor(private component: string) {}
+  add(owner: ResolvedIdentity, team: string, n: number) {
+    this.lines += n;
+    if (owner.personKey.startsWith('i\n')) this.ungrouped += n;
+    this.people.set(owner.personKey, (this.people.get(owner.personKey) ?? 0) + n);
+    if (team === UNASSIGNED_KEY) this.unassigned += n;
+    else this.teams.set(team, (this.teams.get(team) ?? 0) + n);
+  }
+  result() {
+    return {
+      component: this.component,
+      lines: this.lines,
+      ungrouped: this.ungrouped,
+      unassigned: this.unassigned,
+      people: concentration(this.people.values()),
+      teams: concentration(this.teams.values()),
+    };
+  }
 }

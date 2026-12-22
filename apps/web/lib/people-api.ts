@@ -157,15 +157,18 @@ export async function seenIdentities(
         readable++;
         const cube = cachedCube(db, analysis);
         const width = cube.languages.length;
+        const lines = new Float64Array(cube.people.length);
+        cube.pairs.forEach((pair, i) => {
+          const person = Math.floor(pair / width);
+          lines[person] = (lines[person] ?? 0) + (cube.head[i] ?? 0);
+        });
         cube.people.forEach((p, i) => {
-          let lines = 0;
-          for (let l = 0; l < width; l++) lines += cube.head[i * width + l] ?? 0;
           const key = identityKey(p);
           const entry = seen.get(key) ?? { name: p.name, email: p.email, lines: 0, projects: 0 };
           const ids = projects.get(key) ?? new Set<number>();
           ids.add(id); // two branches of one project count once
           projects.set(key, ids);
-          entry.lines += lines;
+          entry.lines += lines[i] ?? 0;
           entry.projects = ids.size;
           seen.set(key, entry);
         });

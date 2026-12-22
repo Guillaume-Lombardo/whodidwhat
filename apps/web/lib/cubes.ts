@@ -1,6 +1,6 @@
 import type { Db } from '@whodidwhat/core/db';
 import { getConfig } from './config';
-import { buildCube, parentGroup, DAY_MS, type ProjectCube } from './aggregate';
+import { fileClasses, buildCube, parentGroup, DAY_MS, type ProjectCube } from './aggregate';
 
 const dayOf = (iso: string): number =>
   Math.floor(Date.parse(`${iso.slice(0, 10)}T00:00:00Z`) / DAY_MS);
@@ -29,17 +29,7 @@ export function readCube(
     }
     return i;
   };
-  const languages: string[] = [];
-  const langIndex = new Map<string, number>();
-  const lang = (name: string): number => {
-    let i = langIndex.get(name);
-    if (i === undefined) {
-      i = languages.length;
-      languages.push(name);
-      langIndex.set(name, i);
-    }
-    return i;
-  };
+  const { languages, components, lang } = fileClasses();
   const bounds = client
     .prepare('select min(axis_date) first, max(axis_date) last from commits where analysis_id = ?')
     .get(analysis.id) as { first: string | null; last: string | null };
@@ -81,20 +71,20 @@ export function readCube(
     }
     pending.clear();
   };
-  for (const [idx, id, l, delta] of client
+  for (const [idx, id, l, delta, component] of client
     .prepare(
-      `select commit_idx, identity_id, language, delta from ownership_delta
+      `select commit_idx, identity_id, language, delta, component from ownership_delta
        where analysis_id = ? and excluded = 0 order by commit_idx`,
     )
     .raw()
-    .iterate(analysis.id) as Iterable<[number, number, string, number]>) {
+    .iterate(analysis.id) as Iterable<[number, number, string, number, string | null]>) {
     const d = commitDay[idx] ?? firstDay ?? 0;
     if (d !== current) {
       flush();
       current = d;
     }
-    // The language table has a few hundred entries (far below 65,536).
-    const pl = person(id) * 65_536 + lang(l);
+    // Fewer than 200 languages × at most 101 labels fit in 16 bits.
+    const pl = person(id) * 65_536 + lang(l, component);
     pending.set(pl, (pending.get(pl) ?? 0) + delta);
   }
   flush();
@@ -107,12 +97,12 @@ export function readCube(
 
   const churnRows = client
     .prepare(
-      `select day_utc, identity_id, language, sum(added), sum(removed)
+      `select day_utc, identity_id, language, sum(added), sum(removed), component
        from churn_day where analysis_id = ? and excluded = 0
-       group by 1, 2, 3`,
+       group by 1, 2, 3, 6`,
     )
     .raw()
-    .all(analysis.id) as [string, number, string, number, number][];
+    .all(analysis.id) as [string, number, string, number, number, string | null][];
   const churn = {
     day: new Int32Array(churnRows.length),
     person: new Int32Array(churnRows.length),
@@ -120,10 +110,10 @@ export function readCube(
     added: new Float64Array(churnRows.length),
     removed: new Float64Array(churnRows.length),
   };
-  churnRows.forEach(([d, id, l, added, removed], i) => {
+  churnRows.forEach(([d, id, l, added, removed, component], i) => {
     churn.day[i] = day(d);
     churn.person[i] = person(id);
-    churn.lang[i] = lang(l);
+    churn.lang[i] = lang(l, component);
     churn.added[i] = added;
     churn.removed[i] = removed;
   });
@@ -144,6 +134,7 @@ export function readCube(
     lastDay,
     people,
     languages,
+    ...(components.length ? { components } : {}),
     own,
     churn,
     excludedLines: excluded.n,
@@ -163,6 +154,7 @@ interface CachedAnalysis {
   projectId: number;
   branch: string;
   sha: string;
+  rulesHash: string;
   createdAt: number;
   projectPath: string | null;
 }
@@ -173,9 +165,10 @@ let cacheSweep: NodeJS.Timeout | undefined;
 
 function sizeOf(cube: ProjectCube): number {
   return (
-    cube.own.day.length * 20 +
-    cube.head.length * 9 +
-    cube.churn.day.length * 28 +
+    cube.own.day.length * 16 +
+    cube.head.length * 16 +
+    cube.languages.length * 256 +
+    cube.churn.day.length * 24 +
     cube.people.reduce((a, p) => a + 64 + 2 * (p.name.length + p.email.length), 0) +
     1024
   );
@@ -193,6 +186,7 @@ const sameAnalysis = (a: CachedAnalysis, b: CachedAnalysis) =>
   a.projectId === b.projectId &&
   a.branch === b.branch &&
   a.sha === b.sha &&
+  a.rulesHash === b.rulesHash &&
   a.createdAt === b.createdAt &&
   a.projectPath === b.projectPath;
 
@@ -242,11 +236,11 @@ export function cachedCube(
   const cube = readCube(db, analysis);
   const bytes = sizeOf(cube);
   if (bytes <= CACHE_BUDGET_BYTES && analysis.createdAt >= cutoff) {
-    const { id, instance, projectId, branch, sha, createdAt, projectPath } = analysis;
+    const { id, instance, projectId, branch, sha, rulesHash, createdAt, projectPath } = analysis;
     cache.set(id, {
       cube,
       bytes,
-      analysis: { id, instance, projectId, branch, sha, createdAt, projectPath },
+      analysis: { id, instance, projectId, branch, sha, rulesHash, createdAt, projectPath },
     });
     cachedBytes += bytes;
     for (const [old] of cache) {

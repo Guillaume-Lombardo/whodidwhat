@@ -38,6 +38,7 @@ async function main(): Promise<void> {
     maxRepoBytes: config.maxRepoBytes,
     minFreeBytes: config.minFreeBytes,
     blameJobs: config.blameJobs,
+    components: config.components,
     excludePaths: config.excludePaths,
     caFile: config.gitCaFile,
   });

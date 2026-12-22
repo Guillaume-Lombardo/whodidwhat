@@ -71,6 +71,7 @@ secret has a default, so nothing starts until you set them.
 | `WDW_JOB_TIMEOUT_MINUTES` | worker | `30` | Time limit of one job, clone and analysis (1–1440). |
 | `WDW_MAX_REPO_MB` | worker | `2048` | Largest clone on disk; the clone is stopped beyond it. |
 | `WDW_MIN_FREE_MB` | worker | `1024` | Free space to keep on the data volume; a clone is refused or stopped below it. The worker evicts checkpoints under disk pressure and reserves three times the snapshot size above this floor before writing. |
+| `WDW_COMPONENTS` | worker | empty (off) | Ordered, comma-separated `name=glob` entries. See [component rules](#component-rules). |
 | `WDW_EXCLUDE_PATHS` | worker | empty (default list) | Additional comma-separated gitignore-style globs, e.g. `*.csv,*.pem,data/**`; a value replaces the default list, `none` disables it. Up to 100 patterns and 256 UTF-8 bytes per pattern. See [which files count](accuracy-and-privacy.md#which-files-and-lines-count). |
 | `WDW_BLAME_JOBS` | worker | `4` | Concurrent `git blame` processes per analysis (1–16). |
 | `WDW_ANALYSIS_RETENTION` | web, worker | `7d` | Age limit for published analyses and finished jobs. Whole units (`s`, `m`, `h`, `d`), from `1h` to `365d`, or `never` to disable deletion by age. |
@@ -119,6 +120,30 @@ normalized list to the shared database at startup. If no analysis matches the ne
 branch head, the next analysis request rebuilds it. The normalized patterns are visible in the
 page footer and in `excludePaths` at `<BASE_PATH>/api/health`, including before sign-in.
 Use non-sensitive patterns.
+
+### Component rules
+
+Set `WDW_COMPONENTS` in the worker environment or add this line to the Compose `.env` file.
+
+```dotenv
+WDW_COMPONENTS=Backend=apps/api/**,Backend=packages/server/**,Frontend=apps/web/**,Docs=*.md
+```
+
+Use at most 100 entries. The first equals sign separates a trimmed label (1–64 UTF-16
+code units, no path separators) from a positive, case-sensitive glob (up to 256 UTF-8 bytes).
+Control characters and empty entries are invalid. Commas always separate entries.
+Reserve *Other* for unmatched files and *Others* for folded chart series, regardless of case.
+Repeat a label for several patterns. Matching and escaping follow `WDW_EXCLUDE_PATHS`,
+with `none` treated as a literal file name. Order matters. An empty or unset value disables components.
+
+Upgrade both images together. Migration 0007 adds nullable columns to existing databases.
+Apply rule changes with `docker compose up -d --wait worker`. Reordering or changing rules
+changes the analysis key. Request analysis again to compute missing results. Earlier analyses
+expire under the usual retention policy. The first replay after upgrading from snapshot
+format 1 runs in full. Use non-sensitive labels as they appear in dashboards, saved filters,
+aggregate request URLs and potentially proxy logs. Keep patterns in the worker environment.
+Choose non-sensitive patterns too. The footer and public health endpoint expose a rules
+fingerprint that can confirm a guess of the complete configuration.
 
 ## Images
 
@@ -445,6 +470,7 @@ running build: give them when you report a problem).
 | `required variable SESSION_SECRET is missing a value` (or `WORKER_INTERNAL_SECRET`, `GITLAB_DEFAULT_URL`) from compose | Set it in `.env`. |
 | web exits with `whodidwhat: invalid configuration: …` (exit 78) | The message names the variable: a secret shorter than 32 characters or equal to the other one, an invalid URL, `GITLAB_DEFAULT_URL … is not in GITLAB_ALLOWED_HOSTS`, an `http://` instance without the development flag, a bad flag or number. |
 | web exits with `BASE_PATH must be empty or /segment(/segment)* …` (exit 64) | Use `/whodidwhat`, not `whodidwhat` or `/whodidwhat/`. |
+| worker exits with `worker: WDW_COMPONENTS …` | Check the [entry syntax and limits](#component-rules) or clear the setting. |
 | worker exits with `worker: WDW_EXCLUDE_PATHS …` | Fix the named pattern or list limit. Use `none` for only the built-in exclusions, or an empty value for the default list. |
 | worker exits with `worker: WORKER_INTERNAL_SECRET must be set …` or `… must be an integer from …` | Fix the named variable. |
 | worker unhealthy, `/health` shows `"dataDir": false` | `/data` not writable by `WDW_UID`/`WDW_GID`: see [UID and GID](#uid-and-gid). |

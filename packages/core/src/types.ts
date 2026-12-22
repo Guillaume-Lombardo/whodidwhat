@@ -27,6 +27,7 @@ export interface OwnershipDeltaRow {
   commitIdx: number;
   identityId: number;
   language: string;
+  component?: string;
   excluded: boolean;
   delta: number;
 }
@@ -37,6 +38,7 @@ export interface ChurnDayRow {
   dayUtc: string;
   identityId: number;
   language: string;
+  component?: string;
   excluded: boolean;
   added: number;
   removed: number;
@@ -46,11 +48,13 @@ export interface ChurnDayRow {
 export interface FinalOwnershipRow {
   identityId: number;
   language: string;
+  component?: string;
   excluded: boolean;
   lines: number;
 }
 
 export interface FileClass {
   language: string;
+  component?: string;
   excluded: boolean;
 }

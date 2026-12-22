@@ -20,7 +20,8 @@ import { createBareRepo, createTestCert, handleGit, headSha } from './support/gi
 const SECRET = 'worker-internal-secret-for-tests-0123456789';
 const TOKEN = 'glpat-secret-token-value-0001';
 
-describe('worker internal API', () => {
+describe.each([false, true])('worker internal API (components: %s)', (enabled) => {
+  const logs: string[] = [];
   let dir: string;
   let db: Db;
   let gitServer: HttpsServer;
@@ -39,13 +40,13 @@ describe('worker internal API', () => {
         author: 'Alice',
         email: 'alice@example.com',
         date: '2024-01-01T10:00:00Z',
-        files: { 'src/a.ts': 'a\nb\nc\n' },
+        files: { 'private-marker/a.ts': 'a\nb\nc\n' },
       },
       {
         author: 'Bob',
         email: 'bob@example.com',
         date: '2024-02-01T10:00:00Z',
-        files: { 'src/b.py': 'x\ny\n', 'src/a.ts': 'a\nB\nc\n' },
+        files: { 'src/b.py': 'x\ny\n', 'private-marker/a.ts': 'a\nB\nc\n' },
       },
       {
         author: 'Alice',
@@ -80,7 +81,8 @@ describe('worker internal API', () => {
       minFreeBytes: 0,
       blameJobs: 2,
       caFile: cert.caFile,
-      log: () => undefined,
+      components: enabled ? [{ name: 'Backend', pattern: 'private-marker/**' }] : undefined,
+      log: (line) => logs.push(line),
     });
     await queue.start();
     app = createApp({
@@ -179,6 +181,15 @@ describe('worker internal API', () => {
     const total = db.$client
       .prepare('select sum(delta) n from ownership_delta where analysis_id = ?')
       .get(analysis?.id) as { n: number };
+    expect(db.$client.serialize().includes('private-marker')).toBe(false);
+    expect(JSON.stringify({ logs, row, analysis })).not.toContain('private-marker');
+    for (const table of ['ownership_delta', 'churn_day']) {
+      const labels = db.$client
+        .prepare('select distinct component from ' + table + ' order by component')
+        .pluck()
+        .all();
+      expect(labels).toEqual(enabled ? ['Backend', 'Other'] : [null]);
+    }
     expect(total.n).toBe(6); // a.ts (3) + b.py (2) + README.md (1)
     const people = db.$client
       .prepare('select name from identities where analysis_id = ? order by id')
@@ -198,7 +209,7 @@ describe('worker internal API', () => {
     for (const value of [
       TOKEN,
       SECRET,
-      'src/a.ts',
+      'private-marker/a.ts',
       'README.md',
       '# app',
       'alice@example.com',

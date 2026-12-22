@@ -1,3 +1,4 @@
+import type { Rules } from '../src/rules.js';
 import { expect } from 'vitest';
 import { openRepository } from '../src/analyze.js';
 import {
@@ -32,8 +33,8 @@ export function outputs(c: Collected) {
   return { ...c, stats: { ...c.stats, durationMs: 0 } };
 }
 
-export async function checkCuts(gitDir: string) {
-  const options = { gitDir, branch: 'main' };
+export async function checkCuts(gitDir: string, rules?: Rules) {
+  const options = { gitDir, branch: 'main', rules };
   const complete = capture();
   const full = await collect({ ...options, checkpoint: complete.checkpoint });
   const expected = outputs(await collect(options));

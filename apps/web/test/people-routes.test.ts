@@ -119,7 +119,7 @@ async function cookieFor(token: string, instance = fake.url): Promise<string> {
   return set.slice(0, set.indexOf(';'));
 }
 
-type Person = { name: string; email: string; lines: number };
+type Person = { name: string; email: string; lines: number; language?: string; component?: string };
 
 /** A published analysis whose identities own `lines` each (one commit, one churn day each). */
 function publish(
@@ -167,7 +167,8 @@ function publish(
         analysisId: id,
         commitIdx: i,
         identityId: i,
-        language: 'TypeScript',
+        language: p.language ?? 'TypeScript',
+        component: p.component,
         excluded: false,
         delta: p.lines,
       })
@@ -177,7 +178,8 @@ function publish(
         analysisId: id,
         dayUtc: day,
         identityId: i,
-        language: 'TypeScript',
+        language: p.language ?? 'TypeScript',
+        component: p.component,
         excluded: false,
         added: p.lines,
         removed: 1,
@@ -245,6 +247,21 @@ async function importDoc(
 }
 
 describe('people & teams routes', () => {
+  it.each([false, true])(
+    'counts sparse file classes per identity (components: %s)',
+    async (enabled) => {
+      publish(101, S1, [
+        { ...ALICE, ...(enabled ? { component: 'API' } : {}) },
+        { ...BOB, language: 'Go', ...(enabled ? { component: 'Tools' } : {}) },
+      ]);
+      const { body } = await view(await cookieFor(GOOD));
+      expect(body.identities.map(({ name, lines }) => [name, lines])).toEqual([
+        ['Alice Martin', 30],
+        ['Bob', 10],
+      ]);
+    },
+  );
+
   it('needs a session, and an Origin on every change', async () => {
     expect((await view('wdw_session=garbage')).status).toBe(401);
     const cookie = await cookieFor(GOOD);

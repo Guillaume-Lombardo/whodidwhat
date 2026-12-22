@@ -67,6 +67,7 @@ export default defineConfig({
         WDW_GIT_CA_FILE: caFile,
         WDW_ALLOW_UNPINNED_GIT: '1', // the runner's git; the pinned one runs in the image
         WDW_MIN_FREE_MB: '0',
+        WDW_COMPONENTS: 'Backend=src/**,Interface=web/**,<img src>=scripts/**,Docs=docs/**',
         WDW_EXCLUDE_PATHS: ' *.pem, *.csv, *.csv ',
       },
     },

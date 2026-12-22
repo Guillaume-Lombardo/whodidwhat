@@ -7,7 +7,7 @@ import { isValidBranchName, isValidProjectPath } from '@whodidwhat/core/shared';
  * Hardened clone (PLAN §3). The URL is built from the allowed instance base URL and the project's
  * `path_with_namespace` (never `http_url_to_repo`); HTTPS only; the token reaches git through
  * `GIT_ASKPASS` and environment variables, never through argv, the URL or a file; no credential
- * helper, hooks, redirects, tags, LFS or submodules; stderr is scrubbed before it is logged and
+ * helper, hooks, redirects, tags, LFS or submodules; stderr is scrubbed, kept out of logs and
  * never shown to users.
  */
 
@@ -38,7 +38,7 @@ const MESSAGES: Record<CloneErrorCode, string> = {
 
 export class CloneError extends Error {
   readonly code: CloneErrorCode;
-  /** Scrubbed git stderr, for the worker log only. */
+  /** Scrubbed git stderr, for local diagnosis only. */
   readonly detail: string;
   constructor(code: CloneErrorCode, detail = '') {
     super(MESSAGES[code]);
@@ -265,7 +265,7 @@ function run(
 /**
  * Clones `request.branch` into `<jobDir>/repo.git` and returns the cloned head sha: the analysis
  * runs on exactly that commit. On failure the clone directory is removed and a CloneError with a
- * user-facing message (and a scrubbed detail for the log) is thrown.
+ * user-facing message (and a scrubbed detail) is thrown.
  */
 export async function hardenedClone(
   request: CloneRequest,

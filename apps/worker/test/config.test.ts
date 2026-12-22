@@ -1,4 +1,9 @@
-import { DEFAULT_EXCLUDE_PATHS, parseExcludePaths } from '@whodidwhat/core';
+import {
+  DEFAULT_RULES,
+  rulesHash,
+  DEFAULT_EXCLUDE_PATHS,
+  parseExcludePaths,
+} from '@whodidwhat/core';
 import { describe, expect, it } from 'vitest';
 import { loadWorkerConfig, WorkerConfigError } from '../src/config.js';
 import { childExcludePaths } from '../src/runner.js';
@@ -7,6 +12,40 @@ const SECRET = 'w'.repeat(32);
 const BASE = { WORKER_INTERNAL_SECRET: SECRET, GITLAB_DEFAULT_URL: 'https://gitlab.example.com' };
 
 describe('loadWorkerConfig', () => {
+  it('keeps the previous worker fingerprint unless labels are configured', () => {
+    for (const WDW_COMPONENTS of [undefined, '']) {
+      const { excludePaths, components } = loadWorkerConfig({ ...BASE, WDW_COMPONENTS });
+      expect(components).toBeUndefined();
+      expect(rulesHash({ ...DEFAULT_RULES, excludePaths, components })).toBe(
+        '5bb6f356d9cd10a90cd1d34a8b448cb95303b82a659a72ea8255b0cfd32e12e6',
+      );
+    }
+    const { components } = loadWorkerConfig({
+      ...BASE,
+      WDW_COMPONENTS: 'Web=src/**, Web=pages/**,Py=*.py',
+    });
+    expect(components?.map((c) => c.name)).toEqual(['Web', 'Web', 'Py']);
+  });
+
+  it.each([
+    'missing',
+    '=private-marker',
+    'Other=*',
+    'a/b=*',
+    'a=',
+    'a= !private-marker',
+    'a=#comment',
+    'a=*.ts,',
+    'a=foo\nbar',
+    'x'.repeat(65) + '=*',
+    'a=' + 'x'.repeat(257),
+    Array(101).fill('a=*').join(','),
+  ])('rejects invalid component rules without echoing input', (WDW_COMPONENTS) => {
+    const load = () => loadWorkerConfig({ ...BASE, WDW_COMPONENTS });
+    expect(load).toThrow(WorkerConfigError);
+    expect(load).toThrow(/^WDW_COMPONENTS (?!.*private-marker)/);
+  });
+
   it('reads the defaults', () => {
     expect(loadWorkerConfig(BASE)).toMatchObject({
       dataDir: '/data',

@@ -1,14 +1,19 @@
 import { spawn } from 'node:child_process';
 import { createRequire } from 'node:module';
 import { createInterface } from 'node:readline';
-import { checkpointScope, NO_EXCLUDE_PATHS, type AnalysisRecord } from '@whodidwhat/core';
+import {
+  checkpointScope,
+  NO_EXCLUDE_PATHS,
+  type ComponentRule,
+  type AnalysisRecord,
+} from '@whodidwhat/core';
 import type { AnalysisKey, Store } from './store.js';
 
 /**
  * Runs the replay engine (`wdw-replay`, packages/core) in a child process on the cloned bare
  * repository and streams its NDJSON records into the database. A child process keeps the
  * worker's HTTP API responsive and lets a timeout kill the whole process group (git included).
- * The child receives only PATH, TMPDIR and the configured exclusion patterns.
+ * The child receives only PATH, TMPDIR and the configured classification rules.
  */
 
 const require = createRequire(import.meta.url);
@@ -47,6 +52,7 @@ export interface RunAnalysisOptions {
   /** `path_with_namespace` of the project, stored with the analysis. */
   projectPath?: string;
   blameJobs: number;
+  components?: readonly ComponentRule[];
   excludePaths: readonly string[];
   signal: AbortSignal;
   store: Store;
@@ -112,6 +118,8 @@ async function attempt(
       env: {
         PATH: process.env.PATH ?? '/usr/bin:/bin',
         TMPDIR: opts.tmpDir,
+        WDW_COMPONENTS:
+          opts.components?.map(({ name, pattern }) => `${name}=${pattern}`).join(',') ?? '',
         WDW_EXCLUDE_PATHS: childExcludePaths(opts.excludePaths),
       },
       stdio: ['pipe', 'pipe', 'pipe'],
@@ -128,10 +136,8 @@ async function attempt(
     }
   };
   opts.signal.addEventListener('abort', kill, { once: true });
-  let stderr = '';
-  child.stderr.on('data', (c: Buffer) => {
-    if (stderr.length < 8192) stderr += c.toString('utf8');
-  });
+  // Git diagnostics and malformed records can contain private paths.
+  child.stderr.resume();
   const exited = new Promise<number | null>((resolve, reject) => {
     child.once('error', reject);
     child.once('close', (code) => resolve(code));
@@ -216,6 +222,7 @@ async function attempt(
             commitIdx: record.commitIdx,
             identityId: record.identityId,
             language: record.language,
+            component: record.component,
             excluded: record.excluded,
             delta: record.delta,
           });
@@ -225,6 +232,7 @@ async function attempt(
             dayUtc: record.dayUtc,
             identityId: record.identityId,
             language: record.language,
+            component: record.component,
             excluded: record.excluded,
             added: record.added,
             removed: record.removed,
@@ -244,7 +252,7 @@ async function attempt(
       throw new AnalysisError(
         'analysis_failed',
         'The analysis of the repository failed.',
-        `engine exit ${String(code)}: ${stderr.slice(-2000)}`,
+        `engine exit ${String(code)}`,
       );
     }
     store.progress(opts.jobId, 'publishing', total, total);
@@ -274,10 +282,12 @@ async function attempt(
     )
       throw new AnalysisError('interrupted', 'The replay engine was interrupted.');
     if (err instanceof AnalysisError) throw err;
+    // Only SQLite codes are safe to log. Messages can include repository data.
+    const code = (err as NodeJS.ErrnoException)?.code;
     throw new AnalysisError(
       'analysis_failed',
       'The analysis of the repository failed.',
-      `${(err as Error).message}; engine stderr: ${stderr.slice(-2000)}`,
+      typeof code === 'string' && /^SQLITE_[A-Z_]+$/.test(code) ? code : '',
     );
   } finally {
     opts.signal.removeEventListener('abort', kill);

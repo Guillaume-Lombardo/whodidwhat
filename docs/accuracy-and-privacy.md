@@ -48,7 +48,7 @@ The change is B minus A, divided by A for the relative change (a dash when A is 
 Shares use all filtered lines on each day. Hidden chart series still count and *Of which
 Others* is already included in *Total*. Added and removed lines use the churn rules above,
 after day A through day B inclusive. First-parent commits use the ownership clock over
-that same interval and appear only for a single project without language grouping or filtering.
+that same interval and appear only for a single project without language or component grouping or filtering.
 
 ### Who is "who"
 
@@ -93,6 +93,32 @@ that same interval and appear only for a single project without language groupin
   every page shows its first characters and lists any configured patterns. The patterns are
   also visible before sign-in in `excludePaths` at `<BASE_PATH>/api/health`.
 
+### Components and ownership concentration
+
+The optional [worker rules](deployment.md#component-rules) apply to all projects. The first
+matching label wins, otherwise *Other*. A rename transfers surviving lines to the current
+component, including across exclusions. Churn follows the same destination and deletion
+rules as language. Exact label matches across projects are pooled so one server-wide
+category such as *Backend* can be read across a selection. Use the project filter to isolate
+one repository. *Others* in the chart groups series outside the top N.
+
+The table uses filtered surviving lines at the end of the selected period, before hiding or
+folding any series. People include each ungrouped Git identity as a separate contributor.
+The *Ungrouped* column counts those lines. Multiple identities for the same person can
+therefore make ownership look more dispersed until aliases are configured. Team shares
+use only lines assigned to main teams, rolled up to the displayed level (top level outside
+the team view). *Unassigned* shows how many lines that leaves out, including people with
+no team. Those lines still count in the charts and in the people figures.
+
+- **Top share** is the largest fraction of eligible lines owned by one person or team.
+- **Half** is the minimum number of owners whose combined shares reach at least 50%.
+- **HHI** (Herfindahl–Hirschman index) is the sum of squared shares on a 0–1 scale.
+  Four equal owners give 25%, 2 and 0.25. One owner gives 100%, 1 and 1.
+  A dash means no eligible lines.
+
+These describe authorship of surviving text. Reviews, pairing, experience, availability
+and actual knowledge are outside the calculation. There is no risk threshold or individual rating.
+
 ### What is deliberately not done
 
 - **Whitespace-only changes count** (no `git blame -w`): re-indenting a block makes it yours.
@@ -106,7 +132,7 @@ that same interval and appear only for a single project without language groupin
 ### Versions
 
 - `algoVersion` is the version of the replay rules and of the exact git commands; `rulesHash`
-  identifies the exclusion and language table. Both are part of the key of every analysis and
+  identifies exclusions, languages and ordered component rules. Both are part of the key of every analysis and
   appear in the page footer and at `<BASE_PATH>/api/health`. A new key, including after an
   exclusion change, triggers an analysis on demand when no matching result exists.
 
@@ -125,6 +151,13 @@ choice (local storage).
 | Personal space per GitLab instance and user id, including selection names, project ids, branches, grouping, filters (including group paths and team keys), team level, axis, top count and bucket | SQLite, table `personal_spaces` | Until you remove items or choose *Delete personal space*. Independent of analysis retention, with no undo copy. |
 | Session (GitLab instance, user id, username, display name, avatar URL, token rights, and the token) | Encrypted cookie in the viewer's browser only (`HttpOnly`, `Secure`) | 8 hours, or until sign-out |
 | Logs | Container output (`docker compose logs`) | As configured for your container runtime |
+
+Components are off by default. When enabled, analyses and checkpoints also retain
+administrator-chosen labels and *Other*. The worker never derives labels from directory
+names. Matching paths and component patterns stay out of stored results. Component filters
+can persist in personal spaces and appear in aggregate request URLs and proxy logs.
+Disabling the setting stops new labels. Previously stored data follows the retention
+and deletion rules above.
 
 When a branch advances, the worker can reuse an earlier analysis after a fresh clone.
 The same first-parent history, mailmap, rules and versions must still apply. A mismatch

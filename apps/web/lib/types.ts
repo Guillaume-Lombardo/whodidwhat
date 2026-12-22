@@ -117,7 +117,9 @@ export interface DashboardData {
     commits: number;
   };
   identities: { id: number; name: string; email: string }[];
+  /** Parallel dictionaries indexed by file class. Languages alone when components are off. */
   languages: string[];
+  components?: string[];
   /**
    * Per first-parent commit (index = commit idx): x-axis time (epoch s), short sha, author
    * identity, merge flag (1 = merge).
