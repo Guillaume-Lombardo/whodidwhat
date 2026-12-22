@@ -326,7 +326,7 @@ export class JobQueue {
       const force = request.force === true;
       const ready = !force && store.readyAnalysis(key);
       let inFlight = this.building.get(analysisKey);
-      // An ordinary replay may eventually use checkpoints. Wait for it to leave the key,
+      // An ordinary replay may use checkpoints. Wait for it to leave the key,
       // then start a full replay or join a concurrent full replay of the same cloned sha.
       const waitFor = (result: Promise<number | null>) =>
         Promise.race([
@@ -363,6 +363,7 @@ export class JobQueue {
           excludePaths: this.opts.excludePaths ?? [],
           signal: controller.signal,
           store,
+          log,
         });
         const shared = run.then(
           (id) => id,

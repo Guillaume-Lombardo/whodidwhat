@@ -3,6 +3,7 @@ import { mkdtemp, readFile, rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { promisify } from 'node:util';
+import { compatibility, Recorder, restore, type CheckpointOptions } from './checkpoint.js';
 import { computeChurn } from './churn.js';
 import { EMPTY_TREE, type GitContext } from './git/commands.js';
 import { runGit } from './git/process.js';
@@ -33,6 +34,7 @@ export interface AnalyzeOptions {
   /** Compute churn (default true). */
   churn?: boolean;
   rules?: Rules;
+  checkpoint?: CheckpointOptions;
 }
 
 export type AnalysisRecord =
@@ -139,23 +141,53 @@ export async function* analyze(opts: AnalyzeOptions): AsyncGenerator<AnalysisRec
     const total = Number(
       (await runGit(ctx, ['rev-list', '--first-parent', '--count', ctx.sha])).toString().trim(),
     );
+    const version = await gitVersion();
     yield {
       type: 'analysis',
       algoVersion: ALGO_VERSION,
       rulesHash: rulesHash(rules),
-      gitVersion: await gitVersion(),
+      gitVersion: version,
       branch: opts.branch,
       sha: ctx.sha,
       objectFormat,
       firstParentCommits: total,
     };
-    const identities = new IdentityTable();
+    const checkpoint = opts.checkpoint;
+    // Verification can ask for live file state at any prefix point.
+    const key =
+      checkpoint && !opts.verify && opts.churn !== false
+        ? await compatibility(ctx, checkpoint.scope, version, rulesHash(rules), objectFormat).catch(
+            () => {
+              checkpoint.report('full replay: repository compatibility unavailable');
+              return undefined;
+            },
+          )
+        : undefined;
+    const saved = key && checkpoint ? await restore(ctx, key, checkpoint, total) : undefined;
+    const recorder = key && checkpoint ? new Recorder(key, checkpoint) : undefined;
+    const identities = saved?.identities ?? new IdentityTable();
     const classifier = new Classifier(rules);
-    const replay = new Replay({ ctx, identities, classifier, blameConcurrency: jobs });
+    const replay = new Replay({
+      ctx,
+      identities,
+      classifier,
+      blameConcurrency: jobs,
+      prefix: saved?.prefix,
+    });
     const points = verifyPoints(opts.verify, total);
     let verifiedCommits = 0;
     let verifyFailures = 0;
+    for (const event of saved?.events ?? []) {
+      recorder?.append(event);
+      for (const identity of event.newIdentities) yield { type: 'identity', ...identity };
+      yield { type: 'commit', ...event.commit };
+      for (const row of event.deltas) yield { type: 'ownership_delta', ...row };
+    }
     for await (const event of replay.run()) {
+      recorder?.append(event);
+      if (recorder && replay.stats.commits % 250 === 0 && replay.stats.commits < total) {
+        await recorder.write(replay, identities.list);
+      }
       for (const identity of event.newIdentities) yield { type: 'identity', ...identity };
       yield { type: 'commit', ...event.commit };
       for (const row of event.deltas) yield { type: 'ownership_delta', ...row };
@@ -179,7 +211,13 @@ export async function* analyze(opts: AnalyzeOptions): AsyncGenerator<AnalysisRec
     }
     const churnStats = { commits: 0 };
     if (opts.churn !== false) {
-      const rows = await computeChurn({ ctx, identities, classifier }, churnStats);
+      const rows = await computeChurn(
+        { ctx, identities, classifier, prefix: saved?.churn?.remap() },
+        churnStats,
+      );
+      if (saved?.churn && churnStats.commits !== saved.churn.total)
+        throw new Error('incomplete churn range');
+      await recorder?.write(replay, identities.list, { rows, commits: churnStats.commits });
       for (const identity of identities.drain()) yield { type: 'identity', ...identity };
       for (const row of rows) yield { type: 'churn_day', ...row };
     }

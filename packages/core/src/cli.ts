@@ -34,6 +34,7 @@ async function main(): Promise<number> {
     allowPositionals: true,
     options: {
       branch: { type: 'string' },
+      'checkpoint-scope': { type: 'string' },
       sha: { type: 'string' },
       jobs: { type: 'string' },
       verify: { type: 'boolean' },
@@ -87,6 +88,23 @@ async function main(): Promise<number> {
     churn: !values['no-churn'],
     rules: { ...DEFAULT_RULES, excludePaths },
   };
+  // Private worker protocol. No repository path or credential is sent on stdin.
+  if (values['checkpoint-scope']) {
+    let input = '';
+    process.stdin.setEncoding('utf8');
+    for await (const part of process.stdin) input += String(part);
+    options.checkpoint = {
+      scope: values['checkpoint-scope'],
+      input,
+      report(reason) {
+        out.write(JSON.stringify({ type: 'checkpoint_status', reason }) + '\n');
+      },
+      async save(payload, final) {
+        if (!out.write(JSON.stringify({ type: 'checkpoint', payload, final }) + '\n'))
+          await once(out, 'drain');
+      },
+    };
+  }
   if (values.sha !== undefined) options.sha = values.sha;
   if (verify !== undefined) options.verify = verify;
   for await (const record of analyze(options)) {

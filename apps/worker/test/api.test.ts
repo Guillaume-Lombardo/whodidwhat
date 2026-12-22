@@ -193,6 +193,19 @@ describe('worker internal API', () => {
     expect(await readdir(join(dir, 'clones'))).toEqual([]);
     // The token never reaches the database.
     expect(JSON.stringify(db.$client.prepare('select * from jobs').all())).not.toContain(TOKEN);
+    const snapshot = JSON.stringify(db.$client.prepare('select * from checkpoints').get());
+    expect(snapshot).toBeTruthy();
+    for (const value of [
+      TOKEN,
+      SECRET,
+      'src/a.ts',
+      'README.md',
+      '# app',
+      'alice@example.com',
+      instance,
+    ]) {
+      expect(snapshot).not.toContain(value);
+    }
   });
 
   it('limits even failed refreshes of one branch and returns the rolling retry delay', async () => {

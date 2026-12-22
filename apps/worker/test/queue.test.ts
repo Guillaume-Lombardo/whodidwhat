@@ -565,7 +565,10 @@ describe('store', () => {
       const writer = storage.writer(first);
       writer.identity(0, 'Before', 'a@example.org');
       writer.flush();
-      storage.publish('none', first, 1, 2);
+      // Seed the pre-refresh schema without invoking today's publication transaction.
+      old.$client
+        .prepare("update analyses set state='ready',published_at=2,duration_ms=1 where id=?")
+        .run(first);
       old.$client
         .prepare(
           `insert into jobs (id,instance,project_id,branch,expected_sha,algo_version,

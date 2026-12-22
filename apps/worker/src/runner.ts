@@ -1,7 +1,7 @@
 import { spawn } from 'node:child_process';
 import { createRequire } from 'node:module';
 import { createInterface } from 'node:readline';
-import { NO_EXCLUDE_PATHS, type AnalysisRecord } from '@whodidwhat/core';
+import { checkpointScope, NO_EXCLUDE_PATHS, type AnalysisRecord } from '@whodidwhat/core';
 import type { AnalysisKey, Store } from './store.js';
 
 /**
@@ -37,7 +37,8 @@ export class AnalysisError extends Error {
 
 export interface RunAnalysisOptions {
   jobId: string;
-  /** Always replay from scratch. Any future checkpoint lookup must skip forced jobs. */
+  log?: (line: string) => void;
+  /** Always replay from scratch. */
   force: boolean;
   gitDir: string;
   /** Directory for the engine's temporary files. */
@@ -57,10 +58,48 @@ export interface RunAnalysisOptions {
 export async function runAnalysis(opts: RunAnalysisOptions): Promise<number> {
   const { store, key } = opts;
   const started = Date.now();
+  const scope = checkpointScope(key.instance, key.projectId, key.branch);
+  const report = (reason: string) => opts.log?.(`job ${opts.jobId}: ${reason}`);
+  let input: string | undefined;
+  if (opts.force) report('full replay: forced');
+  else {
+    try {
+      input = store.loadCheckpoint(scope);
+    } catch {
+      report('checkpoint read failed');
+    }
+    if (!input) report('full replay: no checkpoint');
+  }
+  try {
+    return await attempt(opts, scope, input, report, started);
+  } catch (error) {
+    if (
+      !input ||
+      opts.signal.aborted ||
+      !(error instanceof AnalysisError) ||
+      error.code !== 'analysis_failed'
+    )
+      throw error;
+    report('full replay: incremental attempt failed');
+    return attempt(opts, scope, undefined, report, started);
+  }
+}
+
+async function attempt(
+  opts: RunAnalysisOptions,
+  scope: string,
+  input: string | undefined,
+  report: (reason: string) => void,
+  started: number,
+): Promise<number> {
+  const { store, key } = opts;
+  let finalPayload: string | undefined;
   const child = spawn(
     process.execPath,
     [
       CLI_PATH,
+      '--checkpoint-scope',
+      scope,
       opts.gitDir,
       '--branch',
       key.branch,
@@ -75,10 +114,12 @@ export async function runAnalysis(opts: RunAnalysisOptions): Promise<number> {
         TMPDIR: opts.tmpDir,
         WDW_EXCLUDE_PATHS: childExcludePaths(opts.excludePaths),
       },
-      stdio: ['ignore', 'pipe', 'pipe'],
+      stdio: ['pipe', 'pipe', 'pipe'],
       detached: true,
     },
   );
+  child.stdin.on('error', () => undefined); // A child killed before reading can close the pipe.
+  child.stdin.end(input ?? '');
   const kill = () => {
     try {
       if (child.pid !== undefined) process.kill(-child.pid, 'SIGKILL');
@@ -111,8 +152,27 @@ export async function runAnalysis(opts: RunAnalysisOptions): Promise<number> {
     const lines = createInterface({ input: child.stdout, crlfDelay: Infinity });
     for await (const line of lines) {
       if (line === '') continue;
-      const record = JSON.parse(line) as AnalysisRecord;
+      const record = JSON.parse(line) as
+        | AnalysisRecord
+        | { type: 'checkpoint'; payload: string | null; final: boolean }
+        | { type: 'checkpoint_status'; reason: string };
       switch (record.type) {
+        case 'checkpoint_status':
+          report(record.reason);
+          break;
+        case 'checkpoint': {
+          if (record.payload) {
+            if (record.final) finalPayload = record.payload;
+            else
+              try {
+                if (!store.savePartial(scope, opts.jobId, record.payload))
+                  report('checkpoint skipped: storage limit');
+              } catch {
+                report('checkpoint write failed');
+              }
+          }
+          break;
+        }
         case 'analysis':
           if (
             record.sha !== key.sha ||
@@ -189,6 +249,14 @@ export async function runAnalysis(opts: RunAnalysisOptions): Promise<number> {
     }
     store.progress(opts.jobId, 'publishing', total, total);
     writer().flush();
+    if (finalPayload && store.checkpointSpace(Buffer.byteLength(finalPayload))) {
+      try {
+        store.publish(opts.jobId, analysisId, Date.now() - started, Date.now(), finalPayload);
+        return analysisId;
+      } catch {
+        report('retrying publication without checkpoint');
+      }
+    } else if (finalPayload) report('checkpoint skipped: storage limit');
     store.publish(opts.jobId, analysisId, Date.now() - started);
     return analysisId;
   } catch (err) {

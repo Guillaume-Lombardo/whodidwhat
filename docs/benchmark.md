@@ -102,3 +102,35 @@ Resident shared pages can count towards RSS while charged to another cgroup,
 so the container peak can be lower. Run 1's separate oracle pass found zero
 mismatches across 401 text files at each of first-parent indices 0, 1,000
 and 2,000 (63,272, 62,396 and 61,450 lines respectively). Run 2 skipped the oracle.
+
+## Incremental replay (lot 17)
+
+Run `pnpm --silent benchmark --checkpoints` with the full generator. The usual L13
+measurement runs first. The additional samples run in fresh Node processes against
+the same imported repository. They time `analyze()` through consumption of all
+records, including opening the repository, hashing output, recovering saved state
+and writing checkpoints. Each sample has its own peak RSS. The write column
+measures only SQLite WAL upserts into a scratch table. Total time also includes
+encoding, checksums and any intermediate snapshots. Cloning, worker IPC, writing
+ordinary analysis rows and preparing the cuts are outside these samples.
+
+Every run must have the same digest of all output records, including counters
+and omitting only elapsed time. The suffix lengths count first-parent commits.
+Git still reads metadata for the full history to restore identity order. The
+first-parent patch and blame pass and the all-parent churn diff use only the suffix.
+
+On the same four-vCPU host, Git 2.52.1, algorithm 3, generator 1, seed 42, four
+blame slots and 5,201 reachable commits, the first measurement gave the following
+results. A single run includes variation from host load and file caches.
+
+| Sample | Total (ms) | SQLite writes | Write time (ms) | Node peak RSS (KiB) |
+| --- | ---: | ---: | ---: | ---: |
+| Full, disabled | 10,157.93 | 0 | 0 | 246,172 |
+| Full, enabled | 10,884.49 | 9 | 56.43 | 252,264 |
+| 1 commit | 223.57 | 1 | 13.05 | 238,076 |
+| 50 commits | 580.15 | 2 | 12.25 | 237,172 |
+| 500 commits | 3,981.89 | 3 | 35.89 | 237,096 |
+
+The full run took 7.2% longer with checkpoints enabled. The final snapshot was
+1.51 MiB. A separate pinned-Git differential campaign covered seeds 171700–171799
+(`WDW_TEST_SEED=171700 WDW_TEST_HISTORIES=100`) at four cuts per history.

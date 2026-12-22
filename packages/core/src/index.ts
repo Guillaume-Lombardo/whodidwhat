@@ -22,3 +22,4 @@ export {
 export type * from './types.js';
 export { verifyOwnership, type OwnershipMismatch, type VerifyResult } from './verify.js';
 export { ALGO_FINGERPRINTS, ALGO_VERSION, PINNED_GIT_VERSION } from './version.js';
+export { checkpointScope, CHECKPOINT_LIMIT, type CheckpointOptions } from './checkpoint.js';

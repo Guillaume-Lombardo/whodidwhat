@@ -20,6 +20,7 @@ import {
 const { values } = parseArgs({
   options: {
     smoke: { type: 'boolean' },
+    checkpoints: { type: 'boolean' },
     seed: { type: 'string', default: '42' },
     jobs: { type: 'string', default: '4' },
     'limit-seconds': { type: 'string', default: '600' },
@@ -135,6 +136,40 @@ try {
     );
     if (!result.withinBudget) process.exitCode = 1;
 
+    if (values.checkpoints) {
+      assert(!values.smoke, 'Checkpoint measurements require the full history');
+      function sample(sha, mode, source = '', target = 'result') {
+        return JSON.parse(
+          execFileSync(
+            process.execPath,
+            [
+              join(import.meta.dirname, 'checkpoints.mjs'),
+              gitDir,
+              sha,
+              String(jobs),
+              mode,
+              source,
+              target,
+            ],
+            { encoding: 'utf8' },
+          ),
+        );
+      }
+      const baseline = sample(ctx.sha, 'off');
+      result.checkpoints = [baseline, sample(ctx.sha, 'on')];
+      const cuts = [500, 50, 1];
+      let previous = '';
+      for (const cut of cuts) {
+        const sha = execFileSync('git', ['rev-parse', ctx.sha + '~' + cut], {
+          cwd: gitDir,
+          encoding: 'utf8',
+        }).trim();
+        sample(sha, 'prepare', previous, String(cut));
+        previous = String(cut);
+        result.checkpoints.push(sample(ctx.sha, 'suffix-' + cut, previous));
+      }
+      for (const run of result.checkpoints) assert.equal(run.digest, baseline.digest);
+    }
     let verified = 0;
     let mismatches = 0;
     if (points) {

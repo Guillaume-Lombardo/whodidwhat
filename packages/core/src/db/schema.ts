@@ -214,3 +214,20 @@ export const personalSpaces = sqliteTable(
   },
   (t) => [primaryKey({ columns: [t.instance, t.userId] })],
 );
+
+/** One published and one resumable snapshot per branch. Each has exactly one owner. */
+export const checkpoints = sqliteTable(
+  'checkpoints',
+  {
+    scope: text('scope').notNull(),
+    stage: text('stage', { enum: ['partial', 'final'] }).notNull(),
+    jobId: text('job_id').references(() => jobs.id, { onDelete: 'cascade' }),
+    analysisId: integer('analysis_id').references(() => analyses.id, { onDelete: 'cascade' }),
+    payload: text('payload').notNull(),
+  },
+  (t) => [
+    primaryKey({ columns: [t.scope, t.stage] }),
+    index('checkpoints_job').on(t.jobId),
+    index('checkpoints_analysis').on(t.analysisId),
+  ],
+);

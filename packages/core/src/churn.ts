@@ -13,6 +13,8 @@ export interface ChurnOptions {
   ctx: GitContext;
   identities: IdentityTable;
   classifier: Classifier;
+  /** Already remapped to this analysis's identity ids. */
+  prefix?: { sha: string; rows: ChurnDayRow[]; commits: number };
 }
 
 export interface ChurnStats {
@@ -27,9 +29,19 @@ export interface ChurnStats {
  */
 export async function computeChurn(opts: ChurnOptions, stats?: ChurnStats): Promise<ChurnDayRow[]> {
   const { ctx, identities, classifier } = opts;
-  const { child, exited } = streamGit(ctx, churnLogArgs(ctx.sha));
+  const { prefix } = opts;
+  const { child, exited } = streamGit(
+    ctx,
+    churnLogArgs(prefix ? `${prefix.sha}..${ctx.sha}` : ctx.sha),
+  );
   const reader = new ByteReader(child.stdout);
   const days = new Map<string, ChurnDayRow>();
+  if (stats && prefix) stats.commits += prefix.commits;
+  for (const row of prefix?.rows ?? []) {
+    days.set(`${row.dayUtc}\0${String(row.identityId)}\0${row.language}\0${row.excluded ? 1 : 0}`, {
+      ...row,
+    });
+  }
   try {
     for (;;) {
       const header = await readCommitHeader(reader, false);

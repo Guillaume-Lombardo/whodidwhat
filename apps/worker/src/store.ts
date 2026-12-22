@@ -1,5 +1,8 @@
+import { statfsSync } from 'node:fs';
+import { checkpointScope, CHECKPOINT_LIMIT } from '@whodidwhat/core';
 import {
   analyses,
+  checkpoints,
   churnDay,
   commits,
   type Db,
@@ -59,7 +62,54 @@ interface HeadKey {
 }
 
 export class Store {
-  constructor(readonly db: Db) {}
+  constructor(
+    readonly db: Db,
+    private readonly minFreeBytes = 0,
+  ) {}
+
+  /** Allow for both the WAL and database pages, including replacement. */
+  checkpointSpace(bytes = 0): boolean {
+    const file = this.db.$client.name;
+    if (file === ':memory:') return true;
+    try {
+      const fs = statfsSync(file);
+      if (fs.bavail * fs.bsize >= this.minFreeBytes + bytes * 3) return true;
+      this.db.delete(checkpoints).run();
+    } catch {
+      /* Optional cache. */
+    }
+    return false;
+  }
+
+  loadCheckpoint(scope: string): string | undefined {
+    // Limit in SQLite before materialising even a damaged row in the worker.
+    return this.db
+      .select({ payload: checkpoints.payload })
+      .from(checkpoints)
+      .where(
+        and(
+          eq(checkpoints.scope, scope),
+          sql`length(cast(payload as blob)) <= ${CHECKPOINT_LIMIT}`,
+        ),
+      )
+      .orderBy(sql`stage = 'partial' desc`)
+      .limit(1)
+      .get()?.payload;
+  }
+
+  savePartial(scope: string, jobId: string, payload: string): boolean {
+    const size = Buffer.byteLength(payload);
+    if (size > CHECKPOINT_LIMIT || !this.checkpointSpace(size)) return false;
+    this.db
+      .insert(checkpoints)
+      .values({ scope, jobId, stage: 'partial', payload })
+      .onConflictDoUpdate({
+        target: [checkpoints.scope, checkpoints.stage],
+        set: { jobId, payload },
+      })
+      .run();
+    return true;
+  }
 
   /**
    * Worker start: jobs left `queued`/`running` by a previous process become `interrupted`, and
@@ -228,7 +278,13 @@ export class Store {
   }
 
   /** Atomic publication: the analysis becomes visible and its job done, in one transaction. */
-  publish(jobId: string, analysisId: number, durationMs: number, now = Date.now()): void {
+  publish(
+    jobId: string,
+    analysisId: number,
+    durationMs: number,
+    now = Date.now(),
+    payload?: string,
+  ): void {
     this.db.transaction(
       (tx) => {
         const building = tx
@@ -237,6 +293,19 @@ export class Store {
           .where(and(eq(analyses.id, analysisId), eq(analyses.state, 'building')))
           .get();
         if (!building) throw new Error('Missing analysis to publish');
+        const scope = checkpointScope(building.instance, building.projectId, building.branch);
+        // Keep another running job's progress when two heads finish out of order.
+        tx.delete(checkpoints)
+          .where(
+            and(
+              eq(checkpoints.scope, scope),
+              sql`(stage = 'final' or job_id = ${jobId} or job_id not in (select id from jobs where state = 'running'))`,
+            ),
+          )
+          .run();
+        if (payload && Buffer.byteLength(payload) <= CHECKPOINT_LIMIT) {
+          tx.insert(checkpoints).values({ scope, stage: 'final', analysisId, payload }).run();
+        }
         const previous = this.readyAnalysis(building);
         if (previous) tx.delete(analyses).where(eq(analyses.id, previous.id)).run();
         tx.update(analyses)
@@ -301,6 +370,7 @@ export class Store {
    * Orphan cleanup and incremental vacuum also run when deletion by age is disabled.
    */
   purgeExpired(retentionMs: number | null, now = Date.now()): PurgeResult {
+    this.checkpointSpace();
     const { removed, orphans, oldJobs } = this.db.transaction((tx) => {
       let removed = 0;
       let oldJobs = 0;
@@ -315,7 +385,9 @@ export class Store {
           .where(and(notInArray(jobs.state, ['queued', 'running']), lt(jobs.finishedAt, cutoff)))
           .run().changes;
       }
-      let orphans = 0;
+      let orphans = tx.run(sql`delete from checkpoints where
+        (stage='final' and not exists (select 1 from analyses where id=checkpoints.analysis_id))
+        or (stage='partial' and not exists (select 1 from jobs where id=checkpoints.job_id))`).changes;
       for (const table of ANALYSIS_TABLES) {
         orphans += tx.run(
           sql`delete from ${sql.identifier(table)} where analysis_id not in (select id from analyses)`,

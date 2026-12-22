@@ -3,6 +3,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { describe, expect, it } from 'vitest';
 import { FixtureRepo, people } from './fixtures/builder.js';
+import { checkCuts } from './cuts.js';
 import { collect, pinnedGit } from './helpers.js';
 
 function history(root: string, seed: number): FixtureRepo {
@@ -92,6 +93,7 @@ describe.skipIf(!pinnedGit)('differential replay at every first-parent commit', 
       try {
         const gitDir = history(root, seed).bare();
         const c = await collect({ gitDir, branch: 'main', verify: 'all', churn: false });
+        await checkCuts(gitDir);
         expect(c.verify).toHaveLength(c.commits.length);
         expect(c.stats.merges).toBe(2);
         expect(c.verify.filter((v) => v.mismatchCount > 0)).toEqual([]);
