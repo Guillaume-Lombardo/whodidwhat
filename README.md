@@ -36,6 +36,8 @@ pnpm lint && pnpm typecheck && pnpm build && pnpm test
 
 ## Replay engine CLI
 
+Run `pnpm --silent benchmark` to reproduce the [replay benchmark](docs/benchmark.md) with the pinned Git.
+
 `wdw-replay` analyses one branch of a **bare** repository at one commit and streams NDJSON records:
 `analysis` (algoVersion, rulesHash, git version, analysed sha), `identity`, `commit` (one per
 first-parent commit), `ownership_delta`, `verify`, `churn_day`, `final_ownership`, `stats`. The

@@ -19,7 +19,7 @@ Each lot is one pull request. Details and rules: [PLAN.md](PLAN.md).
 - [x] Lot 11 — Analysed projects on the home page, group dashboard links and fuzzy project search.
 - [x] Version 0.3.0.
 - [x] Lot 12 — Git attribution parity and differential tests.
-- [ ] Lot 13 — Reproducible replay benchmark.
+- [x] Lot 13 — Reproducible replay benchmark.
 - [ ] Lot 14 — Shared analytics engine for single and multi-project dashboards.
 - [ ] Lot 15 — Force refresh of an analysis.
 - [ ] Lot 16 — Personal spaces: saved selections, favourites and date comparison.
