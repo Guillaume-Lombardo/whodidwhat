@@ -260,6 +260,7 @@ async function attempt(
     store.publish(opts.jobId, analysisId, Date.now() - started);
     return analysisId;
   } catch (err) {
+    const eof = child.stdout.readableEnded;
     kill();
     await exited.catch(() => undefined);
     if (analysisId !== null) store.discardAnalysis(analysisId);
@@ -267,7 +268,10 @@ async function attempt(
       throw new AnalysisError('timeout', 'The analysis took longer than the time limit.');
     // An external kill may leave a truncated last NDJSON line. Do not mistake
     // our own cleanup after a writer error for an interrupted engine.
-    if (child.signalCode && (err instanceof AnalysisError || err instanceof SyntaxError))
+    if (
+      (child.signalCode === 'SIGKILL' || child.signalCode === 'SIGTERM') &&
+      (err instanceof AnalysisError || (eof && err instanceof SyntaxError))
+    )
       throw new AnalysisError('interrupted', 'The replay engine was interrupted.');
     if (err instanceof AnalysisError) throw err;
     throw new AnalysisError(

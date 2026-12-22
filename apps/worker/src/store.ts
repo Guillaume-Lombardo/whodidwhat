@@ -104,12 +104,18 @@ export class Store {
     )`);
   }
 
-  hasPartial(jobId: string): boolean {
-    return !!this.db
-      .select({ jobId: checkpoints.jobId })
-      .from(checkpoints)
-      .where(and(eq(checkpoints.jobId, jobId), eq(checkpoints.stage, 'partial')))
-      .get();
+  /** A later attempt may replace the failed job's partial before being interrupted.
+   * Match the same head and use the same ordering as lastJob, including timestamp ties. */
+  hasPartialSince(key: HeadKey, jobId: string): boolean {
+    const scope = checkpointScope(key.instance, key.projectId, key.branch);
+    return !!this.db.get(sql`select 1 from checkpoints c
+      join jobs owner on owner.id=c.job_id
+      join jobs failed on failed.id=${jobId}
+      where c.scope=${scope} and c.stage='partial'
+        and owner.instance=failed.instance and owner.project_id=failed.project_id
+        and owner.branch=failed.branch and owner.expected_sha=failed.expected_sha
+        and owner.algo_version=failed.algo_version and owner.rules_hash=failed.rules_hash
+        and (owner.created_at, owner.rowid) >= (failed.created_at, failed.rowid)`);
   }
 
   savePartial(scope: string, jobId: string, payload: string): boolean {

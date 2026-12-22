@@ -222,6 +222,7 @@ describe('durable checkpoints', () => {
     store.savePartial(scope, broken.jobId, 'corrupt');
     store.recover();
     expect(rows(await runAnalysis({ ...job('again'), ...opts }))).toEqual(expected);
+    expect(log).toHaveBeenCalledWith('job again: checkpoint rejected: checksum');
     expect(log).toHaveBeenCalledWith('job again: reused 801 commits');
   }, 30000);
 

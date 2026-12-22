@@ -171,6 +171,7 @@ export async function restore(
   for (const data of candidates) {
     try {
       const result = await recover(ctx, data, total);
+      if (reasons.length) options.report(`checkpoint rejected: ${reasons.join(', ')}`);
       options.report(`reused ${String(result.events.length)} commits`);
       return result;
     } catch (err) {

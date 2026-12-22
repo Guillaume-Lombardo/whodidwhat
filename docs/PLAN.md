@@ -21,9 +21,10 @@ documented and versioned rules, not enterprise-critical. Repos < 10k commits eac
   first-parent flags. Recompute file classes from the restored paths. Verification and
   churn-disabled runs always start at the root. Reject incompatible or damaged data with a
   reason in the worker log. On failure of an incremental attempt discard the building rows
-  and try once from scratch within the original timeout. A signal terminates the attempt
-  without restarting it. A job that saved partial progress can be retried immediately
-  within the usual per-user retry limit.
+  and try once from scratch within the original timeout. SIGKILL and SIGTERM end the attempt
+  without restarting it. A partial checkpoint from the failed job or a later attempt on
+  that head allows an immediate retry within the per-user limit. Only the job running
+  the shared replay can impose a cooldown on the head.
 - Ordinary non-merge patch: added lines → commit author; removed lines → removed from their
   current owner.
 - **Competing renames.** `log -M` uses each deleted source once. Blame follows one destination
