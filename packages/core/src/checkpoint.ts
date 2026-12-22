@@ -9,7 +9,7 @@ import type { ChurnDayRow, Identity } from './types.js';
 import { ALGO_VERSION } from './version.js';
 
 export const CHECKPOINT_LIMIT = 8 * 1024 * 1024;
-const FORMAT = 1;
+const FORMAT = 2;
 
 export interface CheckpointOptions {
   scope: string;

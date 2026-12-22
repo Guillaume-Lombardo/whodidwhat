@@ -662,6 +662,31 @@ describe('aggregated dashboard', () => {
     expect((await aggregated(other, query)).body.data?.totalLines).toBe(27);
   });
 
+  it('keeps labels and concentrations behind each branch grant, even with warm cubes', async () => {
+    setBranchHead(101, 'main', S1);
+    setBranchHead(111, 'main', S2);
+    const now = Date.now();
+    const a = publish(101, 'main', S1, now, 5);
+    const b = publish(111, 'main', S2, now, 7);
+    db.update(ownershipDelta)
+      .set({ component: 'Allowed' })
+      .where(eq(ownershipDelta.analysisId, a))
+      .run();
+    db.update(ownershipDelta)
+      .set({ component: 'Private' })
+      .where(eq(ownershipDelta.analysisId, b))
+      .run();
+    const query = sel('101:main', '111:main') + '&by=component';
+    const warm = await aggregated(await cookieFor(OTHER), query);
+    expect(warm.body.data?.concentration).toHaveLength(2);
+    setProjectAccess(GOOD, 111, false);
+    const result = await aggregated(await cookieFor(GOOD), query);
+    expect(result.body.data?.facets.components).toEqual([
+      { name: 'Allowed', value: 'Allowed', lines: 5 },
+    ]);
+    expect(JSON.stringify(result.body)).not.toContain('Private');
+  });
+
   it('aggregates the granted projects, leaves out and reports the refused and pending ones', async () => {
     const now = Date.now();
     setBranchHead(101, 'main', S1);

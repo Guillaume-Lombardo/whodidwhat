@@ -59,6 +59,33 @@ test.describe('analysis and dashboard', () => {
     await expect(page.getByRole('img', { name: /Stacked area chart/ })).toBeVisible();
     await expect(page.getByRole('img', { name: /Diverging bar chart/ })).toBeVisible();
 
+    const metrics = page.getByTestId('concentration');
+    await expect(metrics).toContainText('Backend');
+    await expect(metrics.locator('img')).toHaveCount(0);
+    for (const endpoint of ['data', 'aggregate']) {
+      const response = await page.request.get(
+        `${BASE}/api/analyses/${endpoint}?p=101:main&by=component`,
+      );
+      expect(response.ok()).toBe(true);
+      const body = await response.text();
+      expect(body).toContain('Backend');
+      expect(body).not.toMatch(/hidden-marker|src\/|routes\.ts/);
+    }
+    const dir = process.env.WDW_SCREENSHOTS_DIR;
+    await page.getByRole('radio', { name: 'Components' }).click();
+    await expect(table).toContainText('<img src>');
+    await expect(table.locator('img')).toHaveCount(0);
+    const chart = page.getByRole('img', { name: /Stacked area chart/ });
+    await chart.locator('canvas').hover({ position: { x: 200, y: 120 } });
+    await expect(chart).toContainText('<img src>');
+    await expect(chart.locator('img')).toHaveCount(0);
+    await page.mouse.move(0, 0);
+    if (dir) {
+      await page.screenshot({ path: join(dir, 'components-light.png'), fullPage: true });
+      await page.getByRole('button', { name: 'Switch to dark theme' }).click();
+      await page.screenshot({ path: join(dir, 'components-dark.png'), fullPage: true });
+      await page.getByRole('button', { name: 'Switch to light theme' }).click();
+    }
     await page.getByRole('radio', { name: 'Languages' }).click();
     for (const language of ['TypeScript', 'Python', 'Markdown'])
       await expect(table.getByText(language, { exact: true })).toBeVisible();

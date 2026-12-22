@@ -1,4 +1,10 @@
-import { ExcludePathsError, parseExcludePaths } from '@whodidwhat/core';
+import {
+  parseComponents,
+  ComponentsError,
+  type ComponentRule,
+  ExcludePathsError,
+  parseExcludePaths,
+} from '@whodidwhat/core';
 import {
   InstanceError,
   loadRetentionConfig,
@@ -29,6 +35,7 @@ export interface WorkerConfig {
   retention: RetentionConfig;
   /** Additional path exclusions, normalized at startup. */
   excludePaths: string[];
+  components?: ComponentRule[];
   /** CA bundle for git over HTTPS (instance behind a private CA); undefined = system CAs. */
   gitCaFile: string | undefined;
   /** Accept a git version other than the pinned one (local development only). */
@@ -76,17 +83,20 @@ export function loadWorkerConfig(env: Record<string, string | undefined>): Worke
   let allowedInstances: string[];
   let retention: RetentionConfig;
   let excludePaths: string[];
+  let components: ComponentRule[] | undefined;
   try {
     // http:// entries parse (development setups share the web configuration) but are never
     // cloned from: clones are HTTPS only.
     const defaultInstance = normalizeInstanceUrl(rawDefault, true);
     allowedInstances = parseAllowlist(env.GITLAB_ALLOWED_HOSTS, defaultInstance, true);
     retention = loadRetentionConfig(env);
+    components = parseComponents(env.WDW_COMPONENTS);
     excludePaths = parseExcludePaths(env.WDW_EXCLUDE_PATHS);
   } catch (err) {
     if (
       err instanceof InstanceError ||
       err instanceof RetentionConfigError ||
+      err instanceof ComponentsError ||
       err instanceof ExcludePathsError
     ) {
       throw new WorkerConfigError(err.message);
@@ -106,6 +116,7 @@ export function loadWorkerConfig(env: Record<string, string | undefined>): Worke
     blameJobs: intVar(env, 'WDW_BLAME_JOBS', 4, 1, 16),
     retention,
     excludePaths,
+    components,
     gitCaFile: caFile === '' ? undefined : caFile,
     allowUnpinnedGit: env.WDW_ALLOW_UNPINNED_GIT === '1',
   };

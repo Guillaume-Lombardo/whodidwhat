@@ -1,3 +1,4 @@
+import { fileClasses } from './aggregate';
 import {
   ALGO_VERSION,
   analyses,
@@ -182,48 +183,45 @@ export function dashboardData(
     .where(eq(commits.analysisId, analysisId))
     .orderBy(commits.idx)
     .all();
-  const languages: string[] = [];
-  const langIndex = new Map<string, number>();
-  const lang = (name: string): number => {
-    let i = langIndex.get(name);
-    if (i === undefined) {
-      i = languages.length;
-      languages.push(name);
-      langIndex.set(name, i);
-    }
-    return i;
-  };
+  const { languages, components, lang } = fileClasses();
   const deltas = db
     .select({
       commitIdx: ownershipDelta.commitIdx,
       identityId: ownershipDelta.identityId,
       language: ownershipDelta.language,
+      component: ownershipDelta.component,
       delta: sql<number>`sum(${ownershipDelta.delta})`,
     })
     .from(ownershipDelta)
     .where(and(eq(ownershipDelta.analysisId, analysisId), eq(ownershipDelta.excluded, false)))
-    .groupBy(ownershipDelta.commitIdx, ownershipDelta.identityId, ownershipDelta.language)
+    .groupBy(
+      ownershipDelta.commitIdx,
+      ownershipDelta.identityId,
+      ownershipDelta.language,
+      ownershipDelta.component,
+    )
     .orderBy(ownershipDelta.commitIdx)
     .all()
     // A zero net delta still marks a pair present, just as in the day-grouped reader.
-    .map((r) => [r.commitIdx, r.identityId, lang(r.language), r.delta]);
+    .map((r) => [r.commitIdx, r.identityId, lang(r.language, r.component), r.delta]);
   const churn = db
     .select({
       day: churnDay.dayUtc,
       identityId: churnDay.identityId,
       language: churnDay.language,
+      component: churnDay.component,
       added: sql<number>`sum(${churnDay.added})`,
       removed: sql<number>`sum(${churnDay.removed})`,
     })
     .from(churnDay)
     .where(and(eq(churnDay.analysisId, analysisId), eq(churnDay.excluded, false)))
-    .groupBy(churnDay.dayUtc, churnDay.identityId, churnDay.language)
+    .groupBy(churnDay.dayUtc, churnDay.identityId, churnDay.language, churnDay.component)
     .orderBy(churnDay.dayUtc)
     .all()
     .map((r) => [
       Date.parse(`${r.day}T00:00:00Z`) / 86_400_000,
       r.identityId,
-      lang(r.language),
+      lang(r.language, r.component),
       r.added,
       r.removed,
     ]);
@@ -235,6 +233,7 @@ export function dashboardData(
   return {
     identities: people,
     languages,
+    ...(components.length ? { components } : {}),
     commits: {
       time: commitRows.map((c) => Math.floor(Date.parse(c.axisDate) / 1000)),
       sha: commitRows.map((c) => c.sha.slice(0, 12)),

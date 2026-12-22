@@ -28,6 +28,7 @@ const analysesRows: {
   projectId: number;
   branch: string;
   sha: string;
+  rulesHash: string;
   createdAt: number;
   projectPath: string;
 }[] = [];
@@ -86,6 +87,7 @@ function seed(): void {
         projectId: 1000 + p,
         branch: 'main',
         sha: p.toString(16).padStart(40, '0'),
+        rulesHash: rulesHash(),
         createdAt: now,
         projectPath: path,
       });

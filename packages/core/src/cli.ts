@@ -3,8 +3,14 @@ import { createWriteStream } from 'node:fs';
 import { once } from 'node:events';
 import { finished } from 'node:stream/promises';
 import { parseArgs } from 'node:util';
-import { analyze, gitVersion, type AnalyzeOptions } from './analyze.js';
-import { DEFAULT_RULES, parseExcludePaths } from './rules.js';
+import { LocalAttributesError, analyze, gitVersion, type AnalyzeOptions } from './analyze.js';
+import {
+  DEFAULT_RULES,
+  parseExcludePaths,
+  parseComponents,
+  ComponentsError,
+  ExcludePathsError,
+} from './rules.js';
 import { PINNED_GIT_VERSION } from './version.js';
 
 const USAGE = `Usage: wdw-replay <bare-repo> --branch <name> [options]
@@ -25,6 +31,8 @@ Options:
 
 WDW_EXCLUDE_PATHS adds comma-separated file exclusion patterns (unset or empty: the
 default list of data, document, office, archive and package files; none: no pattern).
+
+WDW_COMPONENTS enables ordered name=glob rules separated by commas.
 
 Exit code: 0 ok, 1 verification mismatches, 2 usage or analysis error.
 The git version should be ${PINNED_GIT_VERSION} (pinned in the worker image).`;
@@ -66,6 +74,7 @@ async function main(): Promise<number> {
   }
 
   const excludePaths = parseExcludePaths(process.env.WDW_EXCLUDE_PATHS);
+  const components = parseComponents(process.env.WDW_COMPONENTS);
   const version = await gitVersion();
   if (version !== PINNED_GIT_VERSION) {
     process.stderr.write(`warning: git ${version} is not the pinned ${PINNED_GIT_VERSION}\n`);
@@ -86,7 +95,7 @@ async function main(): Promise<number> {
     branch: values.branch,
     jobs,
     churn: !values['no-churn'],
-    rules: { ...DEFAULT_RULES, excludePaths },
+    rules: { ...DEFAULT_RULES, excludePaths, components },
   };
   // Private worker protocol. No repository path or credential is sent on stdin.
   if (values['checkpoint-scope']) {
@@ -109,6 +118,9 @@ async function main(): Promise<number> {
   if (verify !== undefined) options.verify = verify;
   for await (const record of analyze(options)) {
     checkOut();
+    if (record.type === 'verify') {
+      for (const mismatch of record.mismatches) mismatch.path = '[redacted]';
+    }
     if (!out.write(`${JSON.stringify(record)}\n`)) await once(out, 'drain');
     if (record.type === 'verify' && record.mismatchCount > 0) {
       process.stderr.write(
@@ -145,7 +157,16 @@ main().then(
     process.exitCode = code;
   },
   (err: unknown) => {
-    process.stderr.write(`error: ${err instanceof Error ? err.message : String(err)}\n`);
+    // Never relay arbitrary diagnostics from Git or the parser.
+    let reason = 'Replay failed.';
+    if (
+      err instanceof ComponentsError ||
+      err instanceof ExcludePathsError ||
+      err instanceof LocalAttributesError
+    )
+      reason = err.message;
+    else if ((err as NodeJS.ErrnoException)?.code === 'ENOENT') reason = 'ENOENT';
+    process.stderr.write(`error: ${reason}\n`);
     process.exitCode = 2;
   },
 );

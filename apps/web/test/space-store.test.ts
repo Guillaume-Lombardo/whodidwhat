@@ -5,6 +5,7 @@ import { openDatabase, peopleConfigs } from '@whodidwhat/core/db';
 import { migrateDatabase, MIGRATIONS_DIR } from '@whodidwhat/core/db/migrate';
 import { migrate } from 'drizzle-orm/better-sqlite3/migrator';
 import { expect, it } from 'vitest';
+import { dashboardData } from '../lib/analyses';
 import { changeSpace, readSpace } from '../lib/space-store';
 
 const settings = {
@@ -35,7 +36,31 @@ it('upgrades a populated 0004 database and enforces the favourite cap atomically
     db.insert(peopleConfigs)
       .values({ ...owner, revision: 7, data: '{}', updatedAt: 123 })
       .run();
+    db.$client.exec(`
+      insert into analyses(id,instance,project_id,branch,sha,algo_version,rules_hash,state,git_version,first_parent_commits,created_at)
+      values(1,'https://example.org',1,'main','a',3,'5bb6f356d9cd10a90cd1d34a8b448cb95303b82a659a72ea8255b0cfd32e12e6','ready','git',1,0);
+      insert into ownership_delta(analysis_id,commit_idx,identity_id,language,excluded,delta) values(1,0,0,'Go',0,2);
+      insert into churn_day(analysis_id,day_utc,identity_id,language,excluded,added,removed) values(1,'1970-01-01',0,'Go',0,2,1);
+    `);
+    const previous = () =>
+      ['analyses', 'ownership_delta', 'churn_day'].map((t) =>
+        db.$client.prepare('select * from ' + t).get(),
+      );
+    const before = previous();
     migrateDatabase(db);
+    expect(previous()).toEqual([
+      before[0],
+      { ...(before[1] as object), component: null },
+      { ...(before[2] as object), component: null },
+    ]);
+    expect(dashboardData(db, 1)).toEqual({
+      identities: [],
+      languages: ['Go'],
+      commits: { time: [], sha: [], author: [], merge: [] },
+      deltas: [[0, 0, 0, 2]],
+      churn: [[0, 0, 0, 2, 1]],
+      excludedLines: 0,
+    });
     expect(db.select().from(peopleConfigs).get()).toMatchObject({
       ...owner,
       revision: 7,

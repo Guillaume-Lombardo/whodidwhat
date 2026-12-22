@@ -6,6 +6,7 @@ import { migrateDatabase } from '@whodidwhat/core/db/migrate';
 import { describe, expect, it, vi } from 'vitest';
 import {
   aggregate,
+  buildCube,
   comparisonDates,
   type AggregateOptions,
   MAX_BUCKETS,
@@ -58,16 +59,7 @@ function cube(
   const churnPerson = Int32Array.from(churn, (r) => person(r.who));
   const churnLang = Int32Array.from(churn, (r) => idx(languages, r.lang ?? 'Go'));
   const order = own.map((_, i) => i).sort((x, y) => (own[x]?.day ?? 0) - (own[y]?.day ?? 0));
-  const width = languages.length;
-  const head = new Float64Array(people.length * width);
-  const present = new Uint8Array(people.length * width);
-  own.forEach((r, i) => {
-    const at = (ownPerson[i] ?? 0) * width + (ownLang[i] ?? 0);
-    head[at] = (head[at] ?? 0) + r.delta;
-    present[(ownPerson[i] ?? 0) * width + (ownLang[i] ?? 0)] = 1;
-  });
-  churn.forEach((_, i) => (present[(churnPerson[i] ?? 0) * width + (churnLang[i] ?? 0)] = 1));
-  return {
+  return buildCube({
     analysisId: projectId,
     projectId,
     branch: 'main',
@@ -77,8 +69,6 @@ function cube(
     lastDay: bounds ? D0 + bounds[1] : days.length ? D0 + Math.max(...days) : null,
     people,
     languages,
-    head,
-    present,
     own: {
       day: Int32Array.from(order, (i) => D0 + (own[i]?.day ?? 0)),
       person: Int32Array.from(order, (i) => ownPerson[i] ?? 0),
@@ -93,7 +83,7 @@ function cube(
       removed: Float64Array.from(churn, (r) => r.removed),
     },
     excludedLines: 0,
-  };
+  });
 }
 
 const opts = (over: Partial<AggregateOptions> = {}): AggregateOptions => ({
@@ -383,6 +373,7 @@ describe('cube cache', () => {
         projectId: 7,
         branch: 'main',
         sha: 'a'.repeat(40),
+        rulesHash: rulesHash(),
         createdAt: now,
         projectPath: 'g/p',
       };
@@ -390,6 +381,7 @@ describe('cube cache', () => {
       const retention = { analysisRetentionMs: 3_600_000, purgeIntervalMs: 10_000 };
       const first = cachedCube(db, row, retention, now);
       expect(cachedCube(db, row, retention, now)).toBe(first);
+      expect(cachedCube(db, { ...row, rulesHash: 'changed' }, retention, now)).not.toBe(first);
       // Same id, another analysis (a replaced database file): read again.
       const other = cachedCube(db, { ...row, sha: 'b'.repeat(40) }, retention, now);
       expect(other).not.toBe(first);

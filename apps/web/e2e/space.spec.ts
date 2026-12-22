@@ -133,10 +133,17 @@ test('private selections, favourite branches and shareable UTC comparisons', asy
   await page.goto(BASE + '/dashboard?p=101:main&p=111');
   await page.getByRole('radio', { name: 'Projects' }).click();
   await expect(page.getByTestId('summary')).toContainText('platform/api');
+  await page.getByRole('radio', { name: 'Components' }).click();
+  await button('Components').click();
+  await page.getByRole('checkbox', { name: 'Backend' }).click();
+  await button('Apply').click();
+  await expect(page.getByTestId('summary')).toContainText('Backend');
   await save('One explicit branch');
   await page.goto(BASE);
   await link('One explicit branch').click();
-  await expect(page.getByRole('radio', { name: 'Projects' })).toHaveAttribute(
+  await expect(button('Components (1)')).toBeVisible();
+  await expect(page.getByTestId('concentration').locator('tbody tr')).toHaveCount(1);
+  await expect(page.getByRole('radio', { name: 'Components' })).toHaveAttribute(
     'aria-checked',
     'true',
   );

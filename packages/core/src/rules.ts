@@ -25,6 +25,7 @@ export interface Rules {
   excludedSuffixes: string[];
   /** Additional positive gitignore-style patterns. */
   excludePaths?: readonly string[];
+  components?: readonly ComponentRule[];
 }
 
 export const DEFAULT_RULES: Rules = {
@@ -305,6 +306,53 @@ export class ExcludePathsError extends Error {
   }
 }
 
+export interface ComponentRule {
+  name: string;
+  pattern: string;
+}
+
+export class ComponentsError extends Error {
+  constructor() {
+    super(
+      'WDW_COMPONENTS must contain up to 100 name=positive-glob entries. Use labels of 1–64 characters without path separators. Other and Others are reserved.',
+    );
+  }
+}
+
+/** Order matters. Neither labels nor patterns belong in validation errors. */
+export function parseComponents(raw: string | undefined): ComponentRule[] | undefined {
+  if (!raw) return undefined;
+  const entries = raw.split(',');
+  if (entries.length > 100) throw new ComponentsError();
+  return entries.map((entry) => {
+    const split = entry.indexOf('=');
+    const name = entry.slice(0, split).trim();
+    if (
+      split < 1 ||
+      !name ||
+      name.length > 64 ||
+      /^Others?$/i.test(name) ||
+      /[\\/]/u.test(name) ||
+      /\p{Cc}/u.test(entry)
+    )
+      throw new ComponentsError();
+    const pattern = trimPattern(entry.slice(split + 1));
+    try {
+      // Validate like an exclusion, keeping "none" as a literal glob here.
+      if (!pattern) throw new ComponentsError();
+      parseExcludePaths(pattern);
+      matcher(pattern).ignores('probe');
+    } catch {
+      throw new ComponentsError();
+    }
+    return { name, pattern };
+  });
+}
+
+function matcher(pattern: string) {
+  return ignore({ ignorecase: false }).add(Buffer.from(pattern).toString('latin1'));
+}
+
 function canonicalJson(value: unknown): string {
   if (Array.isArray(value)) return `[${value.map(canonicalJson).join(',')}]`;
   if (value !== null && typeof value === 'object') {
@@ -317,7 +365,8 @@ function canonicalJson(value: unknown): string {
 }
 
 export function rulesHash(rules: Rules = DEFAULT_RULES): string {
-  const { excludePaths = [], ...builtIn } = rules;
+  const { excludePaths = [], components, ...base } = rules;
+  const builtIn = components?.length ? { ...base, components } : base;
   const patterns = normalizeExcludePaths(excludePaths);
   // Keep the existing hash when no additional exclusions are configured.
   const effective = patterns.length > 0 ? { ...builtIn, excludePaths: patterns } : builtIn;
@@ -326,6 +375,7 @@ export function rulesHash(rules: Rules = DEFAULT_RULES): string {
 
 /** Classifies paths (binary strings) into language + excluded, with a per-path cache. */
 export class Classifier {
+  private readonly components;
   private readonly cache = new Map<string, FileClass>();
   private readonly excludedDirs: Set<string>;
   private readonly excludedNames: Set<string>;
@@ -334,6 +384,10 @@ export class Classifier {
   private readonly excludedPaths: ReturnType<typeof ignore> | undefined;
 
   constructor(private readonly rules: Rules = DEFAULT_RULES) {
+    this.components = rules.components?.map(({ name, pattern }) => ({
+      name,
+      glob: matcher(pattern),
+    }));
     this.excludedDirs = new Set(rules.excludedDirectories);
     this.excludedNames = new Set(rules.excludedFilenames);
     this.byFilename = new Map(Object.entries(rules.languageByFilename));
@@ -370,7 +424,10 @@ export class Classifier {
     }
     if (!excluded) excluded = this.rules.excludedSuffixes.some((s) => lower.endsWith(s));
     if (!excluded && this.excludedPaths) excluded = this.excludedPaths.ignores(path);
-    return { language: this.language(name, lower), excluded };
+    const cls: FileClass = { language: this.language(name, lower), excluded };
+    if (this.components?.length)
+      cls.component = this.components.find(({ glob }) => glob.ignores(path))?.name ?? 'Other';
+    return cls;
   }
 
   private language(name: string, lower: string): string {

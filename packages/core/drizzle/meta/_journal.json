@@ -50,6 +50,13 @@
       "when": 1797946584595,
       "tag": "0006_checkpoints",
       "breakpoints": true
+    },
+    {
+      "idx": 7,
+      "version": "6",
+      "when": 1797949908631,
+      "tag": "0007_components",
+      "breakpoints": true
     }
   ]
 }

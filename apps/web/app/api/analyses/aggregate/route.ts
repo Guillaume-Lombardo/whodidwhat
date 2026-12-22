@@ -56,8 +56,8 @@ function teamParam(q: URLSearchParams, name: string): string {
 }
 
 /**
- * `GET ?i=<instance>&p=<id>:<branch>&p=...&by=person|team|identity|language|project|group&top=1..8
- * &bucket=auto|day|week|month&from=YYYY-MM-DD&to=YYYY-MM-DD&lang=..&project=<id>&group=<path>&team=<key>&teamLevel=<key>`:
+ * `GET ?i=<instance>&p=<id>:<branch>&p=...&by=person|team|identity|language|component|project|group&top=1..8
+ * &bucket=auto|day|week|month&from=YYYY-MM-DD&to=YYYY-MM-DD&component=..&lang=..&project=<id>&group=<path>&team=<key>&teamLevel=<key>`:
  * the aggregated dashboard of the selection. Every project passes the access check with the
  * viewer's token first (bounded concurrency, one deadline for all); a refused project is left out
  * of the data and reported in `projects`, never counted silently. People and teams are the
@@ -83,6 +83,7 @@ export function GET(request: Request): Promise<Response> {
     const teamLevel = teamParam(q, 'teamLevel');
     const filters = {
       team,
+      components: setParam(url, 'component'),
       languages: setParam(url, 'lang'),
       groups: setParam(url, 'group'),
       projects: projectValues && new Set([...projectValues].map((v) => positiveInt(v, 'project'))),
@@ -129,7 +130,7 @@ export function GET(request: Request): Promise<Response> {
         if (cubes.length === 0) return { projects, data: null };
         const doc = readPeople(db, { instance: session.instance, userId: session.user.id }).doc;
         const data = aggregate(cubes, {
-          groupBy: by,
+          groupBy: by === 'component' && !cubes.some((c) => c.components) ? 'person' : by,
           compare,
           bucket,
           top,

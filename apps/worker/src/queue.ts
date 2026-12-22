@@ -1,3 +1,4 @@
+import type { ComponentRule } from '@whodidwhat/core';
 import { randomUUID } from 'node:crypto';
 import { mkdir, readdir, rm } from 'node:fs/promises';
 import { join } from 'node:path';
@@ -69,6 +70,7 @@ export interface QueueOptions {
   maxRepoBytes: number;
   minFreeBytes: number;
   blameJobs: number;
+  components?: readonly ComponentRule[];
   excludePaths?: readonly string[];
   caFile?: string | undefined;
   /** Jobs waiting in all (default 50) and queued or running per GitLab user (default 3). */
@@ -112,7 +114,11 @@ export class JobQueue {
   readonly rulesHash: string;
 
   constructor(private readonly opts: QueueOptions) {
-    this.rulesHash = rulesHash({ ...DEFAULT_RULES, excludePaths: opts.excludePaths ?? [] });
+    this.rulesHash = rulesHash({
+      ...DEFAULT_RULES,
+      components: opts.components,
+      excludePaths: opts.excludePaths ?? [],
+    });
   }
 
   /** Empties the clone directory (worker start) and marks leftover jobs interrupted. */
@@ -366,6 +372,7 @@ export class JobQueue {
           key,
           projectPath: request.projectPath,
           blameJobs: this.opts.blameJobs,
+          components: this.opts.components,
           excludePaths: this.opts.excludePaths ?? [],
           signal: controller.signal,
           store,
@@ -399,10 +406,8 @@ export class JobQueue {
           ? err.message
           : 'Unexpected worker error.';
       store.failJob(job.id, code, message);
-      const detail =
-        err instanceof CloneError || err instanceof AnalysisError
-          ? err.detail
-          : (err as Error).name;
+      // Clone diagnostics can contain arbitrary remote output.
+      const detail = err instanceof AnalysisError ? err.detail : '';
       log(`job ${job.id}: failed (${code}) ${detail}`.trim());
     } finally {
       clearTimeout(timer);

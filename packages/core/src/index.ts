@@ -11,6 +11,9 @@ export { IdentityTable } from './identities.js';
 export { Replay, type ReplayCommitEvent, type ReplayStats } from './replay.js';
 export {
   Classifier,
+  ComponentsError,
+  parseComponents,
+  type ComponentRule,
   DEFAULT_EXCLUDE_PATHS,
   DEFAULT_RULES,
   ExcludePathsError,

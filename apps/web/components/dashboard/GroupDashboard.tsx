@@ -38,6 +38,7 @@ import {
   whole,
 } from './common';
 import { SaveView, useSpace } from '../PersonalSpace';
+import { ConcentrationTable } from './ConcentrationTable';
 import { Compare } from './Compare';
 import { EChart } from './EChart';
 import { TeamSelect } from './TeamSelect';
@@ -55,12 +56,14 @@ const GROUP_LABELS: Record<GroupBy, [string, string, string]> = {
   person: ['People', 'person', 'Person'],
   team: ['Teams', 'team', 'Team'],
   identity: ['Identities', 'git identity', 'Identity'],
+  component: ['Components', 'component', 'Component'],
   language: ['Languages', 'language', 'Language'],
   project: ['Projects', 'project', 'Project'],
   group: ['Groups', 'GitLab group', 'Group'],
 };
 
 interface Filters {
+  component?: string[];
   lang: string[];
   project: string[];
   group: string[];
@@ -147,6 +150,10 @@ export function GroupDashboard({
           !data.teams.some((t) => teamKey(t.name) === teamFilter)
         )
           setTeamFilter('');
+        if (data && !data.facets.components) {
+          if (by === 'component') setBy('person');
+          if (filters.component?.length) setFilters(({ component: _, ...rest }) => rest);
+        }
         if (data?.groupBy === 'team') setTeamLevel(data.teamLevel);
         setLoad({ state: 'loaded', view });
       })
@@ -168,7 +175,7 @@ export function GroupDashboard({
     return () => {
       cancelled = true;
     };
-  }, [query, round, teamFilter]);
+  }, [query, round, teamFilter, by, filters.component]);
 
   // Live statuses of the selection: progress of the missing projects, and a new read of the
   // aggregate whenever one more becomes ready.
@@ -559,7 +566,9 @@ function Charts({
   const shownRows = showAll ? rows : rows.slice(0, 15);
   const [, title, column] = GROUP_LABELS[data.groupBy];
   const filtered =
-    !!teamFilter || filters.lang.length + filters.project.length + filters.group.length > 0;
+    !!teamFilter ||
+    !!filters.component?.length ||
+    filters.lang.length + filters.project.length + filters.group.length > 0;
 
   return (
     <div className="space-y-5">
@@ -567,7 +576,9 @@ function Charts({
         <Segmented
           label="Lines by"
           value={by}
-          options={(Object.keys(GROUP_LABELS) as GroupBy[]).map((g) => [g, GROUP_LABELS[g][0]])}
+          options={(Object.keys(GROUP_LABELS) as GroupBy[])
+            .filter((g) => g !== 'component' || data.facets.components)
+            .map((g) => [g, GROUP_LABELS[g][0]])}
           onChange={(v) => {
             setShowAll(false);
             onBy(v);
@@ -602,6 +613,14 @@ function Charts({
           selected={filters.lang}
           onChange={(lang) => onFilters({ ...filters, lang })}
         />
+        {data.facets.components && (
+          <FilterMenu
+            label="Components"
+            facets={data.facets.components}
+            selected={filters.component ?? []}
+            onChange={(component) => onFilters({ ...filters, component })}
+          />
+        )}
         <FilterMenu
           label="Projects"
           facets={data.facets.projects.map((f) => ({ ...f, value: String(f.value) }))}
@@ -729,6 +748,7 @@ function Charts({
         )}
       </Card>
 
+      <ConcentrationTable data={data} />
       <Card>
         <div className="flex flex-wrap items-baseline justify-between gap-3 border-b border-zinc-200 px-4 py-3 dark:border-zinc-800">
           <h2 className="text-sm font-semibold">Summary</h2>

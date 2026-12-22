@@ -5,7 +5,6 @@ export class GitError extends Error {
   constructor(
     message: string,
     readonly exitCode: number | null,
-    readonly stderr: string,
   ) {
     super(message);
     this.name = 'GitError';
@@ -45,34 +44,15 @@ export function spawnGit(
   return spawn(file, argv, { env: gitEnv(ctx), stdio: ['pipe', 'pipe', 'pipe'] });
 }
 
-const STDERR_LIMIT = 4096;
-
-function collectStderr(child: ChildProcessWithoutNullStreams): () => string {
-  let stderr = '';
-  child.stderr.on('data', (chunk: Buffer) => {
-    if (stderr.length < STDERR_LIMIT) stderr += chunk.toString('utf8');
-  });
-  return () => stderr.slice(0, STDERR_LIMIT).trim();
-}
-
 /** Waits for a child to exit; rejects with a GitError on a non-zero exit. */
-export function waitForExit(
-  child: ChildProcessWithoutNullStreams,
-  what: string,
-  stderr: () => string = collectStderr(child),
-): Promise<void> {
+export function waitForExit(child: ChildProcessWithoutNullStreams, what: string): Promise<void> {
+  // Git may quote raw paths in diagnostics.
+  child.stderr.resume();
   return new Promise((resolve, reject) => {
     child.once('error', reject);
     child.once('close', (code, signal) => {
       if (code === 0) resolve();
-      else
-        reject(
-          new GitError(
-            `${what} failed (${signal ?? `exit ${String(code)}`}): ${stderr()}`,
-            code,
-            stderr(),
-          ),
-        );
+      else reject(new GitError(`${what} failed (${signal ?? `exit ${String(code)}`})`, code));
     });
   });
 }
@@ -81,10 +61,9 @@ export function waitForExit(
 export async function runGit(ctx: GitContext, args: string[], path?: string): Promise<Buffer> {
   const child = spawnGit(ctx, args, path);
   child.stdin.end();
-  const stderr = collectStderr(child);
   const chunks: Buffer[] = [];
   child.stdout.on('data', (c: Buffer) => chunks.push(c));
-  await waitForExit(child, `git ${args[0] ?? ''}`, stderr);
+  await waitForExit(child, `git ${args[0] ?? ''}`);
   return Buffer.concat(chunks);
 }
 

@@ -12,6 +12,16 @@ done). Documentation:
   stored and for how long;
 - [docs/PLAN.md](docs/PLAN.md): the design.
 
+## Components
+
+To see which parts of a repository account for surviving lines, set the worker's
+`WDW_COMPONENTS=Backend=apps/api/**,Frontend=apps/web/**` and request a new analysis.
+Leave it empty to keep the default behaviour. The first matching label wins, with
+*Other* for everything else. Equal labels combine across projects. Both dashboards can
+filter, group and compare by component. The concentration table shows how ownership
+is distributed among people and teams. See [definitions and limits](docs/accuracy-and-privacy.md#components-and-ownership-concentration)
+and [configuration](docs/deployment.md#component-rules).
+
 ## Layout
 
 | Path | Content |
@@ -22,7 +32,7 @@ done). Documentation:
 | `compose.yaml` | web + worker from the published images, shared data volume, same UID/GID |
 | `compose.build.yaml` | Overlay building the images locally instead |
 | `deploy/` | Reverse proxy examples under `/whodidwhat` (Caddy, nginx, Traefik) as compose overlays |
-| `.env.example` | Every compose variable, secrets left empty |
+| `.env.example` | Common Compose variables, secrets left empty |
 | `.github/workflows` | `ci.yml` (lint, types, tests, e2e, engine, compose smoke), `images.yml` (multi-arch images to GHCR) |
 | `docs/` | Plan, roadmap, deployment, accuracy and privacy |
 
@@ -371,7 +381,7 @@ notes that matter when deploying:
   connection is used only for the `people_configs` table (by convention in the code, not
   enforced by SQLite).
 - Every page footer and `<BASE_PATH>/api/health` show the build's version and commit, the
-  engine's `algoVersion` and the exclusion rules' `rulesHash`.
+  engine's `algoVersion` and the classification rules' `rulesHash`.
 
 ## Tests
 

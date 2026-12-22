@@ -46,6 +46,7 @@ import {
   whole,
 } from './common';
 import { SaveView, useSpace } from '../PersonalSpace';
+import { ConcentrationTable } from './ConcentrationTable';
 import { Compare } from './Compare';
 import { EChart } from './EChart';
 import { TeamSelect } from './TeamSelect';
@@ -269,7 +270,14 @@ export function Dashboard({
       {status && !data && (
         <PendingCard status={status} launching={launching} onLaunch={() => void launch()} />
       )}
-      {data && <Charts data={data} initialDates={initialDates} query={query} />}
+      {data && (
+        <Charts
+          key={data.components ? 'components' : 'classic'}
+          data={data}
+          initialDates={initialDates}
+          query={query}
+        />
+      )}
     </div>
   );
 }
@@ -339,6 +347,7 @@ const DIM_LABELS: Record<Dimension, [string, string, string, string]> = {
   person: ['People', 'person', 'Person', 'people'],
   team: ['Teams', 'team', 'Team', 'teams'],
   identity: ['Identities', 'git identity', 'Identity', 'identities'],
+  component: ['Components', 'component', 'Component', 'components'],
   language: ['Languages', 'language', 'Language', 'languages'],
 };
 const TOP_CHOICES = [3, 5, 8] as const;
@@ -358,7 +367,10 @@ function Charts({
   const [dates, setDates] = useState(initialDates);
   const theme = useChartTheme();
   const [dim, setDim] = useState<Dimension>(
-    settings?.by === 'team' || settings?.by === 'identity' || settings?.by === 'language'
+    settings?.by === 'team' ||
+      settings?.by === 'identity' ||
+      settings?.by === 'language' ||
+      (data.components && settings?.by === 'component')
       ? settings.by
       : 'person',
   );
@@ -374,6 +386,9 @@ function Charts({
     data.groups.hierarchy.some((t) => teamKey(t.name) === selectedTeam)
       ? selectedTeam
       : '';
+  const [components, setComponents] = useState<string[]>(
+    data.components ? (settings?.filters.component ?? []) : [],
+  );
   const [languages, setLanguages] = useState<string[]>(settings?.filters.lang ?? []);
   const cube = useMemo(() => dashboardCube(data), [data]);
   const [topN, setTopN] = useState<number>(settings?.top ?? 8);
@@ -402,9 +417,13 @@ function Charts({
       axis,
       top: topN,
       bucket: 'auto' as const,
-      filters: { team: teamFilter, ...(languages.length ? { languages: new Set(languages) } : {}) },
+      filters: {
+        team: teamFilter,
+        ...(components.length ? { components: new Set(components) } : {}),
+        ...(languages.length ? { languages: new Set(languages) } : {}),
+      },
     }),
-    [axis, dim, level, data, teamFilter, languages, topN],
+    [axis, dim, level, data, teamFilter, components, languages, topN],
   );
   const result = useMemo(
     () =>
@@ -417,7 +436,7 @@ function Charts({
     [cube, options, period, axis, dates],
   );
   const { totalLines, bucket, commitCount } = result;
-  const countsCommits = dim !== 'language' && commitCount !== undefined;
+  const countsCommits = dim !== 'language' && dim !== 'component' && commitCount !== undefined;
   const series = useMemo(
     () =>
       result.series.map((s, i) => ({ ...s, id: `s${String(i)}`, color: slotColor(theme, s.slot) })),
@@ -528,7 +547,12 @@ function Charts({
             teamFilter,
             axis,
             bucket: 'auto',
-            filters: { lang: languages, project: [], group: [] },
+            filters: {
+              ...(components.length ? { component: components } : {}),
+              lang: languages,
+              project: [],
+              group: [],
+            },
           }}
         />
         <Compare data={result} dates={dates} onChange={setDates} selection={query} />
@@ -537,7 +561,9 @@ function Charts({
         <Segmented
           label="Lines by"
           value={dim}
-          options={(Object.keys(DIM_LABELS) as Dimension[]).map((d) => [d, DIM_LABELS[d][0]])}
+          options={(Object.keys(DIM_LABELS) as Dimension[])
+            .filter((d) => d !== 'component' || data.components)
+            .map((d) => [d, DIM_LABELS[d][0]])}
           onChange={choose(setDim)}
         />
         {dim === 'team' && (
@@ -560,6 +586,14 @@ function Charts({
           selected={languages}
           onChange={choose(setLanguages)}
         />
+        {result.facets.components && (
+          <FilterMenu
+            label="Components"
+            facets={result.facets.components}
+            selected={components}
+            onChange={choose(setComponents)}
+          />
+        )}
         {languages.length > 0 && (
           <Button variant="ghost" onClick={() => choose(setLanguages)([])}>
             Clear languages
@@ -641,7 +675,7 @@ function Charts({
         </div>
         {series.length === 0 ? (
           <p className="py-16 text-center text-sm text-zinc-500">
-            {teamFilter || languages.length
+            {teamFilter || components.length || languages.length
               ? 'No surviving lines match these filters.'
               : 'No surviving lines outside excluded files.'}
           </p>
@@ -689,6 +723,7 @@ function Charts({
         )}
       </Card>
 
+      <ConcentrationTable data={result} />
       <Card>
         <div className="flex items-baseline justify-between gap-3 border-b border-zinc-200 px-4 py-3 dark:border-zinc-800">
           <h2 className="text-sm font-semibold">Summary</h2>
