@@ -322,6 +322,7 @@ export function GroupDashboard({
           bucket={bucket}
           filters={filters}
           period={selectedPeriod}
+          requestedPeriod={period}
           onBy={setBy}
           onTop={setTop}
           onBucket={setBucket}
@@ -487,6 +488,7 @@ function Charts({
   bucket,
   filters,
   period,
+  requestedPeriod,
   onBy,
   onTop,
   onBucket,
@@ -503,6 +505,7 @@ function Charts({
   bucket: BucketChoice;
   filters: Filters;
   period: [number, number] | null;
+  requestedPeriod: [number, number] | null;
   onBy: (v: GroupBy) => void;
   onTop: (v: number) => void;
   onBucket: (v: BucketChoice) => void;
@@ -525,6 +528,8 @@ function Charts({
   const [start, end] = data.period ?? [0, 0];
   const endMs = end + DAY_MS - 1;
   const [from, to] = period ?? timeline ?? [0, 0];
+  // Editing one bound must not commit a temporary filter's limit on the other.
+  const [requestedFrom, requestedTo] = requestedPeriod ?? [from, to];
 
   const choosePeriod = (next: [number, number] | null) => {
     clearTimeout(debounce.current);
@@ -672,14 +677,14 @@ function Charts({
               value={from}
               min={timeline[0]}
               max={to}
-              onChange={(v) => choosePeriod([v, Math.max(v, to)])}
+              onChange={(v) => choosePeriod([v, Math.max(v, requestedTo)])}
             />
             <DateField
               label="To"
               value={to}
               min={from}
               max={timeline[1]}
-              onChange={(v) => choosePeriod([Math.min(from, v), v])}
+              onChange={(v) => choosePeriod([Math.min(requestedFrom, v), v])}
             />
             <span data-testid="period">
               {dateFmt.format(start)} – {dateFmt.format(end)}

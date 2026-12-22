@@ -192,13 +192,17 @@ test.describe('combined dashboard', () => {
     );
     // The shorter project limits the controls without discarding the original request.
     await expect(to).toHaveValue('2024-02-07');
-    await page.getByRole('button', { name: 'Clear filters' }).click();
-    await expect(period).toHaveText('Jan 8, 2024 – Oct 30, 2024');
+    await overlap(
+      () => page.getByRole('button', { name: 'Clear filters' }).click(),
+      () => from.fill('2024-01-15'),
+      ['2024-01-15', '2024-10-30'],
+    );
+    await expect(period).toHaveText('Jan 15, 2024 – Oct 30, 2024');
 
     await page.route(aggregate, (route) => route.fulfill({ status: 503 }), { times: 1 });
     await to.fill('2024-06-30');
     await page.getByRole('button', { name: 'Try again' }).click();
-    await expect(period).toHaveText('Jan 8, 2024 – Jun 30, 2024');
+    await expect(period).toHaveText('Jan 15, 2024 – Jun 30, 2024');
   });
 
   test('keeps the theme chosen before hydration', async ({ page }) => {
