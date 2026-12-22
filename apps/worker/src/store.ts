@@ -39,10 +39,12 @@ export interface PurgeResult {
   freedPages: number;
 }
 
-// A refresh pins its branch through the clone (the real head may differ from the expected one).
+// Protect only the requested and cloned revisions, not unrelated history of the branch.
 const notRefreshing = sql`not exists (
   select 1 from jobs j where j.instance = analyses.instance and j.project_id = analyses.project_id
-  and j.branch = analyses.branch and j.force = 1 and j.state in ('queued', 'running')
+  and j.branch = analyses.branch and analyses.sha in (j.expected_sha, j.sha)
+  and j.algo_version = analyses.algo_version and j.rules_hash = analyses.rules_hash
+  and j.force = 1 and j.state in ('queued', 'running')
 )`;
 
 const BATCH_ROWS = 2000;

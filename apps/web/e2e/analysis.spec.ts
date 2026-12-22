@@ -185,6 +185,28 @@ test.describe('analysis and dashboard', () => {
       expect(requests).toHaveLength(2);
       for (const body of requests)
         expect(JSON.parse(body)).toMatchObject({ force: true, projectId: 101, branch: 'main' });
+
+      // Simulate a moved head with no published data and a failed refresh. Only the
+      // already open dashboard can retain the previous charts, labelled with their sha.
+      const sha = 'a'.repeat(40);
+      await page.route('**/api/analyses', (route) =>
+        route.fulfill({
+          json: { state: 'queued', sha, phase: 'queued', done: 0, total: 0, startedAt: null },
+        }),
+      );
+      await page.route('**/api/analyses/data?*', (route) =>
+        route.fulfill({
+          json: {
+            status: { state: 'failed', sha, code: 'timeout', message: 'Timed out.' },
+            data: null,
+          },
+        }),
+      );
+      page.once('dialog', (dialog) => dialog.accept());
+      await force.click();
+      await expect(page.getByText('Timed out.', { exact: false })).toBeVisible();
+      await expect(summary).toHaveText(totals, { useInnerText: true });
+      await expect(page.getByText(first.sha.slice(0, 12), { exact: true })).toBeVisible();
     } finally {
       reader.$client.close();
     }

@@ -131,6 +131,7 @@ export const POST = withOriginCheck((request: Request): Promise<Response> =>
         projectPath: project.pathWithNamespace,
         branch,
         expectedSha: granted.headSha,
+        userId: session.user.id,
         username: session.user.username,
         token: session.token,
         ...(force && { force }),

@@ -119,6 +119,7 @@ describe('worker internal API', () => {
     projectPath: 'team/app',
     branch: 'main',
     expectedSha: headSha(source, 'main'),
+    userId: 1,
     username: 'alice',
     token: TOKEN,
   });
@@ -141,6 +142,7 @@ describe('worker internal API', () => {
       { branch: '--upload-pack=x' },
       { expectedSha: 'HEAD' },
       { username: 'a b' },
+      { userId: -1 },
       { projectId: -1 },
       { token: 'short' },
       { force: 'true' },

@@ -557,6 +557,7 @@ describe('POST /api/analyses', () => {
         projectPath: 'platform/api', // path_with_namespace, never http_url_to_repo
         branch: 'main',
         expectedSha: S1,
+        userId: 1,
         username: 'alice',
         token: GOOD,
       },

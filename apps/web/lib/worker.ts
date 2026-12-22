@@ -45,6 +45,7 @@ export interface EnqueueBody {
   projectPath: string;
   branch: string;
   expectedSha: string;
+  userId: number;
   username: string;
   token: string;
   force?: boolean;

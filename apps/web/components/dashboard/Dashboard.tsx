@@ -118,8 +118,15 @@ export function Dashboard({
         lastStatus.current = view.status;
         setLoad((prev) => {
           // A fresh check may have found a new head. Keep the already displayed charts
-          // labelled with their original sha while computing the new one.
-          if (!view.data && isActive(view.status) && prev.state === 'loaded' && prev.view.data)
+          // labelled with their original sha during the refresh and on job failure.
+          if (
+            !view.data &&
+            (isActive(view.status) ||
+              view.status.state === 'failed' ||
+              view.status.state === 'interrupted') &&
+            prev.state === 'loaded' &&
+            prev.view.data
+          )
             return { state: 'loaded', view: { ...view, data: prev.view.data } };
           return { state: 'loaded', view };
         });
@@ -229,7 +236,7 @@ export function Dashboard({
           <Progress status={refresh} />
         </Alert>
       ) : refresh && statusMessage(refresh) ? (
-        <Alert>Refresh failed. {statusMessage(refresh)}</Alert>
+        <Alert>Refresh failed. {statusMessage(refresh)} Showing the previous results.</Alert>
       ) : null}
 
       {load.state === 'loading' && (

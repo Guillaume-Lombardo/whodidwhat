@@ -140,8 +140,8 @@ documented and versioned rules, not enterprise-critical. Repos < 10k commits eac
   building analysis can coexist with one ready analysis. The worker deletes the matching ready
   row and its children, promotes the new row and finishes the job in a single transaction.
   WAL readers keep their snapshot. The new autoincrement id selects a new cube and the new
-  publication time triggers a combined dashboard read. Both purge passes skip a branch during
-  a queued or running refresh, including while its cloned sha is unknown. Normal retention
+  publication time triggers a combined dashboard read. Both purge passes protect only the expected and
+  cloned revisions of a queued or running refresh under the matching algorithm and rules. Normal retention
   resumes after completion, expiry, failure or recovery.
 
 ## 3. Security
@@ -166,9 +166,9 @@ documented and versioned rules, not enterprise-critical. Repos < 10k commits eac
 - **Web → worker:** compose-internal network (worker port never published),
   `WORKER_INTERNAL_SECRET` (≥ 32 characters, mandatory for the worker, compared in constant time)
   as a Bearer token on `POST /jobs` (instance from the allowlist, project id and path, branch,
-  expected sha, username, token) and `POST /heads` (head seen by an access check, starts the
-  15-min expiry of other analyses); token in request body, in memory for the clone only, wiped
-  after.
+  expected sha, numeric user id, username, token, optional force flag) and `POST /heads`
+  (head seen by an access check, starts the 15-min expiry of other analyses). The token travels
+  in the request body and stays in memory only until the clone ends.
 - **Clone hygiene:** `git clone --bare --single-branch --branch <b> --no-tags`, no LFS, no submodules;
   auth via `GIT_ASKPASS` env; `credential.helper=`, `GIT_TERMINAL_PROMPT=0`,
   `core.hooksPath=/dev/null`; `protocol.allow=never` except https, no system/global config, empty
@@ -182,8 +182,8 @@ documented and versioned rules, not enterprise-critical. Repos < 10k commits eac
 - **Force refresh.** A same-origin `POST /api/analyses` with `force: true` names a single project
   and branch. The web app checks the session instance, reads branch access and head without
   the cache and resolves the project path from GitLab. The flag bypasses the permanent failure
-  cooldown. Queue and retry caps still apply. The worker also allows each GitLab user on an
-  instance 10 forced jobs per rolling hour, at most 3 on one project branch across all heads.
+  cooldown. Queue and retry caps still apply. The worker also allows each GitLab user (instance
+  and numeric id) 10 forced jobs per rolling hour, at most 3 on one project branch across all heads.
   Deduplicated requests do not consume additional slots. The worker keeps these counters in
   memory and returns HTTP 429 with `Retry-After` in seconds when full.
 - **Access check on every read** of an analysis, status or progress:

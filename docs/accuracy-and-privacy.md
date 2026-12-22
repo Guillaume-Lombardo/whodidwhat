@@ -114,9 +114,9 @@ choice (local storage).
 | Logs | Container output (`docker compose logs`) | As configured for your container runtime |
 
 A confirmed *Force refresh* checks your access again, clones the current branch and rebuilds
-its results. During a queued or running refresh, deletion of that branch's analyses is deferred
-until a later purge pass. A successful replacement immediately removes the old analysis of the
-same commit and rules. Failure leaves it subject to the usual retention. Jobs record whether
+its results. During a queued or running refresh, deletion of the matching results for
+the requested and cloned commits is deferred until a later purge pass. A successful
+replacement immediately removes the old analysis of the same commit and rules. Failure leaves it subject to the usual retention. Jobs record whether
 a refresh was forced. The worker keeps per-user refresh limits in memory.
 
 The footer shows the effective retention. The age-based purge runs on worker startup and then

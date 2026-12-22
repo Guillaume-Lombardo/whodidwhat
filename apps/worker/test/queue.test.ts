@@ -38,6 +38,7 @@ function request(over: Partial<JobRequest> = {}): JobRequest {
     projectPath: 'team/app',
     branch: 'main',
     expectedSha: SHA_A,
+    userId: 1,
     username: 'alice',
     token: 'glpat-secret-token-value-0001',
     ...over,
@@ -114,7 +115,9 @@ describe('job queue', () => {
     const first = q.enqueue(request());
     expect(q.enqueue(request())).toMatchObject({ jobId: first.jobId, deduplicated: true });
     // Another user never joins Alice's clone (her token may be refused where Bob's works)...
-    const bob = q.enqueue(request({ token: 'glpat-another-users-token-02', username: 'bob' }));
+    const bob = q.enqueue(
+      request({ token: 'glpat-another-users-token-02', userId: 2, username: 'bob' }),
+    );
     expect(bob).toMatchObject({ deduplicated: false });
     expect(bob.jobId).not.toBe(first.jobId);
     const other = q.enqueue(request({ branch: 'dev', expectedSha: SHA_B }));
@@ -146,7 +149,9 @@ describe('job queue', () => {
     await q.whenIdle();
     expect(jobRow(first.jobId)).toMatchObject({ state: 'failed', errorCode: 'repo_too_large' });
     // Same head, any user: the failure is returned, nothing is cloned or recorded.
-    const again = q.enqueue(request({ username: 'bob', token: 'glpat-another-users-token-02' }));
+    const again = q.enqueue(
+      request({ userId: 2, username: 'bob', token: 'glpat-another-users-token-02' }),
+    );
     expect(again).toMatchObject({ jobId: first.jobId, state: 'failed' });
     expect(clones).toBe(1);
     expect(store.count('jobs')).toBe(1);
@@ -167,7 +172,7 @@ describe('job queue', () => {
         updatedAt: late,
       })
       .run();
-    expect(q.enqueue(request({ username: 'carol' }))).toMatchObject({
+    expect(q.enqueue(request({ userId: 3, username: 'carol' }))).toMatchObject({
       jobId: first.jobId,
       state: 'failed',
     });
@@ -188,7 +193,7 @@ describe('job queue', () => {
       expect.objectContaining({ scope: 'retries' }) as Error,
     );
     // Bob has his own retry budget.
-    q.enqueue(request({ username: 'bob', token: 'glpat-another-users-token-02' }));
+    q.enqueue(request({ userId: 2, username: 'bob', token: 'glpat-another-users-token-02' }));
     await q.whenIdle();
     expect(clones).toBe(4);
   });
@@ -231,9 +236,9 @@ describe('job queue', () => {
     expect(() => q.enqueue(request({ expectedSha: sha(3) }))).toThrow(QueueFull);
     expect(q.enqueue(request({ expectedSha: sha(2) })).deduplicated).toBe(true);
     await Promise.resolve(); // the first job starts: one job waits
-    q.enqueue(request({ expectedSha: sha(4), username: 'bob' }));
+    q.enqueue(request({ expectedSha: sha(4), userId: 2, username: 'bob' }));
     // Two jobs wait: the queue is full for everyone.
-    expect(() => q.enqueue(request({ expectedSha: sha(5), username: 'carol' }))).toThrow(
+    expect(() => q.enqueue(request({ expectedSha: sha(5), userId: 3, username: 'carol' }))).toThrow(
       expect.objectContaining({ scope: 'queue' }) as Error,
     );
     release.open();
@@ -298,7 +303,7 @@ describe('job queue', () => {
     const req = request({ force: true });
     const first = q.enqueue(req);
     expect(q.enqueue(request({ force: true })).jobId).toBe(first.jobId);
-    const other = q.enqueue(request({ force: true, username: 'bob' }));
+    const other = q.enqueue(request({ force: true, userId: 2, username: 'bob' }));
     await Promise.resolve();
     await Promise.resolve();
     const duplicate = q.enqueue(request({ force: true }));
@@ -337,7 +342,7 @@ describe('job queue', () => {
       });
       q.enqueue(request({ force }));
       await entered.promise;
-      const next = q.enqueue(request({ force: !force, username: 'bob' }));
+      const next = q.enqueue(request({ force: !force, userId: 2, username: 'bob' }));
       await Promise.resolve();
       release.open();
       await q.whenIdle();
@@ -358,14 +363,14 @@ describe('job queue', () => {
       expect(result.state).toBe('queued');
       await q.whenIdle();
       if (i === 2)
-        expect(() => q.enqueue(request({ force: true, expectedSha: SHA_B }))).toThrow(
-          expect.objectContaining({ scope: 'branch' }) as Error,
-        );
+        expect(() =>
+          q.enqueue(request({ force: true, expectedSha: SHA_B, username: 'renamed' })),
+        ).toThrow(expect.objectContaining({ scope: 'branch' }) as Error);
     }
     expect(() => q.enqueue(request({ force: true, branch: 'dev' }))).toThrow(
       expect.objectContaining({ scope: 'refresh' }) as Error,
     );
-    expect(q.enqueue(request({ force: true, username: 'bob' })).state).toBe('queued');
+    expect(q.enqueue(request({ force: true, userId: 2, username: 'bob' })).state).toBe('queued');
   });
 
   it.each(['clone_denied', 'timeout', 'analysis_failed'])(
@@ -572,8 +577,11 @@ describe('store', () => {
       migrateDatabase(old);
       expect(old.select().from(jobs).get()).toMatchObject({ force: false, analysisId: first });
       storage.createJob({ id: 'refresh', ...key(SHA_A), expectedSha: SHA_A, force: true });
+      const older = storage.beginAnalysis(key('c'.repeat(40)), meta, 1);
+      storage.publish('none', older, 1, 2);
       storage.observeHead(key(SHA_B), 3);
-      expect(storage.sweep(SUPERSEDED_TTL_MS + 4)).toBe(0);
+      expect(storage.sweep(SUPERSEDED_TTL_MS + 4)).toBe(1);
+      expect(storage.readyAnalysis(key(SHA_A))?.id).toBe(first);
       storage.startJob('refresh');
       const second = storage.beginAnalysis(key(SHA_A), meta);
       const next = storage.writer(second);

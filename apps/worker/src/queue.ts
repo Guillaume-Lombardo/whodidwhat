@@ -13,6 +13,7 @@ import type { AnalysisKey, Store } from './store.js';
 
 export interface JobRequest extends CloneRequest {
   projectId: number;
+  userId: number;
   force?: boolean;
   /** Branch head seen by the requester: used to deduplicate before cloning. */
   expectedSha: string;
@@ -87,7 +88,7 @@ export interface QueueOptions {
 interface Job {
   id: string;
   key: string;
-  /** Instance and username of the requester (kept after the token is dropped). */
+  /** Instance and numeric id of the requester (kept after the token is dropped). */
   user: string;
   request: JobRequest | null;
   state: 'queued' | 'running';
@@ -130,7 +131,7 @@ export class JobQueue {
   private dedupKey(r: JobRequest, force: boolean): string {
     return JSON.stringify([
       r.instance,
-      r.username,
+      r.userId,
       force,
       r.projectId,
       r.branch,
@@ -175,7 +176,7 @@ export class JobQueue {
     }
     const last = store.lastJob(base);
     const retry = last?.state === 'failed' || last?.state === 'interrupted';
-    const user = JSON.stringify([request.instance, request.username]);
+    const user = JSON.stringify([request.instance, request.userId]);
     let mine = 0;
     for (const j of this.byKey.values()) if (j.user === user) mine++;
     if (mine >= (this.opts.maxActivePerUser ?? 3)) throw new QueueFull('user');

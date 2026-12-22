@@ -275,6 +275,9 @@ docker compose up -d --wait
 
 - Back up first: the worker migrates the database when it starts (forward only), before web
   starts. Read the release notes for anything else.
+- Upgrade web and worker together. The refresh migration adds a job flag and the internal
+  job request now requires the numeric GitLab user id. Allow room for the temporary clone
+  and both sets of analysis rows while a refresh runs.
 - Sessions survive an upgrade (same `SESSION_SECRET`); running analyses are marked *Interrupted*
   and can be started again.
 - When a release changes `algoVersion` or `rulesHash` (shown in the footer), existing analyses
