@@ -7,6 +7,8 @@ import {
 } from '@whodidwhat/core';
 import {
   InstanceError,
+  isValidBranchName,
+  resolveInstance,
   loadRetentionConfig,
   normalizeInstanceUrl,
   parseAllowlist,
@@ -22,6 +24,7 @@ export interface WorkerConfig {
   internalSecret: string;
   /** Normalized base URLs the worker may clone from (same allowlist as the web app). */
   allowedInstances: string[];
+  schedule?: ScheduleTarget[];
   /** Jobs running at the same time (1–2). */
   concurrency: number;
   /** Wall-clock limit of one job (clone + analysis). */
@@ -109,6 +112,7 @@ export function loadWorkerConfig(env: Record<string, string | undefined>): Worke
     port: intVar(env, 'WORKER_PORT', 8080, 1, 65535),
     internalSecret,
     allowedInstances,
+    schedule: parseSchedule(env.WDW_SCHEDULE, allowedInstances),
     concurrency: intVar(env, 'WDW_WORKER_CONCURRENCY', 1, 1, 2),
     jobTimeoutMs: intVar(env, 'WDW_JOB_TIMEOUT_MINUTES', 30, 1, 24 * 60) * 60_000,
     maxRepoBytes: intVar(env, 'WDW_MAX_REPO_MB', 2048, 1, 1024 * 1024) * 1024 * 1024,
@@ -120,4 +124,109 @@ export function loadWorkerConfig(env: Record<string, string | undefined>): Worke
     gitCaFile: caFile === '' ? undefined : caFile,
     allowUnpinnedGit: env.WDW_ALLOW_UNPINNED_GIT === '1',
   };
+}
+
+export interface ScheduleTarget {
+  instance: string;
+  projectId: number;
+  selector: string;
+  intervalMs: number;
+  secret: { file: string } | { env: string };
+}
+
+function parseSchedule(raw: string | undefined, allowed: string[]): ScheduleTarget[] {
+  if (!raw?.trim()) return [];
+  const invalid = new WorkerConfigError(
+    'WDW_SCHEDULE requires an intervalMinutes (15–1440), allowed HTTPS instances, one tokenFile or tokenEnv each and 1–200 distinct project targets.',
+  );
+  function record(value: unknown, fields: string[]): Record<string, unknown> {
+    if (
+      !value ||
+      typeof value !== 'object' ||
+      Array.isArray(value) ||
+      Object.keys(value).some((k) => !fields.includes(k))
+    )
+      throw invalid;
+    return value as Record<string, unknown>;
+  }
+  try {
+    const { intervalMinutes, instances } = record(JSON.parse(raw), [
+      'intervalMinutes',
+      'instances',
+    ]);
+    if (
+      typeof intervalMinutes !== 'number' ||
+      !Number.isInteger(intervalMinutes) ||
+      intervalMinutes < 15 ||
+      intervalMinutes > 1440 ||
+      !Array.isArray(instances)
+    )
+      throw invalid;
+    const seen = new Set<string>();
+    const refs = new Set<string>();
+    const targets: ScheduleTarget[] = [];
+    for (const item of instances) {
+      const { url, tokenFile, tokenEnv, projects } = record(item, [
+        'url',
+        'tokenFile',
+        'tokenEnv',
+        'projects',
+      ]);
+      if (typeof url !== 'string' || !Array.isArray(projects) || !projects.length) throw invalid;
+      const instance = resolveInstance(url, allowed, false);
+      if (seen.has(instance)) throw invalid;
+      seen.add(instance);
+      let secret: ScheduleTarget['secret'];
+      if (
+        typeof tokenFile === 'string' &&
+        /^\/[^\0\r\n]+$/.test(tokenFile) &&
+        tokenEnv === undefined
+      )
+        secret = { file: tokenFile };
+      else if (
+        typeof tokenEnv === 'string' &&
+        /^WDW_SCHEDULE_TOKEN_[A-Z0-9_]+$/.test(tokenEnv) &&
+        tokenFile === undefined
+      )
+        secret = { env: tokenEnv };
+      else throw invalid;
+      const ref = JSON.stringify(secret);
+      if (refs.has(ref)) throw invalid;
+      refs.add(ref);
+      for (const project of projects) {
+        const { id, branch } = record(project, ['id', 'branch']);
+        if (
+          typeof id !== 'number' ||
+          !Number.isSafeInteger(id) ||
+          id < 1 ||
+          (branch !== undefined &&
+            (typeof branch !== 'string' || /\p{Cs}/u.test(branch) || !isValidBranchName(branch)))
+        )
+          throw invalid;
+        const selector = branch ?? '';
+        if (
+          targets.length >= 200 ||
+          targets.some(
+            (t) =>
+              t.instance === instance &&
+              t.projectId === id &&
+              (!selector || !t.selector || t.selector === selector),
+          )
+        )
+          throw invalid;
+        targets.push({
+          instance,
+          projectId: id,
+          selector,
+          intervalMs: intervalMinutes * 60_000,
+          secret,
+        });
+      }
+    }
+    if (!targets.length) throw invalid;
+    return targets;
+  } catch {
+    // JSON parser diagnostics and instance errors may include input.
+    throw invalid;
+  }
 }

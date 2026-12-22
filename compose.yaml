@@ -32,6 +32,7 @@ services:
       WDW_BLAME_JOBS: ${WDW_BLAME_JOBS:-4}
       # Ordered name=glob rules separated by commas. Empty disables components.
       WDW_COMPONENTS: ${WDW_COMPONENTS:-}
+      WDW_SCHEDULE: ${WDW_SCHEDULE:-}
       # Comma-separated gitignore-style file exclusions; empty = default list, none = no extra.
       WDW_EXCLUDE_PATHS: ${WDW_EXCLUDE_PATHS:-}
       # Optional PEM bundle (mounted in the container) for a GitLab behind a private CA.

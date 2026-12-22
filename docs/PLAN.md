@@ -177,6 +177,14 @@ documented and versioned rules, not enterprise-critical. Repos < 10k commits eac
   resumes after completion, expiry, failure or recovery.
 
 ## 3. Security
+- **Scheduled access (lot 19).** Only the worker reads administrator-supplied token
+  references, one per allowed HTTPS instance. Every target reads its credential again,
+  checks project id and validated path, resolves the branch and checks its head without
+  a cache. Cap response bodies and reject redirects, unexpected branches and clone races.
+  Use the private token header for the API and askpass for Git. Never retain the token in
+  job rows, checkpoints, logs or arguments. The internal jobs API accepts only numeric user
+  ids. The single-project dashboard exposes timing, outcome and a fixed error code only
+  after the usual viewer access check. No schedule listing is exposed.
 - **Instance allowlist** `GITLAB_ALLOWED_HOSTS` (hosts or base URLs; default: `GITLAB_DEFAULT_URL`);
   an instance is a normalized base URL (scheme, host, port, optional sub-path), matched exactly;
   HTTPS only (http only with `WDW_ALLOW_HTTP_GITLAB=true`, tests and local development); no HTTP redirects followed
@@ -204,7 +212,7 @@ documented and versioned rules, not enterprise-critical. Repos < 10k commits eac
 - **Clone hygiene:** `git clone --bare --single-branch --branch <b> --no-tags`, no LFS, no submodules;
   auth via `GIT_ASKPASS` env; `credential.helper=`, `GIT_TERMINAL_PROMPT=0`,
   `core.hooksPath=/dev/null`; `protocol.allow=never` except https, no system/global config, empty
-  template, no bundle URIs; stderr scrubbed (raw, URL-encoded, base64 forms); clone dir deleted
+  template, no bundle URIs; stderr discarded after classification into fixed causes, with numeric exit status when available; clone dir deleted
   after analysis and wiped at worker start; job timeout (`WDW_JOB_TIMEOUT_MINUTES`), clone size
   (`WDW_MAX_REPO_MB`) and free-space floor (`WDW_MIN_FREE_MB`) watched during the clone,
   concurrency 1–2 (`WDW_WORKER_CONCURRENCY`), at most 50 jobs waiting and 3 active per GitLab user
@@ -258,6 +266,16 @@ documented and versioned rules, not enterprise-critical. Repos < 10k commits eac
   `SESSION_SECRET`. Every variable: [deployment.md](deployment.md#configuration).
 
 ## 4. Architecture
+- **Scheduler (lot 19).** Migration 0008 distinguishes unattended jobs and records one
+  deadline and outcome per configured target. One worker serializes background checks and
+  gives queued users priority, including the last queue slot. Scheduled and interactive failures
+  have separate cooldowns and retry budgets. Both origins use the same replay and limits, with separate
+  requester keys. User-forced jobs still require full replay. A successful scheduled check
+  protects the matching analysis from age-based purge until the next deadline plus 15 minutes.
+  Same-key replacements inherit protection. Superseded heads still expire.
+  Use elapsed intervals independent of local time, bounded jitter and exponential failure
+  delays up to one day. Recheck wall time at least once a minute when idle, clamp excessive
+  waits after clock rollback and run only one check per overdue target after restart.
 - pnpm monorepo: `apps/web` (Next.js App Router, UI + API/BFF), `apps/worker` (Node/TS: clone +
   analysis, internal HTTP API), `packages/core` (replay engine, types, Drizzle schema).
 - SQLite WAL on a local volume shared by web and worker (`/data/whodidwhat.sqlite`, Drizzle schema
@@ -451,3 +469,7 @@ Lots 7–10 shipped as version 0.2.0.
     Transfer ownership on renames and preserve exclusions. Support both dashboards,
     saved selections and date comparisons. Report largest share, minimum owners covering
     half the lines and sum of squared shares, without inferring personal risk.
+19. **Scheduled refresh.** Optional worker [configuration](deployment.md#scheduled-refresh)
+    checks selected GitLab branches without user sessions (§3–§4). Reuse unchanged heads
+    under matching rules and resume incremental analysis for new heads. Display the outcome
+    and deadlines on the authorised single-project dashboard.

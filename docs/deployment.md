@@ -21,7 +21,7 @@ Two containers share one local volume:
 - **web** (port 3000): the Next.js app. It signs users in with their own GitLab token, calls the
   GitLab API with it, reads the analyses and stores each user's *People & teams*.
 - **worker** (internal port 8080, never published): clones a branch over HTTPS with the
-  requesting user's token, replays its history with a pinned git and writes the analysis.
+  requesting user's token or a configured schedule credential, replays its history with a pinned git and writes the analysis.
 - **`/data`** volume: the SQLite database `whodidwhat.sqlite` (WAL mode) and temporary clones.
 
 Both talk to GitLab from the server's IP. Users need nothing but a browser and a GitLab token.
@@ -71,6 +71,7 @@ secret has a default, so nothing starts until you set them.
 | `WDW_JOB_TIMEOUT_MINUTES` | worker | `30` | Time limit of one job, clone and analysis (1–1440). |
 | `WDW_MAX_REPO_MB` | worker | `2048` | Largest clone on disk; the clone is stopped beyond it. |
 | `WDW_MIN_FREE_MB` | worker | `1024` | Free space to keep on the data volume; a clone is refused or stopped below it. The worker evicts checkpoints under disk pressure and reserves three times the snapshot size above this floor before writing. |
+| `WDW_SCHEDULE` | worker | empty (off) | JSON interval, HTTPS instances, secret references and project branches. See [scheduled refresh](#scheduled-refresh). |
 | `WDW_COMPONENTS` | worker | empty (off) | Ordered, comma-separated `name=glob` entries. See [component rules](#component-rules). |
 | `WDW_EXCLUDE_PATHS` | worker | empty (default list) | Additional comma-separated gitignore-style globs, e.g. `*.csv,*.pem,data/**`; a value replaces the default list, `none` disables it. Up to 100 patterns and 256 UTF-8 bytes per pattern. See [which files count](accuracy-and-privacy.md#which-files-and-lines-count). |
 | `WDW_BLAME_JOBS` | worker | `4` | Concurrent `git blame` processes per analysis (1–16). |
@@ -78,7 +79,7 @@ secret has a default, so nothing starts until you set them.
 | `WDW_PURGE_INTERVAL` | web, worker | `1h` | Time between purge passes after startup, from `10s` to `1d` in the same whole units. Also controls how often the web app evicts cached data for expired or deleted analyses. |
 | `WDW_WORKER_MEM_LIMIT` | compose | `2g` | Memory limit of the worker container (its process count is capped at 256). |
 | `WDW_GIT_CA_FILE` | worker | empty | PEM bundle trusted by git for a GitLab behind a private CA (path inside the container; mount the file). Verification is never disabled. |
-| `NODE_EXTRA_CA_CERTS` | web | empty | Same for the web app's API calls (standard Node.js variable; not in `compose.yaml`: add it with an override, see [private CA](#gitlab-behind-a-private-ca)). |
+| `NODE_EXTRA_CA_CERTS` | web, worker | empty | Same for the web app and scheduled API calls (standard Node.js variable; not in `compose.yaml`: add it with an override, see [private CA](#gitlab-behind-a-private-ca)). |
 | `WDW_ALLOW_HTTP_GITLAB` | web | `false` | Tests and local development only: accept `http://` instances at sign-in. The worker never clones over http. |
 | `WDW_INSECURE_COOKIE` | web | `false` | Local development over plain http only: drops the cookie's `Secure` attribute. |
 | `WDW_DATA_DIR` | web, worker | `/data` | Data directory inside the containers. Leave as is with compose. |
@@ -104,7 +105,7 @@ before opting into indefinite retention.
 The proxy overlays also default `BASE_PATH` to `/whodidwhat` and `WDW_TRUSTED_PROXY_HOPS` to `1`
 (a value in `.env` wins: leave them empty there, or set exactly those).
 
-The secrets are `SESSION_SECRET` and `WORKER_INTERNAL_SECRET`. Keep `.env` readable by its owner
+Protect `SESSION_SECRET`, `WORKER_INTERNAL_SECRET` and any optional schedule credentials. Keep `.env` readable by its owner
 only (`chmod 600 .env`) and out of version control.
 
 Limits that are not settings: sign-in 10 attempts per minute per client and 30 overall;
@@ -144,6 +145,68 @@ format 1 runs in full. Use non-sensitive labels as they appear in dashboards, sa
 aggregate request URLs and potentially proxy logs. Keep patterns in the worker environment.
 Choose non-sensitive patterns too. The footer and public health endpoint expose a rules
 fingerprint that can confirm a guess of the complete configuration.
+
+### Scheduled refresh
+
+Leave `WDW_SCHEDULE` empty to disable all scheduled requests. To analyse selected projects
+without a signed-in user, use **one worker per database** and give only that worker a separate,
+expiring, read-only credential for each allowed HTTPS instance.
+
+1. In GitLab, open the project's or group's **Settings → Access tokens**. Create a dedicated
+   token with the lowest role that can read all selected repositories (normally Reporter),
+   an expiry date and only `read_api` and `read_repository`. Prefer a project token for one
+   project. For several projects, limit the group or service account to those repositories.
+   Avoid reusing a user's token or granting write or administrator rights.
+2. Place the token alone in a regular file outside the repository and data volume. Give
+   the worker UID read access and restrict other access. Mount its directory read-only into
+   the worker alone, for example in `compose.override.yaml` next to `compose.yaml`.
+
+   ```yaml
+   services:
+     worker:
+       volumes:
+         - /srv/whodidwhat-secrets:/run/refresh:ro
+   ```
+
+3. Set the following single line in the Compose `.env` file, replacing the URL and numeric
+   GitLab project ids. Keep credentials out of this JSON.
+
+   ```dotenv
+   WDW_SCHEDULE='{"intervalMinutes":60,"instances":[{"url":"https://gitlab.example.com","tokenFile":"/run/refresh/gitlab","projects":[{"id":42},{"id":73,"branch":"release/2"}]}]}'
+   ```
+
+4. Run `docker compose up -d --wait`. With explicit `-f` arguments, include the override last.
+   Open the branch dashboard with your own account to see the last outcome and next due time.
+   Reload for the latest state. An unresolved default shows project-level status on readable
+   branches. Once resolved, only that branch shows it.
+
+Use whole minutes from 15 to 1440 and at most 200 targets total. Each instance must be
+unique after normalization, including the base path. Use either one entry without a branch
+(follow the current default) or distinct named branches for each project. Assign a separate
+absolute `tokenFile` path to each instance. For rotation, create a replacement with the same
+limited scope, atomically replace the file inside the mounted directory, verify the next check
+and revoke the previous token. A single-file bind mount can keep the old inode. The worker
+reopens the file for every target. As a fallback use `"tokenEnv":"WDW_SCHEDULE_TOKEN_TEAM"`
+instead of `tokenFile`, with a distinct worker-only environment variable starting with
+`WDW_SCHEDULE_TOKEN_` and ending in uppercase letters, digits or underscores. Inject it via
+the service manager or a worker environment override. Environment values are visible to
+container inspectors and changing them requires recreating the worker.
+
+New targets are due on startup. Checks run serially in deadline order, with a random
+1–5 second pause between targets. Allow for queue and replay time. Each check reads project
+metadata and the current branch head under a shared 20-second deadline. Matching results
+skip the clone. User requests take priority over pending scheduled jobs and can reclaim the
+last queue slot. A running job keeps its slot until completion or timeout. After completion,
+the next deadline is one interval away. Each consecutive failure doubles the delay up to
+24 hours. A restart skips missed intervals. An interrupted check retries immediately if
+the target had no prior consecutive failures. Otherwise the interruption counts as another
+failure and increases the delay. Changing the interval makes targets due again while
+preserving existing retention protection until the next check or its original expiry.
+
+Successful checks extend [retention](accuracy-and-privacy.md#privacy-what-is-stored)
+for the current result through the next due time plus 15 minutes. A delayed or failed check
+can let it expire. A later successful check rebuilds any missing result. Removing the target
+and restarting drops this protection and its status.
 
 ## Images
 
@@ -425,7 +488,7 @@ The IP GitLab sees is the server's outbound address (or that of a NAT or proxy i
 
 ### API rate limits
 
-Every API call is made with the viewer's own token from the server's IP, so GitLab's
+Interactive API calls use the viewer's own token from the server's IP, so GitLab's
 *authenticated API rate limit* applies per user, and any per-IP limit applies to all users
 together. whodidwhat keeps the volume low: access checks are cached 5 minutes per user, project
 and branch (refusals too, for *People & teams*), a combined dashboard checks at most 6 projects
@@ -453,6 +516,7 @@ services:
   worker:
     environment:
       WDW_GIT_CA_FILE: /etc/whodidwhat/ca.pem
+      NODE_EXTRA_CA_CERTS: /etc/whodidwhat/ca.pem
     volumes:
       - ./ca.pem:/etc/whodidwhat/ca.pem:ro
 ```
@@ -470,6 +534,7 @@ running build: give them when you report a problem).
 | `required variable SESSION_SECRET is missing a value` (or `WORKER_INTERNAL_SECRET`, `GITLAB_DEFAULT_URL`) from compose | Set it in `.env`. |
 | web exits with `whodidwhat: invalid configuration: …` (exit 78) | The message names the variable: a secret shorter than 32 characters or equal to the other one, an invalid URL, `GITLAB_DEFAULT_URL … is not in GITLAB_ALLOWED_HOSTS`, an `http://` instance without the development flag, a bad flag or number. |
 | web exits with `BASE_PATH must be empty or /segment(/segment)* …` (exit 64) | Use `/whodidwhat`, not `whodidwhat` or `/whodidwhat/`. |
+| worker exits with `worker: WDW_SCHEDULE …` | Check [scheduled refresh](#scheduled-refresh), including the exact allowlist, distinct targets and secret references. |
 | worker exits with `worker: WDW_COMPONENTS …` | Check the [entry syntax and limits](#component-rules) or clear the setting. |
 | worker exits with `worker: WDW_EXCLUDE_PATHS …` | Fix the named pattern or list limit. Use `none` for only the built-in exclusions, or an empty value for the default list. |
 | worker exits with `worker: WORKER_INTERNAL_SECRET must be set …` or `… must be an integer from …` | Fix the named variable. |
@@ -499,6 +564,8 @@ running build: give them when you report a problem).
 | "The repository is larger than the size this server accepts." / "Not enough free disk space …" / "… longer than the time limit." | Raise `WDW_MAX_REPO_MB`, free space (or lower `WDW_MIN_FREE_MB`), raise `WDW_JOB_TIMEOUT_MINUTES`. Such a failure is not retried for 15 minutes. |
 | `429 worker_busy` or `retry_limit` when starting an analysis | 50 jobs waiting at most, 3 per user, 10 retries of failed analyses per user and hour: wait, or raise `WDW_WORKER_CONCURRENCY` to 2 if the server has the CPU and memory. |
 | Analyses disabled (`worker_not_configured`) | `WORKER_INTERNAL_SECRET` is not set for web. |
+| Scheduled refresh failed | Match the one-based target number in worker logs to the projects in configuration order. Check the mounted file and permissions for `token_unavailable`, expiry for `token_rejected`, role and project or branch existence for `access_denied` or `not_found`. For `redirect`, check the base path. For `api_timeout`, `unreachable`, `gitlab_error` or `rate_limited`, check GitLab availability, TLS and limits. A `head_changed` clone is discarded. A `displaced` job gave its slot to a user. Wait for the next check. |
+| `clone_failed` in worker logs | Git exit status appears when available. Check DNS for `cause=dns`, routing or proxy for `connection_failed` or `connection_lost`, CA trust for `tls_certificate`, GitLab for `server_5xx` or `rate_limited`, disk space for `disk_full` and the worker image for `git_missing`. These are hints from Git diagnostics. For `unknown`, check server-side logs. Raw Git output is discarded. |
 | *Interrupted* | The worker restarted (upgrade, out of memory: check `WDW_WORKER_MEM_LIMIT`); start it again. |
 | "GitLab is rate limiting requests; retry later." | See [API rate limits](#api-rate-limits). |
 

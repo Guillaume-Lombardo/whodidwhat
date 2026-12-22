@@ -7,11 +7,12 @@ import { isValidBranchName, isValidProjectPath } from '@whodidwhat/core/shared';
  * Hardened clone (PLAN §3). The URL is built from the allowed instance base URL and the project's
  * `path_with_namespace` (never `http_url_to_repo`); HTTPS only; the token reaches git through
  * `GIT_ASKPASS` and environment variables, never through argv, the URL or a file; no credential
- * helper, hooks, redirects, tags, LFS or submodules; stderr is scrubbed, kept out of logs and
+ * helper, hooks, redirects, tags, LFS or submodules; stderr is classified, kept out of logs and
  * never shown to users.
  */
 
 export type CloneErrorCode =
+  | 'head_changed'
   | 'invalid_request'
   | 'protocol_refused'
   | 'clone_denied'
@@ -24,6 +25,7 @@ export type CloneErrorCode =
   | 'clone_failed';
 
 const MESSAGES: Record<CloneErrorCode, string> = {
+  head_changed: 'The cloned head differs from the checked branch.',
   invalid_request: 'The analysis request is invalid.',
   protocol_refused: 'Repositories are only cloned over HTTPS.',
   clone_denied: 'GitLab refused to let the token download the code (read_repository needed).',
@@ -36,15 +38,43 @@ const MESSAGES: Record<CloneErrorCode, string> = {
   clone_failed: 'The repository could not be cloned.',
 };
 
+/** Remote output is untrusted. Only these literals and a process exit code may reach logs. */
+function cloneCause(stderr: string, spawnCode?: string) {
+  if (spawnCode === 'ENOENT') return 'git_missing';
+  if (spawnCode === 'ENOSPC' || /no space left on device|disk quota exceeded/i.test(stderr))
+    return 'disk_full';
+  if (/could not resolve (host|proxy)|name or service not known/i.test(stderr)) return 'dns';
+  if (
+    /SSL certificate|certificate subject name|server verification failed|certificate (verification|verify) failed|server certificate|unable to get local issuer|error setting certificate/i.test(
+      stderr,
+    )
+  )
+    return 'tls_certificate';
+  if (/returned error: 429|HTTP 429/i.test(stderr)) return 'rate_limited';
+  if (/returned error: 5\d\d|HTTP 5\d\d/i.test(stderr)) return 'server_5xx';
+  if (/failed to connect|couldn't connect|connection refused/i.test(stderr))
+    return 'connection_failed';
+  if (
+    /SSL_ERROR_SYSCALL|connection reset|unexpected disconnect|early EOF|recv failure|timed out|operation too slow|empty reply|connection was terminated/i.test(
+      stderr,
+    )
+  )
+    return 'connection_lost';
+  return 'unknown';
+}
+
 export class CloneError extends Error {
-  readonly code: CloneErrorCode;
-  /** Scrubbed git stderr, for local diagnosis only. */
-  readonly detail: string;
-  constructor(code: CloneErrorCode, detail = '') {
+  readonly diagnostic: string;
+  constructor(
+    readonly code: CloneErrorCode,
+    stderr = '',
+    exit: number | null = null,
+    spawnCode?: string,
+  ) {
     super(MESSAGES[code]);
     this.name = 'CloneError';
-    this.code = code;
-    this.detail = detail;
+    const reason = code === 'clone_failed' ? 'cause=' + cloneCause(stderr, spawnCode) : '';
+    this.diagnostic = Number.isInteger(exit) ? (reason + ' exit=' + String(exit)).trim() : reason;
   }
 }
 
@@ -107,22 +137,6 @@ export function cloneUrl(instance: string, projectPath: string): string {
   if (!isValidProjectPath(projectPath)) throw new CloneError('invalid_request');
   const path = projectPath.split('/').map(encodeURIComponent).join('/');
   return `${instance.replace(/\/+$/, '')}/${path}.git`;
-}
-
-/** Removes the token (raw and encoded forms) and any URL credentials from git output. */
-export function scrub(text: string, secrets: readonly string[]): string {
-  let out = text;
-  for (const secret of secrets) {
-    if (secret.length < 4) continue;
-    const forms = new Set([
-      secret,
-      encodeURIComponent(secret),
-      Buffer.from(secret).toString('base64'),
-      Buffer.from(secret).toString('base64url'),
-    ]);
-    for (const form of forms) out = out.split(form).join('***');
-  }
-  return out.replace(/\/\/[^/@\s]*@/g, '//***@').slice(0, 2000);
 }
 
 /** Environment of git processes: nothing inherited but PATH. */
@@ -265,7 +279,7 @@ function run(
 /**
  * Clones `request.branch` into `<jobDir>/repo.git` and returns the cloned head sha: the analysis
  * runs on exactly that commit. On failure the clone directory is removed and a CloneError with a
- * user-facing message (and a scrubbed detail) is thrown.
+ * user-facing message and a fixed diagnostic is thrown.
  */
 export async function hardenedClone(
   request: CloneRequest,
@@ -276,8 +290,6 @@ export async function hardenedClone(
   }
   const url = cloneUrl(request.instance, request.projectPath);
   const spawn = opts.spawn ?? nodeSpawn;
-  // The `user:token` pair git sends as HTTP Basic (scrubbed in base64 too), then the token alone.
-  const secrets = [`${request.username}:${request.token}`, request.token];
   await mkdir(opts.jobDir, { recursive: true, mode: 0o700 });
   const home = join(opts.jobDir, 'home');
   await mkdir(home, { mode: 0o700 });
@@ -319,7 +331,7 @@ export async function hardenedClone(
     );
   } catch (err) {
     await rm(gitDir, { recursive: true, force: true });
-    throw new CloneError('clone_failed', scrub((err as Error).message, secrets));
+    throw new CloneError('clone_failed', '', null, (err as NodeJS.ErrnoException).code);
   } finally {
     clearInterval(watcher);
     // The token is only needed by the clone: drop the environment that holds it.
@@ -336,7 +348,7 @@ export async function hardenedClone(
     : (limit ?? (result.code === 0 ? null : classify(result.stderr)));
   if (failure !== null) {
     await rm(gitDir, { recursive: true, force: true });
-    throw new CloneError(failure, scrub(result.stderr, secrets));
+    throw new CloneError(failure, result.stderr, result.code);
   }
 
   const head = await run(
@@ -356,7 +368,7 @@ export async function hardenedClone(
   const sha = head.stdout.trim();
   if (head.code !== 0 || !/^(?:[0-9a-f]{40}|[0-9a-f]{64})$/.test(sha)) {
     await rm(gitDir, { recursive: true, force: true });
-    throw new CloneError('clone_failed', scrub(head.stderr, secrets));
+    throw new CloneError('clone_failed', head.stderr, head.code);
   }
   return { gitDir, sha };
 }

@@ -350,6 +350,86 @@ describe('job queue', () => {
   const cloneHead: typeof hardenedClone = (_req, opts) =>
     Promise.resolve({ gitDir: opts.jobDir, sha: SHA_A });
 
+  function background() {
+    const { userId: _id, force: _force, ...rest } = request();
+    return { ...rest, username: 'oauth2', origin: 'schedule' as const };
+  }
+
+  it.each([true, false])(
+    'users overtake pending schedules, even for the same key (force: %s)',
+    async (force) => {
+      const analyse = vi.fn(fakeAnalyse);
+      const clone = vi.fn(cloneHead);
+      const q = makeQueue({ concurrency: 1, clone, analyse });
+      const pending = background();
+      const scheduled = q.enqueueScheduled(pending);
+      const again = q.enqueueScheduled(background());
+      const user = q.enqueue(request({ force }));
+      await q.whenIdle();
+      expect(await scheduled).toBe(await again);
+      expect(await scheduled).not.toBe(user.jobId);
+      expect(jobRow(await scheduled)).toMatchObject({
+        scheduled: true,
+        state: 'done',
+        analysisId: jobRow(user.jobId)?.analysisId,
+      });
+      expect(clone.mock.calls.map(([r]) => r.username)).toEqual(['alice']);
+      expect(analyse.mock.calls.map(([o]) => o.force)).toEqual([force]);
+      expect(pending.token).toBe('');
+    },
+  );
+
+  it('gives the last slot to a user and ignores unattended failures for user cooldowns', async () => {
+    const q = makeQueue({
+      maxQueued: 1,
+      clone: () => Promise.reject(new CloneError('clone_not_found')),
+    });
+    const scheduled = q.enqueueScheduled(background());
+    q.enqueue(request({ projectId: 8 }));
+    expect(jobRow(await scheduled)?.errorCode).toBe('displaced');
+    await q.whenIdle();
+    expect(jobRow(await q.enqueueScheduled(background()))?.errorCode).toBe('clone_not_found');
+    expect(q.enqueue(request()).state).toBe('queued');
+  });
+
+  it('keeps interactive timeouts out of the scheduler retry budget and cooldown', async () => {
+    const q = makeQueue({
+      maxRetriesPerUser: 0,
+      clone: (req) =>
+        req.username === 'alice'
+          ? Promise.reject(new CloneError('timeout'))
+          : Promise.resolve({ gitDir: dir, sha: SHA_A }),
+    });
+    q.enqueue(request({ force: true }));
+    await q.whenIdle();
+    expect(jobRow(await q.enqueueScheduled(background()))).toMatchObject({
+      scheduled: true,
+      state: 'done',
+    });
+  });
+
+  it('a full refresh waits for a running incremental replay and rebuilds', async () => {
+    const release = gate();
+    const entered = gate();
+    const calls: boolean[] = [];
+    const q = makeQueue({
+      clone: cloneHead,
+      analyse: async (opts) => {
+        calls.push(opts.force);
+        entered.open();
+        await release.promise;
+        return fakeAnalyse(opts);
+      },
+    });
+    const scheduled = q.enqueueScheduled(background());
+    await entered.promise;
+    q.enqueue(request({ force: true }));
+    release.open();
+    await scheduled;
+    await q.whenIdle();
+    expect(calls).toEqual([false, true]);
+  });
+
   it('coalesces repeated refreshes per requester and shares a full replay after independent clones', async () => {
     const release = gate();
     const clone = vi.fn(cloneHead);
@@ -505,6 +585,26 @@ describe('job queue', () => {
     expect(analyses_).toBe(1);
     expect(jobRow(a.jobId)?.analysisId).toBe(jobRow(b.jobId)?.analysisId);
     expect(store.count('analyses')).toBe(1);
+  });
+
+  it('logs only a fixed clone cause and numeric exit even for hostile multiline stderr', async () => {
+    const logs: string[] = [];
+    const clone: typeof hardenedClone = (req) =>
+      Promise.reject(
+        new CloneError(
+          'clone_failed',
+          'fatal: https://private.test/private/path ' +
+            req.token +
+            '\nforged log: The requested URL returned error: 503',
+          128,
+        ),
+      );
+    const q = makeQueue({ clone, log: (line) => logs.push(line) });
+    const { jobId } = q.enqueue(request());
+    await q.whenIdle();
+    expect(logs).toEqual(['job ' + jobId + ': failed (clone_failed) cause=server_5xx exit=128']);
+    expect(jobRow(jobId)?.errorMessage).toBe('The repository could not be cloned.');
+    expect(db.$client.serialize().includes('private/path')).toBe(false);
   });
 
   it('records clone failures with their user-facing message only', async () => {

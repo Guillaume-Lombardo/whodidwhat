@@ -10,6 +10,7 @@ import {
   type JobPhase,
   jobs,
   ownershipDelta,
+  schedules,
 } from '@whodidwhat/core/db';
 import { and, desc, eq, gte, inArray, isNull, lt, ne, notInArray, sql } from 'drizzle-orm';
 
@@ -53,6 +54,7 @@ const notRefreshing = sql`not exists (
 const BATCH_ROWS = 2000;
 
 interface HeadKey {
+  scheduled?: boolean;
   instance: string;
   projectId: number;
   branch: string;
@@ -177,6 +179,7 @@ export class Store {
     branch: string;
     expectedSha: string;
     force?: boolean;
+    scheduled?: boolean;
     algoVersion: number;
     rulesHash: string;
     now?: number;
@@ -209,13 +212,15 @@ export class Store {
       .run();
   }
 
-  /** Latest job requested for this branch head (any requester), optionally a failure. */
+  /** Latest job requested for this branch head and origin, optionally a failure. */
   lastJob(key: HeadKey, failure?: { codes: string[]; since: number }) {
     return this.db
       .select({ id: jobs.id, state: jobs.state })
       .from(jobs)
       .where(
         and(
+          // Keep the scheduler's cooldowns and retry budget independent of user failures.
+          eq(jobs.scheduled, key.scheduled ?? false),
           eq(jobs.instance, key.instance),
           eq(jobs.projectId, key.projectId),
           eq(jobs.branch, key.branch),
@@ -327,7 +332,13 @@ export class Store {
           this.trimCheckpoints();
         }
         const previous = this.readyAnalysis(building);
-        if (previous) tx.delete(analyses).where(eq(analyses.id, previous.id)).run();
+        if (previous) {
+          tx.update(schedules)
+            .set({ analysisId })
+            .where(eq(schedules.analysisId, previous.id))
+            .run();
+          tx.delete(analyses).where(eq(analyses.id, previous.id)).run();
+        }
         tx.update(analyses)
           .set({ state: 'ready', publishedAt: now, durationMs })
           .where(eq(analyses.id, analysisId))
@@ -398,7 +409,14 @@ export class Store {
         const cutoff = now - retentionMs;
         removed = tx
           .delete(analyses)
-          .where(and(eq(analyses.state, 'ready'), notRefreshing, lt(analyses.createdAt, cutoff)))
+          .where(
+            and(
+              eq(analyses.state, 'ready'),
+              notRefreshing,
+              lt(analyses.createdAt, cutoff),
+              sql`analyses.id not in (select analysis_id from schedules where analysis_id is not null and keep_until >= ${now})`,
+            ),
+          )
           .run().changes;
         oldJobs = tx
           .delete(jobs)

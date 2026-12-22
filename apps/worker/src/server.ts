@@ -7,6 +7,7 @@ import { createApp } from './app.js';
 import { installAskpass } from './clone.js';
 import { loadWorkerConfig, WorkerConfigError } from './config.js';
 import { startPurge } from './purge.js';
+import { startSchedule } from './schedule.js';
 import { JobQueue } from './queue.js';
 import { Store } from './store.js';
 
@@ -53,6 +54,7 @@ async function main(): Promise<void> {
       `worker: ${String(recovered.interrupted)} interrupted jobs, ${String(recovered.discarded)} unpublished analyses removed\n`,
     );
   }
+  const stopSchedule = startSchedule(config.schedule ?? [], store, queue);
   const purge = startPurge(store, config.retention);
   const sweep = setInterval(() => {
     try {
@@ -73,6 +75,7 @@ async function main(): Promise<void> {
     process.stdout.write(`worker listening on :${String(config.port)}\n`);
   });
   const stop = (): void => {
+    stopSchedule?.();
     clearInterval(purge);
     clearInterval(sweep);
     queue.close();

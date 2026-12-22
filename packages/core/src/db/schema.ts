@@ -158,6 +158,7 @@ export const jobs = sqliteTable(
     /** Branch head seen by the requester (dedup only); the analysed sha is the cloned one. */
     expectedSha: text('expected_sha').notNull(),
     force: integer('force', { mode: 'boolean' }).notNull().default(false),
+    scheduled: integer('scheduled', { mode: 'boolean' }).notNull().default(false),
     algoVersion: integer('algo_version').notNull(),
     rulesHash: text('rules_hash').notNull(),
     state: text('state', { enum: JOB_STATES }).notNull(),
@@ -232,4 +233,26 @@ export const checkpoints = sqliteTable(
     index('checkpoints_job').on(t.jobId),
     index('checkpoints_analysis').on(t.analysisId),
   ],
+);
+
+/** One row per configured target. Empty selector follows the GitLab default branch. */
+export const schedules = sqliteTable(
+  'schedules',
+  {
+    instance: text('instance').notNull(),
+    projectId: integer('project_id').notNull(),
+    selector: text('selector').notNull(),
+    branch: text('branch'),
+    intervalMs: integer('interval_ms').notNull(),
+    state: text('state', {
+      enum: ['pending', 'running', 'updated', 'unchanged', 'failed'],
+    }).notNull(),
+    lastAt: integer('last_at'),
+    nextAt: integer('next_at').notNull(),
+    failures: integer('failures').notNull().default(0),
+    error: text('error'),
+    analysisId: integer('analysis_id'),
+    keepUntil: integer('keep_until'),
+  },
+  (t) => [primaryKey({ columns: [t.instance, t.projectId, t.selector] })],
 );

@@ -100,7 +100,7 @@ export async function statusFor(
           eq(jobs.instance, session.instance),
           eq(jobs.projectId, projectId),
           eq(jobs.branch, branch),
-          eq(jobs.force, true),
+          or(eq(jobs.force, true), eq(jobs.scheduled, true)),
           or(
             and(gt(jobs.createdAt, granted.checkedAt), ne(jobs.expectedSha, granted.headSha)),
             and(gt(jobs.finishedAt, granted.checkedAt), ne(jobs.sha, granted.headSha)),

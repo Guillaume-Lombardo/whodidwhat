@@ -25,4 +25,4 @@ Each lot is one pull request. Details and rules: [PLAN.md](PLAN.md).
 - [x] Lot 16 — Personal spaces: saved selections, favourites and date comparison.
 - [x] Lot 17 — Incremental analysis and resume.
 - [x] Lot 18 — Components and knowledge concentration.
-- [ ] Lot 19 — Scheduled refreshes.
+- [x] Lot 19 — Scheduled refreshes.

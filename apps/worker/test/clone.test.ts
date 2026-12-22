@@ -12,7 +12,6 @@ import {
   cloneUrl,
   hardenedClone,
   installAskpass,
-  scrub,
   type CloneOptions,
 } from '../src/clone.js';
 import {
@@ -96,6 +95,10 @@ describe('hardened clone', () => {
             Location: `${instance}/team/other.git/info/refs?service=git-upload-pack`,
           })
           .end();
+        return;
+      }
+      if (path.startsWith('/gitlab/status/')) {
+        res.writeHead(path.includes('limited') ? 429 : 503).end();
         return;
       }
       if (path.startsWith('/gitlab/slow/')) return; // never answers
@@ -202,12 +205,12 @@ describe('hardened clone', () => {
     ).catch((e: unknown) => e);
     expect(err).toBeInstanceOf(CloneError);
     expect((err as CloneError).code).toBe('clone_denied');
-    const text = `${(err as CloneError).message} ${(err as CloneError).detail} ${JSON.stringify(err)}`;
+    const text = `${(err as CloneError).message} ${(err as CloneError).diagnostic} ${JSON.stringify(err)}`;
     expect(text).not.toContain(wrong);
     expect(text).not.toContain(Buffer.from(`${USER}:${wrong}`).toString('base64'));
   });
 
-  it('scrubs the HTTP Basic credentials if git echoes them', async () => {
+  it('discards the HTTP Basic credentials if git echoes them', async () => {
     const basic = Buffer.from(`${USER}:${TOKEN}`).toString('base64');
     const echo = ((_cmd: string, _args: readonly string[], opts: object) =>
       spawn(
@@ -220,8 +223,8 @@ describe('hardened clone', () => {
       options({ spawn: echo }),
     ).catch((e: unknown) => e);
     expect(err).toBeInstanceOf(CloneError);
-    expect((err as CloneError).detail).toContain('Basic ***');
-    expect(JSON.stringify(err) + String((err as CloneError).detail)).not.toContain(basic);
+    expect((err as CloneError).diagnostic).toBe('cause=unknown exit=128');
+    expect(JSON.stringify(err) + String((err as CloneError).diagnostic)).not.toContain(basic);
   });
 
   it('reports a missing repository and a missing branch', async () => {
@@ -299,13 +302,47 @@ describe('hardened clone', () => {
     expect(spawned).toEqual([]);
   });
 
-  it('scrubs tokens and URL credentials from git output', () => {
-    const out = scrub(
-      `fatal: https://u:${TOKEN}@host/x ${encodeURIComponent(TOKEN)} ${Buffer.from(TOKEN).toString('base64')}`,
-      [TOKEN],
+  it.each([
+    ['status/limited', 'rate_limited'],
+    ['status/down', 'server_5xx'],
+    ['team/untrusted', 'tls_certificate'],
+  ])('classifies git diagnostics for %s', async (projectPath, cause) => {
+    await expect(
+      hardenedClone(
+        { instance, projectPath, branch: 'main', username: USER, token: TOKEN },
+        options(projectPath === 'team/untrusted' ? { caFile: undefined } : {}),
+      ),
+    ).rejects.toMatchObject({ code: 'clone_failed', diagnostic: 'cause=' + cause + ' exit=128' });
+  });
+
+  it.each([
+    ['Could not resolve host: example.test', 'dns'],
+    ['Failed to connect to example.test port 443', 'connection_failed'],
+    ['OpenSSL SSL_read: SSL_ERROR_SYSCALL, errno 0', 'connection_lost'],
+    ['SSL certificate problem: self-signed certificate', 'tls_certificate'],
+    ['SSL: no alternative certificate subject name matches target host name', 'tls_certificate'],
+    ['server verification failed: certificate signer not trusted', 'tls_certificate'],
+    ['fatal: early EOF', 'connection_lost'],
+    ['No space left on device', 'disk_full'],
+    ['unexpected remote output', 'unknown'],
+  ])('maps %s to a closed diagnosis', (message, cause) => {
+    const err = new CloneError(
+      'clone_failed',
+      message +
+        '\nhttps://u:' +
+        TOKEN +
+        '@host/x ' +
+        encodeURIComponent(TOKEN) +
+        ' ' +
+        Buffer.from(TOKEN).toString('base64'),
+      128,
     );
-    expect(out).not.toContain(TOKEN);
-    expect(out).not.toContain(Buffer.from(TOKEN).toString('base64'));
-    expect(out).toContain('//***@host');
+    expect(err.diagnostic).toBe('cause=' + cause + ' exit=128');
+    expect(JSON.stringify(err)).not.toContain(TOKEN);
+    expect(JSON.stringify(err)).not.toContain(Buffer.from(TOKEN).toString('base64'));
+  });
+
+  it('classifies a missing executable without an exit code', () => {
+    expect(new CloneError('clone_failed', '', null, 'ENOENT').diagnostic).toBe('cause=git_missing');
   });
 });

@@ -173,3 +173,45 @@ describe('loadWorkerConfig', () => {
     }
   });
 });
+
+describe('schedule configuration', () => {
+  const entry = {
+    url: BASE.GITLAB_DEFAULT_URL,
+    tokenFile: '/run/secrets/gitlab',
+    projects: [{ id: 7 }],
+  };
+  const valid = { intervalMinutes: 15, instances: [entry] };
+  it('is off by default and accepts only references per allowed HTTPS instance', () => {
+    expect(loadWorkerConfig(BASE).schedule).toEqual([]);
+    expect(loadWorkerConfig({ ...BASE, WDW_SCHEDULE: JSON.stringify(valid) }).schedule).toEqual([
+      {
+        instance: entry.url,
+        projectId: 7,
+        selector: '',
+        intervalMs: 900000,
+        secret: { file: entry.tokenFile },
+      },
+    ]);
+    for (const value of [
+      '{private-marker',
+      {},
+      { ...valid, intervalMinutes: 14 },
+      { ...valid, instances: [entry, entry] },
+      ...[
+        { url: 'evil.example.com' },
+        { url: 'http://gitlab.example.com' },
+        { token: 'private-marker' },
+        { tokenFile: 'relative' },
+        { tokenEnv: 'WORKER_INTERNAL_SECRET', tokenFile: undefined },
+        { projects: [{ id: 0 }] },
+        { projects: [{ id: 1, branch: '../ref' }] },
+        { projects: [{ id: 1 }, { id: 1, branch: 'dev' }] },
+      ].map((over) => ({ ...valid, instances: [{ ...entry, ...over }] })),
+    ]) {
+      const WDW_SCHEDULE = typeof value === 'string' ? value : JSON.stringify(value);
+      expect(() => loadWorkerConfig({ ...BASE, WDW_SCHEDULE })).toThrow(
+        /^WDW_SCHEDULE (?!.*private-marker)/,
+      );
+    }
+  });
+});

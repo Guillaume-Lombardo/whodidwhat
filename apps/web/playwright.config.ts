@@ -64,6 +64,14 @@ export default defineConfig({
         WORKER_INTERNAL_SECRET: WORKER_SECRET,
         GITLAB_DEFAULT_URL: FAKE_GITLAB,
         GITLAB_ALLOWED_HOSTS: `${FAKE_GITLAB} ${MOVED_GITLAB}`,
+        NODE_EXTRA_CA_CERTS: caFile,
+        WDW_SCHEDULE: JSON.stringify({
+          intervalMinutes: 15,
+          instances: [
+            { url: FAKE_GITLAB, tokenEnv: 'WDW_SCHEDULE_TOKEN_TEST', projects: [{ id: 201 }] },
+          ],
+        }),
+        WDW_SCHEDULE_TOKEN_TEST: 'glpat-project-bot-tok',
         WDW_GIT_CA_FILE: caFile,
         WDW_ALLOW_UNPINNED_GIT: '1', // the runner's git; the pinned one runs in the image
         WDW_MIN_FREE_MB: '0',
