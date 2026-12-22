@@ -14,6 +14,12 @@ async function openCombinedDashboard(page: Page) {
   return coverage;
 }
 
+async function filterCli(page: Page) {
+  await page.getByRole('button', { name: 'Projects', exact: true }).click();
+  await page.getByRole('checkbox', { name: 'platform/tools/cli' }).click();
+  await page.getByRole('button', { name: 'Apply' }).click();
+}
+
 const aggregate = '**/api/analyses/aggregate?**';
 
 async function holdNextAggregate(page: Page) {
@@ -78,9 +84,7 @@ test.describe('combined dashboard', () => {
     await expect(table.getByText('platform/tools', { exact: true })).toBeVisible();
 
     // Cross filter: only the cli project.
-    await page.getByRole('button', { name: 'Projects', exact: true }).click();
-    await page.getByRole('checkbox', { name: 'platform/tools/cli' }).click();
-    await page.getByRole('button', { name: 'Apply' }).click();
+    await filterCli(page);
     await expect(table.getByText('platform', { exact: true })).toHaveCount(0);
     await expect(table.getByText('platform/tools', { exact: true })).toBeVisible();
     await page.getByRole('button', { name: 'Clear filters' }).click();
@@ -181,19 +185,18 @@ test.describe('combined dashboard', () => {
     );
     await expect(period).toHaveText(full);
 
-    const filterCli = async () => {
-      await page.getByRole('button', { name: 'Projects', exact: true }).click();
-      await page.getByRole('checkbox', { name: 'platform/tools/cli' }).click();
-      await page.getByRole('button', { name: 'Apply' }).click();
-    };
     const clear = () => page.getByRole('button', { name: 'Clear filters' }).click();
-    await filterCli();
+    await filterCli(page);
     await expect(to).toHaveValue('2024-02-07');
     await overlap(clear, () => from.fill('2024-01-15'), ['2024-01-15', null]);
     await page.getByRole('button', { name: 'Reset period' }).click();
     await expect(period).toHaveText(full);
 
-    await overlap(() => to.fill('2024-10-30'), filterCli, [null, '2024-10-30']);
+    await overlap(
+      () => to.fill('2024-10-30'),
+      () => filterCli(page),
+      [null, '2024-10-30'],
+    );
     const canvas = page.getByRole('img', { name: /Stacked area chart/ }).locator('canvas');
     await overlap(clear, async () => {
       const y = await canvas.evaluate((el) => el.clientHeight - 18);
@@ -202,7 +205,7 @@ test.describe('combined dashboard', () => {
     await expect(period).toHaveText('Jan 15, 2024 – Oct 30, 2024');
     // The filter response arrives between movements of the left handle. Taking it all
     // the way to the edge must still preserve the hidden right bound.
-    await filterCli();
+    await filterCli(page);
     await expect(to).toHaveValue('2024-02-07');
     await overlap(
       clear,
@@ -220,7 +223,7 @@ test.describe('combined dashboard', () => {
     );
     await expect(period).toHaveText('Jan 8, 2024 – Oct 30, 2024');
 
-    await filterCli();
+    await filterCli(page);
     // The shorter project limits the controls without discarding the original request.
     await expect(to).toHaveValue('2024-02-07');
     await overlap(clear, () => from.fill('2024-01-16'), ['2024-01-16', '2024-10-30']);
@@ -230,6 +233,45 @@ test.describe('combined dashboard', () => {
     await to.fill('2024-06-30');
     await page.getByRole('button', { name: 'Try again' }).click();
     await expect(period).toHaveText('Jan 16, 2024 – Jun 30, 2024');
+  });
+
+  test('keeps an explicit date at either edge until its own handle moves', async ({ page }) => {
+    test.setTimeout(180_000);
+    await openCombinedDashboard(page);
+    const from = page.getByLabel('From', { exact: true });
+    const to = page.getByLabel('To', { exact: true });
+    const period = page.getByTestId('period');
+    const full = await period.innerText();
+    const canvas = page.getByRole('img', { name: /Stacked area chart/ }).locator('canvas');
+    const drag = async (x: number, target: number) => {
+      const y = await canvas.evaluate((el) => el.clientHeight - 18);
+      const [request] = await Promise.all([
+        page.waitForRequest(aggregate, { timeout: 5000 }),
+        canvas.dragTo(canvas, { sourcePosition: { x, y }, targetPosition: { x: target, y } }),
+      ]);
+      const params = new URL(request.url()).searchParams;
+      return [params.get('from'), params.get('to')];
+    };
+
+    await to.fill('2024-02-07');
+    await expect(period).toHaveText('Jan 8, 2024 – Feb 7, 2024');
+    await filterCli(page);
+    await expect(to).toHaveAttribute('max', '2024-02-07');
+    expect(await drag(43, 294)).toEqual(['2024-01-15', '2024-02-07']);
+    await expect(period).toHaveText('Jan 15, 2024 – Feb 7, 2024');
+    await page.getByRole('button', { name: 'Clear filters' }).click();
+    await expect(to).toHaveAttribute('max', '2025-01-17');
+    await expect(to).toHaveValue('2024-02-07');
+
+    await filterCli(page);
+    await expect(to).toHaveAttribute('max', '2024-02-07');
+    await from.fill('2024-01-08');
+    await expect(period).toHaveText('Jan 8, 2024 – Feb 7, 2024');
+    expect(await drag(1071, 825)).toEqual(['2024-01-08', '2024-01-31']);
+    await expect(period).toHaveText('Jan 8, 2024 – Jan 31, 2024');
+    expect(await drag(839, 1080)).toEqual(['2024-01-08', null]);
+    await page.getByRole('button', { name: 'Clear filters' }).click();
+    await expect(period).toHaveText(full);
   });
 
   test('keeps the theme chosen before hydration', async ({ page }) => {

@@ -4,7 +4,6 @@ import Link from 'next/link';
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
   visibleSummary,
-  timeWindow,
   type AggregateData,
   type BucketChoice,
   type Dates,
@@ -40,6 +39,7 @@ import {
 import { SaveView, useSpace } from '../PersonalSpace';
 import { ConcentrationTable } from './ConcentrationTable';
 import { Compare } from './Compare';
+import { visiblePeriod, zoomPeriod } from './period';
 import { EChart } from './EChart';
 import { TeamSelect } from './TeamSelect';
 import { slotColor, useChartTheme } from './theme';
@@ -69,16 +69,6 @@ interface Filters {
   group: string[];
 }
 const NO_FILTERS: Filters = { lang: [], project: [], group: [] };
-
-// A project filter can shorten the timeline. Limit only the displayed range.
-function visiblePeriod(
-  period: AggregateData['period'],
-  timeline: AggregateData['timeline'],
-): AggregateData['period'] {
-  if (!period || !timeline) return null;
-  const clamp = (ms: number) => Math.max(timeline[0], Math.min(ms, timeline[1]));
-  return [clamp(period[0]), clamp(period[1])];
-}
 
 /**
  * Aggregated dashboard of several projects: every project is checked with the viewer's token on
@@ -555,12 +545,7 @@ function Charts({
       };
       const z = e.batch?.[0] ?? e;
       if (z.start === undefined || z.end === undefined || !timeline || xs.length === 0) return;
-      let [left, right] = timeWindow(xs, timeline[0], z.start, z.end);
-      // A handle at the edge leaves that side open unless the filter hides a chosen date.
-      if (z.start <= 0) left = requestedFrom < timeline[0] ? requestedFrom : -Infinity;
-      if (z.end >= 100) right = requestedTo >= timeline[1] + DAY_MS ? requestedTo : Infinity;
-      const range: [number, number] | null =
-        left === -Infinity && right === Infinity ? null : [left, right];
+      const range = zoomPeriod(xs, timeline, requestedPeriod, z.start, z.end);
       setDragData(data);
       clearTimeout(debounce.current);
       debounce.current = setTimeout(() => {
@@ -568,7 +553,7 @@ function Charts({
         onPeriod(range);
       }, 400);
     },
-    [data, xs, timeline, onPeriod, requestedFrom, requestedTo],
+    [data, xs, timeline, onPeriod, requestedPeriod],
   );
   const handlers = useMemo(() => ({ datazoom: onZoom }), [onZoom]);
 
