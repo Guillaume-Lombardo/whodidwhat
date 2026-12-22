@@ -25,7 +25,7 @@ export function ownerOf(session: SessionData): PeopleOwner {
   return { instance: session.instance, userId: session.user.id };
 }
 
-/** The writable connection (people_configs only), or a 503 before the worker created the file. */
+/** The writable connection (personal settings), or a 503 before the worker created the file. */
 export function peopleDatabase(): Db {
   try {
     return getWriteDb(getConfig().dataDir);
@@ -33,7 +33,7 @@ export function peopleDatabase(): Db {
     throw new RequestError(
       503,
       'storage_unavailable',
-      'People and teams are not available yet: the worker has not started.',
+      'Personal settings are not available yet: the worker has not started.',
     );
   }
 }

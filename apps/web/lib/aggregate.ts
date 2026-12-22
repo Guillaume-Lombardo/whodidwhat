@@ -119,7 +119,21 @@ export interface AggregateFilters {
   team?: string;
 }
 
+export type Dates = [number, number]; // UTC epoch days
+
+export function comparisonDates(a: unknown, b: unknown): Dates | null {
+  const day = (s: unknown) => {
+    if (typeof s !== 'string' || !/^\d{4}-\d{2}-\d{2}$/.test(s)) return NaN;
+    const ms = Date.parse(s);
+    return Number.isFinite(ms) && new Date(ms).toISOString().startsWith(s) ? ms / DAY_MS : NaN;
+  };
+  const first = day(a);
+  const last = day(b);
+  return first < last ? [first, last] : null;
+}
+
 export interface AggregateOptions {
+  compare?: Dates | null;
   /** Ownership points per first-parent commit or time bucket. Churn always uses days. */
   axis?: 'commit' | 'time';
   /** Exact millisecond window for a drag on the commit axis only. */
@@ -171,7 +185,31 @@ export interface Facet<T> {
   lines: number;
 }
 
+interface Counts {
+  a: number;
+  b: number;
+  added: number;
+  removed: number;
+  commits?: number;
+}
+
+export interface ComparisonRow extends EntityInfo, Counts {
+  shareA: number;
+  shareB: number;
+  delta: number;
+  relative: number | null;
+}
+
+export interface Comparison {
+  dates: Dates;
+  rows: ComparisonRow[];
+  total: ComparisonRow;
+  others: ComparisonRow | null;
+  moreRows: number;
+}
+
 export interface AggregateData {
+  comparison?: Comparison;
   commitCount?: number;
   groupBy: GroupBy;
   teamLevel: string;
@@ -471,6 +509,13 @@ export function aggregate(cubes: readonly ProjectCube[], opts: AggregateOptions)
   const pStart = empty ? 0 : Math.max(firstDay, Math.min(opts.period?.[0] ?? firstDay, lastDay));
   const pEnd = empty ? 0 : Math.min(lastDay, Math.max(opts.period?.[1] ?? lastDay, pStart));
 
+  const clamp = (d: number) => Math.min(lastDay, Math.max(firstDay, d));
+  const dates: Dates | null =
+    opts.compare && opts.compare[0] < opts.compare[1] && !empty
+      ? [clamp(opts.compare[0]), clamp(opts.compare[1])]
+      : null;
+  const comparing = dates && dates[0] < dates[1];
+  const comparisonCommits = new Map<string, number>();
   const commits = selected.length === 1 ? selected[0]?.commits : undefined;
   // No network payload for a local zoom. Keep daily detail for long histories,
   // but still bound allocations for extreme committer dates.
@@ -536,7 +581,14 @@ export function aggregate(cubes: readonly ProjectCube[], opts: AggregateOptions)
       for (let i = 0; i < commits.time.length; i++) {
         const ms = (commits.time[i] ?? 0) * 1000;
         const author = commits.author[i] ?? -1;
-        if (ms < from || ms > to || (pass && !pass[author])) continue;
+        if (pass && !pass[author]) continue;
+        const day = Math.floor(ms / DAY_MS);
+        if (comparing && day > dates[0] && day <= dates[1] && opts.groupBy !== 'language') {
+          const key = keys.ofRow(author, 0);
+          comparisonCommits.set(key, (comparisonCommits.get(key) ?? 0) + 1);
+          if (!entityIndex.has(key)) commitOnly.set(key, keys.info(key));
+        }
+        if (ms < from || ms > to) continue;
         commitCount++;
         if (opts.groupBy === 'language') continue;
         const key = keys.ofRow(author, 0);
@@ -593,6 +645,18 @@ export function aggregate(cubes: readonly ProjectCube[], opts: AggregateOptions)
   const deltaM = new Float64Array(ns * points);
   const addedM = new Float64Array(ns * nb);
   const removedM = new Float64Array(ns * nb);
+  // Snapshot by entity before folding into chart series, independently of zoom and bucket.
+  const compared = comparing
+    ? entities.map(({ key }): Counts => ({
+        a: 0,
+        b: 0,
+        added: 0,
+        removed: 0,
+        ...(countCommits && opts.groupBy !== 'language'
+          ? { commits: comparisonCommits.get(key) ?? 0 }
+          : {}),
+      }))
+    : [];
   const periodAdded = new Float64Array(ne);
   const periodRemoved = new Float64Array(ne);
   // The legend controls both charts and stays fixed when zooming past a churn-only series.
@@ -608,6 +672,12 @@ export function aggregate(cubes: readonly ProjectCube[], opts: AggregateOptions)
       const e = map[(own.person[i] ?? 0) * width + (own.lang[i] ?? 0)] ?? -1;
       if (e < 0) continue;
       const s = seriesOf[e] ?? others;
+      const row = compared[e];
+      if (row && dates) {
+        const day = own.day[i] ?? 0;
+        if (day <= dates[0]) row.a += own.delta[i] ?? 0;
+        if (day <= dates[1]) row.b += own.delta[i] ?? 0;
+      }
       const point =
         perCommit && commits ? commits.index[i] : bucketOfDay[(own.day[i] ?? 0) - firstDay];
       inc(deltaM, s * points + (point ?? 0), own.delta[i] ?? 0);
@@ -619,6 +689,11 @@ export function aggregate(cubes: readonly ProjectCube[], opts: AggregateOptions)
       const day = churn.day[i] ?? 0;
       const added = churn.added[i] ?? 0;
       const removed = churn.removed[i] ?? 0;
+      const row = compared[e];
+      if (row && dates && day > dates[0] && day <= dates[1]) {
+        row.added += added;
+        row.removed += removed;
+      }
       // Only the period's days: a bucket straddling an edge shows what the table counts.
       if (day < pStart || day > pEnd) continue;
       const s = seriesOf[e] ?? others;
@@ -671,6 +746,18 @@ export function aggregate(cubes: readonly ProjectCube[], opts: AggregateOptions)
     moreRowLines[r.series] = (moreRowLines[r.series] ?? 0) + r.lines;
 
   return {
+    ...(comparing
+      ? {
+          comparison: comparisonRows(
+            dates,
+            compared,
+            info,
+            seriesOf,
+            othersUsed ? others : -1,
+            commits ? ne : MAX_SUMMARY_ROWS,
+          ),
+        }
+      : {}),
     ...(countCommits ? { commitCount } : {}),
     groupBy: opts.groupBy,
     teamLevel,
@@ -733,4 +820,53 @@ export function timeWindow(
     return [from, from + width - 1];
   }
   return wholeDays(at(start), at(end));
+}
+
+/** Shares and rates use the complete filtered population, including rows beyond the wire limit. */
+function comparisonRows(
+  dates: Dates,
+  counts: Counts[],
+  info: (i: number) => EntityInfo,
+  seriesOf: Int32Array,
+  others: number,
+  limit: number,
+): Comparison {
+  const sum = (rows: Counts[]): Counts =>
+    rows.reduce<Counts>(
+      (acc, row) => {
+        acc.a += row.a;
+        acc.b += row.b;
+        acc.added += row.added;
+        acc.removed += row.removed;
+        if (row.commits !== undefined) acc.commits = (acc.commits ?? 0) + row.commits;
+        return acc;
+      },
+      { a: 0, b: 0, added: 0, removed: 0 },
+    );
+  const total = sum(counts);
+  const result = (entity: EntityInfo, row: Counts): ComparisonRow => ({
+    ...entity,
+    ...row,
+    delta: row.b - row.a,
+    relative: row.a ? (row.b - row.a) / row.a : null,
+    shareA: total.a ? row.a / total.a : 0,
+    shareB: total.b ? row.b / total.b : 0,
+  });
+  const folded: Counts[] = [];
+  const rows = counts
+    .flatMap((row, i) => {
+      if (!row.a && !row.b && !row.added && !row.removed && !row.commits) return [];
+      if (seriesOf[i] === others) folded.push(row);
+      return [result(info(i), row)];
+    })
+    .sort((a, b) => b.b - a.b || b.a - a.a || a.name.localeCompare(b.name, 'en'));
+  return {
+    dates,
+    rows: rows.slice(0, limit),
+    moreRows: Math.max(0, rows.length - limit),
+    total: result({ key: '', name: 'Total', detail: null }, total),
+    others: folded.length
+      ? result({ key: OTHERS_KEY, name: 'Of which Others', detail: null }, sum(folded))
+      : null,
+  };
 }

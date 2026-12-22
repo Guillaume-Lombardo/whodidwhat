@@ -4,8 +4,8 @@ import { DB_FILE, openDatabase, type Db } from '@whodidwhat/core/db';
 /**
  * Connections to the database the worker owns (same volume, WAL, busy_timeout), opened lazily:
  * the worker creates and migrates it before the web app starts. Analyses are read through a
- * read-only connection; the only table the web app writes, `people_configs` (each viewer's people
- * & teams), goes through a second, writable one that never creates the file.
+ * read-only connection. Personal settings go through a second, writable connection that
+ * never creates the file.
  */
 let db: Db | undefined;
 let writeDb: Db | undefined;
@@ -24,7 +24,7 @@ export function getDb(dataDir: string): Db {
   return db;
 }
 
-/** Writable connection, for `people_configs` only. */
+/** Writable connection, for personal settings. */
 export function getWriteDb(dataDir: string): Db {
   const file = join(dataDir, DB_FILE);
   reopenIfMoved(file);

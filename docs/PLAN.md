@@ -204,6 +204,13 @@ documented and versioned rules, not enterprise-critical. Repos < 10k commits eac
   for the same 5 minutes (per viewer, cleared on logout or by a later grant) so a reload does not
   ask GitLab again. Mutations are rate limited in memory: 60/min per GitLab user, 600/min overall
   (429 with `Retry-After`).
+- **Personal spaces.** Every `/api/space` read or write checks the session owner against
+  the page and GitLab's current user. Only the session supplies the database key. Opening a
+  saved item checks each branch without reusing grants and fetches its label with the same
+  token, six at a time under the route deadline. Missing or denied entries keep only the
+  viewer's saved id and branch. No shared cache holds saved items. Origin checks, 64 KiB
+  mutation bodies (4 KiB for deletion), 60 changes per minute per user and 600 overall
+  protect writes. Stale revisions return 409 and rate limits return 429 with Retry-After.
 - **Configuration validated at start:** the web app exits (78) and the worker exits (1) with a
   message naming the variable; no secret has a default; `WORKER_INTERNAL_SECRET` must differ from
   `SESSION_SECRET`. Every variable: [deployment.md](deployment.md#configuration).
@@ -276,6 +283,12 @@ documented and versioned rules, not enterprise-critical. Repos < 10k commits eac
 - Identities listed: those of the analyses the viewer can read (each analysed branch of the
   instance, at most the 200 most recent, passes the viewer's access check).
 
+- Migration 0005 adds `personal_spaces`, one JSON document and opaque revision per normalized
+  instance and GitLab user id. Limit each document to 512 KiB, 50 named views and 200 pinned
+  branches. Store numeric project ids, branches, user-chosen names and display settings.
+  Resolve aliases and the team tree at read time. An immediate transaction checks the revision,
+  including on full erasure. No purge or undo copy. Bot tokens share the bot's space.
+
 ## 6. UX
 1. Login: instance (from allowlist) + token; detected scopes shown.
 2. Home: analysed projects with single, selection and namespace dashboard links. The picker below
@@ -289,6 +302,11 @@ documented and versioned rules, not enterprise-critical. Repos < 10k commits eac
    the per-user limit (n/N ready, problems listed per project), and the combined dashboard shows
    the ready ones and lists the others with their state.
 4. People & teams screen (`/people`).
+5. Personal space on the home page. Pin a branch or save a selection from the picker or
+   dashboard. Replace a named view with the current selection and controls. Rename, remove,
+   export or erase from home. Opening an unavailable entry leaves it saved and reports it.
+6. Compare dates on either dashboard. Share the branches and UTC dates with `a` and `b`
+   parameters. Each recipient uses their own access and display settings.
 
 ## 7. Lots
 1. Skeleton (monorepo, lint, tests, CI, Dockerfiles, compose) + replay engine CLI on scripted bare
@@ -367,3 +385,10 @@ Lots 7–10 shipped as version 0.2.0.
     even at the same sha. The dashboard keeps the charts visible during refresh and shows
     errors alongside the previous result. Loading a page and analysing a selection never
     request a forced refresh.
+16. **Personal spaces and date comparison.** See §3, §5 and §6. The shared aggregation
+    counts filtered ownership through the ends of A and B independently of chart zoom,
+    buckets and legend visibility. Clamp to the selected timeline and require A < B before
+    and after clamping. Carry forward from zero. Count churn and available first-parent
+    commits in (A, B]. Compute change relative to A only for a nonzero base. Shares use
+    each date's full filtered total. The Others subtotal follows chart ranking. Both
+    subtotals and totals include entities beyond the combined view's 1,000-row limit.

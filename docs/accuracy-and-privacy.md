@@ -39,6 +39,17 @@ rules behind it are in [PLAN.md](PLAN.md) §1–§3; this page says what they me
   moves (new commits, rebase, force-push) the dashboard offers a new analysis instead of showing
   stale numbers.
 
+### Comparing two dates
+
+*Compare dates* takes snapshots at the ends of two UTC days, A before B. Days outside
+the selected projects' history move to the nearest boundary with a notice. Two distinct
+days must remain. Each project starts at zero and keeps its last count between commits.
+The change is B minus A, divided by A for the relative change (a dash when A is zero).
+Shares use all filtered lines on each day. Hidden chart series still count and *Of which
+Others* is already included in *Total*. Added and removed lines use the churn rules above,
+after day A through day B inclusive. First-parent commits use the ownership clock over
+that same interval and appear only for a single project without language grouping or filtering.
+
 ### Who is "who"
 
 - **Author name and email of each commit, after the repository's `.mailmap`** (the mailmap of
@@ -110,6 +121,7 @@ choice (local storage).
 | Analyses: project id and path, branch and analysed commit; per commit of its history, the author's name and email (after mailmap), commit sha and dates; line counts per author, language and day | SQLite, tables written by the worker | `WDW_ANALYSIS_RETENTION` after creation once published (default `7d`, or `never` for no age limit), then deleted with all its rows on the next purge pass. Older heads of a branch: 15 minutes after a replacement head is seen. |
 | Analysis jobs (project, branch, state, progress, error reason; who asked is kept in the worker's memory only, for the per-user limits) | SQLite | Same configured retention, measured from job completion. |
 | *People & teams* of each viewer: people names, team names, and the git names and emails merged into them, per GitLab user and instance | SQLite, table `people_configs` (written by the web app) | **Until the user clicks *Delete all*** (it is not purged with the analyses). The previous version is kept for *Undo* until the next change or *Delete all*. |
+| Personal space per GitLab instance and user id, including selection names, project ids, branches, grouping, filters (including group paths and team keys), team level, axis, top count and bucket | SQLite, table `personal_spaces` | Until you remove items or choose *Delete personal space*. Independent of analysis retention, with no undo copy. |
 | Session (GitLab instance, user id, username, display name, avatar URL, token rights, and the token) | Encrypted cookie in the viewer's browser only (`HttpOnly`, `Secure`) | 8 hours, or until sign-out |
 | Logs | Container output (`docker compose logs`) | As configured for your container runtime |
 
@@ -161,6 +173,17 @@ The window is shared by the whole instance: a viewer who watches their own analy
 it can infer roughly how many other branches were analysed since, never which ones. Project names
 and paths read for a viewer are reused for that viewer for up to 5 minutes, like access checks.
 
+A group or project token shares its bot user's personal space with other tokens of that bot.
+Each saved item opens only for its owner. GitLab checks each branch afresh at opening.
+A renamed project gets its current display name. Historical charts still use the path at
+analysis time. A denied or missing branch remains saved by id and branch name. Sharing
+projects and dates puts the instance, project ids, branches and dates in the URL, which
+may appear in browser history and proxy logs. Private selection names and settings stay
+out of shared links. Home's *Export personal data* downloads the saved items as JSON.
+*Delete personal space* removes the entire row, independently of *People & teams*.
+SQLite may retain traces in unused pages or its write-ahead log. Deleting a row does
+not erase earlier backups.
+
 **Export:** *Export JSON* on the *People & teams* page downloads the viewer's configuration (the
 same names and emails); it is only created on that explicit click. Administrators can back up
 the whole database (see [deployment.md](deployment.md#data-volume-backup-and-restore)); the backup holds the
@@ -169,4 +192,4 @@ same personal data and should be handled like it.
 **Erasing data:** a viewer erases their *People & teams* with *Delete all*. To age out retained
 analyses, an administrator can set a finite retention in `.env` and apply it with
 `docker compose up -d --wait`. Removing the data volume (`docker compose down -v`) erases all data
-in that volume, including *People & teams*. Backups must be managed separately.
+in that volume, including personal spaces and *People & teams*. Backups must be managed separately.

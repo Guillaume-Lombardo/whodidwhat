@@ -405,7 +405,10 @@ Every API call is made with the viewer's own token from the server's IP, so GitL
 together. whodidwhat keeps the volume low: access checks are cached 5 minutes per user, project
 and branch (refusals too, for *People & teams*), a combined dashboard checks at most 6 projects
 at a time, and a sign-in makes about 3–6 calls. A user opening *People & teams* on an instance
-with many analysed branches triggers up to 200 checks the first time. If GitLab answers `429`,
+with many analysed branches triggers up to 200 checks the first time. Opening a saved selection
+or favourite always checks the branches afresh and fetches each accessible project's name
+(up to 200 branches, six at once). The app limits saved opens separately to 15 per user
+and 150 overall per minute. If GitLab answers `429`,
 the app says "GitLab is rate limiting requests; retry later."; raise the limits in
 *Admin → Settings → Network → User and IP rate limits*, or exempt the server's IP if your GitLab
 allows it.

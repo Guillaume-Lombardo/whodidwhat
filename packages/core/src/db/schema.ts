@@ -181,7 +181,7 @@ export const jobs = sqliteTable(
 
 /**
  * People & teams of one GitLab user on one instance (PLAN §5): which git identities are one
- * person, and the teams of each person. Written by the web app (the only table it writes), never
+ * person, and the teams of each person. Written by the web app, never
  * purged, applied at read time only (analyses and their caches never change). `data` is the
  * versioned JSON document of `apps/web/lib/people.ts` (also the import/export format);
  * `previous` is the document before the last change (one-step undo); `revision` grows with every
@@ -199,6 +199,18 @@ export const peopleConfigs = sqliteTable(
     previous: text('previous'),
     /** Epoch milliseconds. */
     updatedAt: integer('updated_at').notNull(),
+  },
+  (t) => [primaryKey({ columns: [t.instance, t.userId] })],
+);
+
+/** Private saved views and pinned branches. Independent of analysis retention. */
+export const personalSpaces = sqliteTable(
+  'personal_spaces',
+  {
+    instance: text('instance').notNull(),
+    userId: integer('user_id').notNull(),
+    revision: text('revision').notNull(),
+    data: text('data').notNull(),
   },
   (t) => [primaryKey({ columns: [t.instance, t.userId] })],
 );

@@ -153,6 +153,11 @@ test.describe('analysis and dashboard', () => {
     });
     try {
       const first = ready();
+      await page.getByRole('button', { name: 'Compare dates' }).click();
+      await page.getByLabel('Date A').fill('2024-02-01');
+      await page.getByLabel('Date B').fill('2024-03-01');
+      await page.getByRole('button', { name: 'Compare', exact: true }).click();
+      const comparison = await page.getByTestId('comparison').innerText();
       const totals = await summary.innerText();
       page.once('dialog', (dialog) => dialog.dismiss());
       await force.click();
@@ -166,6 +171,9 @@ test.describe('analysis and dashboard', () => {
       await expect(progress).toBeHidden({ timeout: 60_000 });
       await expect(summary).toHaveText(totals, { useInnerText: true });
       const refreshed = ready();
+      await expect(page.getByLabel('Date A')).toHaveValue('2024-02-01');
+      await expect(page.getByLabel('Date B')).toHaveValue('2024-03-01');
+      await expect(page.getByTestId('comparison')).toHaveText(comparison, { useInnerText: true });
       expect(refreshed.id).toBeGreaterThan(first.id);
       expect(refreshed.sha).toBe(first.sha);
       expect(refreshed.published_at).toBeGreaterThan(first.published_at);

@@ -16,6 +16,7 @@ import {
 } from '@whodidwhat/core/db';
 import { migrateDatabase } from '@whodidwhat/core/db/migrate';
 import { afterAll, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
+import { spaceOwner, type Space } from '../lib/space';
 import { resetAccessCache } from '../lib/access';
 import type { AggregateData } from '../lib/aggregate';
 import { resetConfig } from '../lib/config';
@@ -23,11 +24,12 @@ import { closeDb } from '../lib/db';
 import { type ImportReport, type PeopleDoc, teamKey } from '../lib/people';
 import type { PeopleState, PeopleView } from '../lib/people-api';
 import { readPeople } from '../lib/people-store';
-import { PEOPLE_PER_USER_LIMIT, resetRateLimits } from '../lib/rate-limit';
+import { PEOPLE_PER_USER_LIMIT, resetRateLimits, SPACE_OPENS_PER_USER } from '../lib/rate-limit';
 import type { AggregateView, DashboardData } from '../lib/types';
 import {
   type FakeGitLab,
   setBranchHead,
+  renameProject,
   setProjectAccess,
   startFakeGitLab,
   TOKENS,
@@ -51,6 +53,7 @@ let second: FakeGitLab;
 let dir: string;
 let db: Db;
 let r: {
+  space: typeof import('../app/api/space/route');
   session: typeof import('../app/api/session/route');
   people: typeof import('../app/api/people/route');
   importRoute: typeof import('../app/api/people/import/route');
@@ -66,6 +69,7 @@ beforeAll(async () => {
   db = openDatabase(join(dir, DB_FILE));
   migrateDatabase(db);
   r = {
+    space: await import('../app/api/space/route'),
     session: await import('../app/api/session/route'),
     people: await import('../app/api/people/route'),
     importRoute: await import('../app/api/people/import/route'),
@@ -93,7 +97,7 @@ beforeEach(() => {
   resetConfig();
   resetRateLimits();
   resetAccessCache();
-  db.$client.exec('delete from analyses; delete from people_configs;');
+  db.$client.exec('delete from analyses; delete from people_configs; delete from personal_spaces;');
   for (const id of [101, 111]) {
     for (const token of [GOOD, OTHER, BOT]) setProjectAccess(token, id, true);
   }
@@ -892,5 +896,174 @@ describe('dashboards group by person and team at read time', () => {
       identities: [ref(BOB)],
     });
     expect((await change(cookie, { revision: 4, op: 'undo' })).body.doc.teams).toEqual(v2.teams);
+  });
+});
+
+describe('personal space', () => {
+  const name = 'Équipe 🌊 <img src=x onerror=alert(1)>';
+  const entries = [
+    { id: 101, branch: 'main' },
+    { id: 111, branch: 'main' },
+  ];
+  const settings = {
+    by: 'team',
+    teamLevel: 't\nweb',
+    teamFilter: '',
+    top: 3,
+    bucket: 'month',
+    axis: 'time',
+    filters: { lang: ['Go'], group: [], project: ['101'] },
+  };
+  const save = { revision: null, op: 'save', name, entries, settings };
+  function request(
+    cookie: string,
+    method = 'GET',
+    body?: unknown,
+    id = '',
+    owner = spaceOwner(fake.url, 1),
+    origin = APP,
+  ) {
+    const req = new Request(APP + '/api/space' + (id ? '?open=' + id : ''), {
+      method,
+      headers: { cookie, ...ORIGIN, origin, 'x-space-owner': owner },
+      body: JSON.stringify(body),
+    });
+    return method === 'POST'
+      ? r.space.POST(req, {})
+      : method === 'DELETE'
+        ? r.space.DELETE(req, {})
+        : r.space.GET(req);
+  }
+  it('scopes reads, opens, edits and erasure to the signed-in user and instance, including after a restart', async () => {
+    const mine = await cookieFor(GOOD);
+    const saved = await request(mine, 'POST', save);
+    expect(saved.status).toBe(200);
+    const { items, revision } = (await saved.json()) as Space;
+    const id = items[0]?.id;
+    expect(items[0]).toMatchObject({ name, entries, settings });
+    closeDb();
+    expect(await (await request(await cookieFor(OTHER))).json()).toEqual({ items, revision });
+    expect((await request('')).status).toBe(401);
+    for (const [cookie, owner] of [
+      [await cookieFor(BOT), spaceOwner(fake.url, 2)],
+      [await cookieFor(GOOD, second.url), spaceOwner(second.url, 1)],
+    ] as const) {
+      expect(await (await request(cookie, 'GET', undefined, '', owner)).json()).toEqual({
+        items: [],
+        revision: null,
+      });
+      for (const [response, status] of [
+        [await request(cookie, 'GET', undefined, id, owner), 404],
+        [await request(cookie, 'GET', undefined, id), 409],
+        [await request(cookie, 'POST', { op: 'remove', id, revision: null }, '', owner), 400],
+        [await request(cookie, 'DELETE', { revision }), 409],
+      ] as const) {
+        expect(response.status).toBe(status);
+        expect(response.headers.get('cache-control')).toBe('no-store');
+        expect(await response.text()).not.toContain(name);
+      }
+    }
+    expect(await (await request(mine)).json()).toEqual({ items, revision });
+    expect((await request(mine, 'DELETE', { revision })).status).toBe(200);
+    expect(db.$client.prepare('select * from personal_spaces').all()).toEqual([]);
+    await request(mine, 'POST', save);
+    expect((await request(mine, 'DELETE', { revision })).status).toBe(409);
+  });
+
+  it('refuses reads and writes with a revoked token even for a valid sealed cookie', async () => {
+    const cookie = await cookieFor(OTHER);
+    const token = TOKENS[OTHER];
+    if (!token) throw new Error('Missing fixture');
+    token.active = false;
+    try {
+      expect((await request(cookie)).status).toBe(401);
+      expect((await request(cookie, 'POST', save)).status).toBe(401);
+    } finally {
+      token.active = undefined;
+    }
+  });
+
+  it('limits fresh checks per user across tokens without blocking edits or listing', async () => {
+    const mine = await cookieFor(GOOD);
+    const other = await cookieFor(OTHER);
+    const { items, revision } = (await (
+      await request(mine, 'POST', { op: 'pin', entry: entries[0], revision: null })
+    ).json()) as Space;
+    for (let i = 0; i < SPACE_OPENS_PER_USER; i++)
+      expect((await request(mine, 'GET', undefined, items[0]?.id)).status).toBe(200);
+    const limited = await request(other, 'GET', undefined, items[0]?.id);
+    expect(limited.status).toBe(429);
+    expect(Number(limited.headers.get('Retry-After'))).toBeGreaterThan(0);
+    expect((await request(other)).status).toBe(200);
+    expect((await request(other, 'DELETE', { revision })).status).toBe(200);
+  });
+
+  it('checks branches afresh on every open, even with a warm grant or a different token', async () => {
+    const mine = await cookieFor(GOOD);
+    const other = await cookieFor(OTHER);
+    const refs = [
+      ...entries,
+      { id: 201, branch: 'gone' },
+      { id: 999, branch: 'main' },
+      { id: 511, branch: 'main' },
+    ];
+    const saved = (await (await request(mine, 'POST', { ...save, entries: refs })).json()) as Space;
+    const open = async (cookie: string) =>
+      (await request(cookie, 'GET', undefined, saved.items[0]?.id)).json() as Promise<unknown>;
+    expect(await open(mine)).toMatchObject({
+      labels: ['Platform / api', 'Platform / Tools / cli', null, null, null],
+    });
+    setProjectAccess(GOOD, 101, false);
+    setProjectAccess(OTHER, 111, false);
+    renameProject(111, 'Renamed');
+    try {
+      const result = await open(mine);
+      expect(result).toMatchObject({
+        labels: [null, 'Platform / Tools / Renamed', null, null, null],
+        item: { entries: refs },
+      });
+      expect(JSON.stringify(result)).not.toContain('Platform / api');
+      expect(await open(other)).toMatchObject({
+        labels: ['Platform / api', null, null, null, null],
+      });
+      expect(await (await request(mine)).json()).toEqual(saved);
+    } finally {
+      renameProject(111, 'cli');
+    }
+  });
+
+  it('enforces origin, revision, request and item limits, and rejects malformed settings', async () => {
+    const cookie = await cookieFor(GOOD);
+    for (const method of ['POST', 'DELETE'])
+      expect(
+        (await request(cookie, method, save, '', spaceOwner(fake.url, 1), 'https://other.example'))
+          .status,
+      ).toBe(403);
+    const post = (body: unknown) => request(cookie, 'POST', body);
+    for (const patch of [
+      { name: 'x'.repeat(81) },
+      { name: '\u0000' },
+      { entries: [entries[0], entries[0]] },
+      { entries: [{ id: 1, branch: '../bad' }] },
+      { settings: { ...settings, by: 'constructor' } },
+    ])
+      expect((await post({ ...save, ...patch })).status).toBe(400);
+    expect((await post({ ...save, name: '😀'.repeat(17000) })).status).toBe(413);
+    expect(
+      (
+        await post({
+          ...save,
+          entries: Array.from({ length: 201 }, (_, i) => ({ id: i + 1, branch: 'a' })),
+        })
+      ).status,
+    ).toBe(413);
+    expect((await post(save)).status).toBe(200);
+    expect((await post(save)).status).toBe(409);
+    expect((await request(cookie, 'DELETE', { revision: null })).status).toBe(409);
+    for (let i = 0; i < PEOPLE_PER_USER_LIMIT; i++) await post(save);
+    const limited = await post(save);
+    expect(limited.status).toBe(429);
+    expect(Number(limited.headers.get('Retry-After'))).toBeGreaterThan(0);
+    expect((await request(await cookieFor(OTHER), 'POST', save)).status).toBe(429);
   });
 });

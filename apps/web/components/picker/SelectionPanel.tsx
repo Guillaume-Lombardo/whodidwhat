@@ -14,6 +14,7 @@ import {
 } from '../analysis/status';
 import { needsLaunch, useBulkLaunch } from '../analysis/bulk';
 import { Alert, Button, Card, cx } from '../ui';
+import { SaveView } from '../PersonalSpace';
 import { BranchPicker } from './BranchPicker';
 import type { LookupState, PickerApi } from './Picker';
 
@@ -104,6 +105,22 @@ export function SelectionPanel({
           </Button>
         </div>
       </div>
+      {count > 0 && tracked.length === count && (
+        <div className="px-4 pt-3">
+          <SaveView
+            entries={tracked}
+            settings={{
+              by: 'person',
+              top: 8,
+              teamLevel: '',
+              teamFilter: '',
+              axis: 'time',
+              bucket: 'auto',
+              filters: { lang: [], project: [], group: [] },
+            }}
+          />
+        </div>
+      )}
       {statuses.error && count > 0 && (
         <div className="px-4 pt-3">
           <Alert tone="warning">Analysis statuses are not up to date: {statuses.error}</Alert>

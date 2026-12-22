@@ -193,6 +193,24 @@ and [project picker (light)](docs/screenshots/picker-light.png).
 - The group of a project is its namespace at analysis time; analyses made before this was
   recorded show under "(unknown group)" until they are analysed again.
 
+## Personal space and comparison
+
+Use **Save selection** in the picker or a dashboard. A dashboard also saves grouping,
+filters, team level, top count, axis and bucket size. Select an existing name in the form
+to replace it. **Pin branch** adds a single favourite. Reopen, rename, delete, export or
+erase from **Personal space** on the home page. Up to 50 named selections (80 characters
+per name), 200 favourites and 512 KiB in total. The existing per-selection URL limits apply.
+
+Opening a saved view checks every branch again with your current token. Unavailable entries
+stay saved and are listed separately. A project or group token shares its bot user's space.
+These settings survive sign-out and analysis purges. See [privacy](docs/accuracy-and-privacy.md).
+
+Use **Compare dates** on either dashboard to compare ownership at the ends of UTC days
+A and B. Pick A before B. Activity starts the day after A and includes B. Dates are limited
+to the timeline with a notice. A zero base shows a dash for relative change.
+**Share projects and dates** creates a dashboard link with `a=YYYY-MM-DD&b=YYYY-MM-DD`.
+Recipients use their own token, aliases and teams. Saved item links are private.
+
 ## People & teams
 
 ![People & teams (light)](docs/screenshots/people-light.png)
@@ -297,7 +315,7 @@ disable deletion by age. The worker purges expired analyses with their identitie
 ownership deltas and churn, plus expired finished jobs. It runs on startup and then every
 `WDW_PURGE_INTERVAL` (default `1h`) and reclaims unused database pages. The footer shows the
 effective retention. Superseded branch heads still expire 15 minutes after a replacement head
-is seen. *People & teams* configurations stay until the user deletes them.
+is seen. Personal spaces and *People & teams* configurations stay until the user deletes them.
 
 With `never`, the database and backups can grow as more branches are analysed and jobs finish.
 Current analyses retain authors’ names and emails until replaced or erased. See the

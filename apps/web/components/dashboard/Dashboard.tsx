@@ -8,8 +8,10 @@ import {
   visibleSummary,
   timeWindow,
   wholeDays,
+  type Dates,
   type GroupBy,
 } from '@/lib/aggregate';
+import { teamKey, UNASSIGNED_KEY } from '@/lib/people';
 import { selectionSearch } from '@/lib/selection';
 import type {
   AnalysisStatus,
@@ -43,6 +45,8 @@ import {
   useRefreshRulesFooter,
   whole,
 } from './common';
+import { SaveView, useSpace } from '../PersonalSpace';
+import { Compare } from './Compare';
 import { EChart } from './EChart';
 import { TeamSelect } from './TeamSelect';
 import { slotColor, useChartTheme } from './theme';
@@ -60,10 +64,12 @@ type Load =
 
 /** Single-project dashboard: status (and launch) of the branch's analysis, then its charts. */
 export function Dashboard({
+  initialDates,
   instance,
   projectId,
   branch,
 }: {
+  initialDates: Dates | null;
   instance: string;
   projectId: number;
   branch: string;
@@ -263,7 +269,7 @@ export function Dashboard({
       {status && !data && (
         <PendingCard status={status} launching={launching} onLaunch={() => void launch()} />
       )}
-      {data && <Charts data={data} />}
+      {data && <Charts data={data} initialDates={initialDates} query={query} />}
     </div>
   );
 }
@@ -338,15 +344,40 @@ const DIM_LABELS: Record<Dimension, [string, string, string, string]> = {
 const TOP_CHOICES = [3, 5, 8] as const;
 
 /** Charts and summary table of a published analysis, sharing dimension, legend and period. */
-function Charts({ data }: { data: DashboardData }) {
+function Charts({
+  data,
+  initialDates,
+  query,
+}: {
+  data: DashboardData;
+  initialDates: Dates | null;
+  query: string;
+}) {
+  const { opened } = useSpace();
+  const settings = opened?.item.settings;
+  const [dates, setDates] = useState(initialDates);
   const theme = useChartTheme();
-  const [dim, setDim] = useState<Dimension>('person');
-  const [level, setLevel] = useState('');
-  const [teamFilter, setTeamFilter] = useState('');
-  const [languages, setLanguages] = useState<string[]>([]);
+  const [dim, setDim] = useState<Dimension>(
+    settings?.by === 'team' || settings?.by === 'identity' || settings?.by === 'language'
+      ? settings.by
+      : 'person',
+  );
+  const [selectedLevel, setLevel] = useState(settings?.teamLevel ?? '');
+  const level = data.groups.hierarchy.some(
+    (t) => t.parent !== null && teamKey(t.parent) === selectedLevel,
+  )
+    ? selectedLevel
+    : '';
+  const [selectedTeam, setTeamFilter] = useState(settings?.teamFilter ?? '');
+  const teamFilter =
+    selectedTeam === UNASSIGNED_KEY ||
+    data.groups.hierarchy.some((t) => teamKey(t.name) === selectedTeam)
+      ? selectedTeam
+      : '';
+  const [languages, setLanguages] = useState<string[]>(settings?.filters.lang ?? []);
   const cube = useMemo(() => dashboardCube(data), [data]);
-  const [topN, setTopN] = useState<number>(8);
-  const [axis, setAxis] = useState<Axis>('time');
+  const [topN, setTopN] = useState<number>(settings?.top ?? 8);
+  const [axis, setAxis] = useState<Axis>(settings?.axis ?? 'time');
   // Entity keys hidden through the legend; kept when N changes, cleared with the dimension.
   const [hidden, setHidden] = useState<ReadonlySet<string>>(new Set());
   const [showAll, setShowAll] = useState(false);
@@ -379,10 +410,11 @@ function Charts({ data }: { data: DashboardData }) {
     () =>
       aggregate([cube], {
         ...options,
+        compare: dates,
         period: period ? [Math.floor(period[0] / DAY_MS), Math.floor(period[1] / DAY_MS)] : null,
         ...(period && axis === 'commit' ? { commitWindow: period } : {}),
       }),
-    [cube, options, period, axis],
+    [cube, options, period, axis, dates],
   );
   const { totalLines, bucket, commitCount } = result;
   const countsCommits = dim !== 'language' && commitCount !== undefined;
@@ -486,6 +518,21 @@ function Charts({ data }: { data: DashboardData }) {
 
   return (
     <div className="space-y-5">
+      <div className="flex flex-wrap items-start gap-2">
+        <SaveView
+          entries={[{ id: data.analysis.projectId, branch: data.analysis.branch }]}
+          settings={{
+            by: dim,
+            top: topN,
+            teamLevel: level,
+            teamFilter,
+            axis,
+            bucket: 'auto',
+            filters: { lang: languages, project: [], group: [] },
+          }}
+        />
+        <Compare data={result} dates={dates} onChange={setDates} selection={query} />
+      </div>
       <div className="flex flex-wrap items-center gap-x-5 gap-y-3" role="toolbar">
         <Segmented
           label="Lines by"
@@ -513,6 +560,11 @@ function Charts({ data }: { data: DashboardData }) {
           selected={languages}
           onChange={choose(setLanguages)}
         />
+        {languages.length > 0 && (
+          <Button variant="ghost" onClick={() => choose(setLanguages)([])}>
+            Clear languages
+          </Button>
+        )}
         <Segmented
           label="Show"
           value={String(topN)}

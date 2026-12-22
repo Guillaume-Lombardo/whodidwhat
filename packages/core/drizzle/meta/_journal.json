@@ -36,6 +36,13 @@
       "when": 1797940560705,
       "tag": "0004_force_refresh",
       "breakpoints": true
+    },
+    {
+      "idx": 5,
+      "version": "6",
+      "when": 1797943358907,
+      "tag": "0005_personal_spaces",
+      "breakpoints": true
     }
   ]
 }
