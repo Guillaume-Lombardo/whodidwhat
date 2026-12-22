@@ -1,4 +1,6 @@
 import { describe, expect, it } from 'vitest';
+import { areaChart, pointTimes } from '../components/dashboard/common';
+import { LIGHT } from '../components/dashboard/theme';
 import {
   bucketFor,
   timeWindow,
@@ -255,4 +257,33 @@ it('keeps the first partial week and includes the end day of a time zoom', () =>
   const xs = [4 * DAY, 11 * DAY, 18 * DAY];
   expect(timeWindow(xs, DAY, 0, 50)).toEqual([DAY, 12 * DAY - 1]);
   expect(timeWindow(xs, DAY, 25, 75)).toEqual([7 * DAY, 15 * DAY - 1]);
+});
+
+it('keeps daily detail for a local one-week zoom into a long history', () => {
+  const data = sample();
+  const last = day('2024-01-01');
+  const days = [
+    last - 7300,
+    last - 100,
+    last - 50,
+    ...Array.from({ length: 7 }, (_, i) => last - 6 + i),
+  ];
+  data.commits.time = days.map((d) => d * 86400);
+  data.churn.forEach((row, i) => {
+    row[0] = days[i] ?? last;
+  });
+  const result = view(data, { axis: 'time', bucket: 'auto', period: [last - 6, last] });
+  expect(result.bucket).toBe('day');
+  expect(visibleSummary(result, new Set()).bars).toHaveLength(7);
+  expect(result.series[3]?.values.slice(-7)).toEqual(new Array(7).fill(70));
+});
+
+it('draws a marker when a whole history fits in one time bucket', () => {
+  const data = sample();
+  const start = day('2024-01-01') * 86400;
+  data.commits.time = data.commits.time.map((_, i) => start + i * 3600);
+  const result = view(data, { axis: 'time' });
+  const series = result.series.map((s, i) => ({ ...s, id: String(i), color: LIGHT.others }));
+  const chart = areaChart(result, series, pointTimes(result), LIGHT, new Set(), null);
+  expect(chart.series).toMatchObject(series.map(() => ({ symbol: 'circle', showSymbol: true })));
 });

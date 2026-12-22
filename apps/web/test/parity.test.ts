@@ -224,3 +224,21 @@ it('preserves simultaneous commits and the old totals while merging email case v
     db.$client.close();
   }
 });
+
+it('uses the same email spelling for an unaliased person in both readers', () => {
+  const db = openDatabase(':memory:');
+  try {
+    const [p] = fixtures(db);
+    if (!p) throw new Error('Missing fixture');
+    const local = dashboardCube({
+      ...p.data,
+      groups: groupIdentities(p.data.identities, emptyPeopleDoc()),
+    });
+    for (const cube of [local, p.cube]) {
+      const result = aggregate([cube], { ...options, people: peopleResolver(emptyPeopleDoc()) });
+      expect(result.rows.find((r) => r.name === 'Ana')?.detail).toBe('a@example.org');
+    }
+  } finally {
+    db.$client.close();
+  }
+});

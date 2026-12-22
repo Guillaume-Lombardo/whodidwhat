@@ -343,7 +343,9 @@ function entityKeys(
           ? { key: r.personKey, name: r.personName, detail: r.personDetail }
           : { ...(rollup.get(r.teamKey) ?? { key: r.teamKey, name: r.teamName }), detail: null },
       );
-      const byKey = new Map(entities.map((e) => [e.key, e]));
+      // Match groupIdentities: keep the first spelling of a loose person's email.
+      const byKey = new Map<string, EntityInfo>();
+      for (const entity of entities) if (!byKey.has(entity.key)) byKey.set(entity.key, entity);
       return {
         ofRow: (person) => entities[person]?.key ?? '',
         info: (key) => byKey.get(key) ?? { key, name: key, detail: null },
@@ -469,21 +471,23 @@ export function aggregate(cubes: readonly ProjectCube[], opts: AggregateOptions)
   const pStart = empty ? 0 : Math.max(firstDay, Math.min(opts.period?.[0] ?? firstDay, lastDay));
   const pEnd = empty ? 0 : Math.min(lastDay, Math.max(opts.period?.[1] ?? lastDay, pStart));
 
+  const commits = selected.length === 1 ? selected[0]?.commits : undefined;
+  // No network payload for a local zoom. Keep daily detail for long histories,
+  // but still bound allocations for extreme committer dates.
+  const bucketLimit = commits ? 40_000 : MAX_BUCKETS;
   let bucket: Bucket =
     opts.bucket === 'auto' ? bucketFor(pStart * DAY_MS, (pEnd + 1) * DAY_MS) : opts.bucket;
   let bucketAdjusted = false;
   if (!empty) {
     for (;;) {
       const coarser = COARSER[bucket];
-      if (coarser === null || bucketCount(firstDay, lastDay, bucket) <= MAX_BUCKETS) break;
+      if (coarser === null || bucketCount(firstDay, lastDay, bucket) <= bucketLimit) break;
       bucket = coarser;
       bucketAdjusted = opts.bucket !== 'auto';
     }
   }
   const buckets = empty ? [] : bucketStarts(firstDay, lastDay, bucket);
   const nb = buckets.length;
-  const single = selected.length === 1 ? selected[0] : undefined;
-  const commits = single?.commits;
   const perCommit = opts.axis === 'commit';
   if (perCommit && !commits) throw new Error('Commit axis requires a single commit history');
   const points = perCommit && commits ? commits.time.length : nb;

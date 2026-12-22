@@ -81,7 +81,10 @@ documented and versioned rules, not enterprise-critical. Repos < 10k commits eac
   A commit-axis drag retains its exact time range for ownership and commit counts. Commits at
   the same second count together at a boundary. Churn has day precision on either axis and
   counts only days inside the period, even for partial weeks or months. A period with no
-  commit carries forward the last ownership and counts no commits.
+  commit carries forward the last ownership and counts no commits. Local zoom keeps daily
+  detail for histories over 4,000 days because no chart payload crosses the network. The
+  browser falls back to coarser buckets above 40,000 points to bound the cost of extreme
+  committer dates. A single time bucket is drawn with markers.
 - **Grouping and filters.** Both views merge identities by exact name and lower-cased email
   (§5), including case variants formerly split by local id in a single project's identity view.
   After filtering, rank entities with ownership or churn rows by head lines, breaking ties by
