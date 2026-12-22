@@ -1,5 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import { areaChart, pointTimes } from '../components/dashboard/common';
+import { zoomPeriod } from '../components/dashboard/period';
 import { LIGHT } from '../components/dashboard/theme';
 import {
   bucketFor,
@@ -260,6 +261,33 @@ it('keeps the first partial week and includes the end day of a time zoom', () =>
   // Drag a two-day selection just short of one day to the right.
   const pct = (offset: number) => (100 * offset) / (18 * DAY - 1);
   expect(timeWindow(xs, DAY, pct(0.9 * DAY), pct(2.9 * DAY - 1))).toEqual([2 * DAY, 4 * DAY - 1]);
+});
+
+describe('combined slider on a ten-day timeline', () => {
+  const timeline: [number, number] = [0, 9 * DAY];
+  const xs = [10 * DAY - 1];
+  // Each pair gives the requested dates and the positions of their visible handles.
+  describe.each([
+    ['open', -Infinity, Infinity, 0, 100],
+    ['interior', 2, 7, 20, 80],
+    ['at the edge', 0, 9, 0, 100],
+    ['hidden by a filter', -1, 10, 0, 100],
+  ] as const)('%s', (_, from, to, start, end) => {
+    const zoom = (a: number, b: number) =>
+      zoomPeriod(xs, timeline, [from * DAY, to * DAY], a, b)?.map((ms) => Math.floor(ms / DAY));
+    it('moves the right handle and preserves the left bound', () => {
+      expect(zoom(start, 60)).toEqual([from, 5]);
+    });
+    it('moves the left handle and preserves the right bound', () => {
+      expect(zoom(40, end)).toEqual([4, to]);
+    });
+  });
+  it('opens each side when moving its handle from the interior to the edge', () => {
+    const requested: [number, number] = [2 * DAY, 7 * DAY];
+    expect(zoomPeriod(xs, timeline, requested, 0, 80)).toEqual([-Infinity, 8 * DAY - 1]);
+    expect(zoomPeriod(xs, timeline, requested, 20, 100)).toEqual([2 * DAY, Infinity]);
+    expect(zoomPeriod(xs, timeline, requested, 0, 100)).toBeNull();
+  });
 });
 
 it('keeps daily detail for a local one-week zoom into a long history', () => {

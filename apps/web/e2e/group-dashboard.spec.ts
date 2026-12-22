@@ -1,4 +1,43 @@
+import type { Page } from '@playwright/test';
 import { BASE, expect, signIn, test } from './helpers';
+
+async function openCombinedDashboard(page: Page) {
+  await signIn(page, undefined, '', false);
+  // Make both analyses available even when this test runs on its own.
+  await page.goto(`${BASE}/dashboard?p=101:main&p=111:develop`);
+  const coverage = page.getByTestId('coverage');
+  await expect(coverage).toBeVisible();
+  const missing = page.getByRole('button', { name: /^Analyze missing/ });
+  if (await missing.isVisible()) await missing.click();
+  await expect(coverage).toContainText('2/2 projects in the charts', { timeout: 150_000 });
+
+  return coverage;
+}
+
+async function filterCli(page: Page) {
+  await page.getByRole('button', { name: 'Projects', exact: true }).click();
+  await page.getByRole('checkbox', { name: 'platform/tools/cli' }).click();
+  await page.getByRole('button', { name: 'Apply' }).click();
+}
+
+const aggregate = '**/api/analyses/aggregate?**';
+
+async function holdNextAggregate(page: Page) {
+  let release!: () => void;
+  const held = new Promise<void>((resolve) => {
+    release = resolve;
+  });
+  await page.route(
+    aggregate,
+    async (route) => {
+      const response = await route.fetch();
+      await held;
+      await route.fulfill({ response });
+    },
+    { times: 1 },
+  );
+  return release;
+}
 
 /**
  * Several projects through the real worker: "Analyze selection" starts the missing ones within
@@ -45,9 +84,7 @@ test.describe('combined dashboard', () => {
     await expect(table.getByText('platform/tools', { exact: true })).toBeVisible();
 
     // Cross filter: only the cli project.
-    await page.getByRole('button', { name: 'Projects', exact: true }).click();
-    await page.getByRole('checkbox', { name: 'platform/tools/cli' }).click();
-    await page.getByRole('button', { name: 'Apply' }).click();
+    await filterCli(page);
     await expect(table.getByText('platform', { exact: true })).toHaveCount(0);
     await expect(table.getByText('platform/tools', { exact: true })).toBeVisible();
     await page.getByRole('button', { name: 'Clear filters' }).click();
@@ -58,34 +95,183 @@ test.describe('combined dashboard', () => {
     await expect(page.getByText('per day', { exact: true })).toBeVisible();
     const to = page.getByLabel('To', { exact: true });
     await to.fill('2024-01-31');
-    await expect(to).toHaveValue('2024-01-31');
-    let resume!: () => void;
-    const pending = new Promise<void>((resolve) => {
-      resume = resolve;
-    });
-    await page.route(
-      '**/api/analyses/aggregate?**',
-      async (route) => {
-        await pending;
-        await route.continue();
-      },
-      { times: 1 },
-    );
+    await expect(page.getByTestId('period')).toContainText('Jan 31, 2024');
+    const resume = await holdNextAggregate(page);
     const chart = page.getByRole('img', { name: /Stacked area chart/ });
     const canvas = chart.locator('canvas');
     const y = await canvas.evaluate((el) => el.clientHeight - 18);
     try {
       await canvas.dragTo(canvas, { sourcePosition: { x: 65, y }, targetPosition: { x: 450, y } });
       await expect(page.getByText('Updating…')).toBeVisible();
+      await expect(to).not.toHaveValue('2024-01-31');
       await canvas.hover({ position: { x: 500, y: 120 } });
       await expect(chart).toContainText(/End of (?!Jan )/);
     } finally {
       resume();
     }
-    await expect(to).not.toHaveValue('2024-01-31');
+    await expect(page.getByTestId('period')).not.toContainText('Jan 31, 2024');
 
     await page.getByRole('radio', { name: 'Month' }).click();
     await expect(page.getByText('per month', { exact: true })).toBeVisible();
+  });
+
+  test('keeps the latest period across overlapping requests and retries', async ({ page }) => {
+    test.setTimeout(180_000);
+    await openCombinedDashboard(page);
+    const from = page.getByLabel('From', { exact: true });
+    const to = page.getByLabel('To', { exact: true });
+    const period = page.getByTestId('period');
+    const full = await period.innerText();
+
+    // By default, release the first response after the next selection has rendered.
+    async function overlap(
+      first: () => Promise<void>,
+      second: (release: () => void) => Promise<void>,
+      expected: [string | null, string | null],
+    ) {
+      const release = await holdNextAggregate(page);
+      const [old] = await Promise.all([page.waitForRequest(aggregate), first()]);
+      try {
+        const [latest] = await Promise.all([page.waitForRequest(aggregate), second(release)]);
+        const params = new URL(latest.url()).searchParams;
+        expect([params.get('from'), params.get('to')]).toEqual(expected);
+        await expect(page.getByText('Updating…')).toBeHidden();
+      } finally {
+        release();
+      }
+      const late = await old.response();
+      expect(late?.ok()).toBe(true);
+      await late?.finished();
+      // Give the browser a paint after processing the stale response.
+      await page.evaluate(
+        () =>
+          new Promise<void>((resolve) =>
+            requestAnimationFrame(() => requestAnimationFrame(() => resolve())),
+          ),
+      );
+    }
+
+    await overlap(
+      () => from.fill('2024-02-01'),
+      () => to.fill('2024-10-30'),
+      ['2024-02-01', '2024-10-30'],
+    );
+    await expect(from).toHaveValue('2024-02-01');
+    await expect(to).toHaveValue('2024-10-30');
+    await expect(period).toHaveText('Feb 1, 2024 – Oct 30, 2024');
+
+    await overlap(
+      () => to.fill('2024-08-31'),
+      async () => {
+        await page.getByRole('button', { name: 'Compare dates' }).click();
+        await expect(page.getByLabel('Date B')).toHaveValue('2024-08-31');
+        await from.fill('2024-03-01');
+      },
+      ['2024-03-01', '2024-08-31'],
+    );
+    await expect(period).toHaveText('Mar 1, 2024 – Aug 31, 2024');
+
+    await overlap(
+      () => to.fill('2024-04-01'),
+      () => from.fill('2024-05-01'),
+      ['2024-05-01', '2024-05-01'],
+    );
+    await expect(period).toHaveText('May 1, 2024 – May 1, 2024');
+
+    await overlap(
+      () => from.fill('2024-02-01'),
+      () => page.getByRole('button', { name: 'Reset period' }).click(),
+      [null, null],
+    );
+    await expect(period).toHaveText(full);
+
+    const clear = () => page.getByRole('button', { name: 'Clear filters' }).click();
+    await filterCli(page);
+    await expect(to).toHaveValue('2024-02-07');
+    await overlap(clear, () => from.fill('2024-01-15'), ['2024-01-15', null]);
+    await page.getByRole('button', { name: 'Reset period' }).click();
+    await expect(period).toHaveText(full);
+
+    await overlap(
+      () => to.fill('2024-10-30'),
+      () => filterCli(page),
+      [null, '2024-10-30'],
+    );
+    const canvas = page.getByRole('img', { name: /Stacked area chart/ }).locator('canvas');
+    await overlap(clear, async () => {
+      const y = await canvas.evaluate((el) => el.clientHeight - 18);
+      await canvas.dragTo(canvas, { sourcePosition: { x: 43, y }, targetPosition: { x: 294, y } });
+    }, ['2024-01-15', '2024-10-30']);
+    await expect(period).toHaveText('Jan 15, 2024 – Oct 30, 2024');
+    // The filter response arrives between movements of the left handle. Taking it all
+    // the way to the edge must still preserve the hidden right bound.
+    await filterCli(page);
+    await expect(to).toHaveValue('2024-02-07');
+    await overlap(
+      clear,
+      async (release) => {
+        const y = await canvas.evaluate((el) => el.clientHeight - 18);
+        await canvas.hover({ position: { x: 275, y } });
+        await page.mouse.down();
+        await canvas.hover({ position: { x: 300, y } });
+        release();
+        await expect(page.getByText('Updating…')).toBeHidden();
+        await canvas.hover({ position: { x: 20, y } });
+        await page.mouse.up();
+      },
+      [null, '2024-10-30'],
+    );
+    await expect(period).toHaveText('Jan 8, 2024 – Oct 30, 2024');
+
+    await filterCli(page);
+    // The shorter project limits the controls without discarding the original request.
+    await expect(to).toHaveValue('2024-02-07');
+    await overlap(clear, () => from.fill('2024-01-16'), ['2024-01-16', '2024-10-30']);
+    await expect(period).toHaveText('Jan 16, 2024 – Oct 30, 2024');
+
+    await page.route(aggregate, (route) => route.fulfill({ status: 503 }), { times: 1 });
+    await to.fill('2024-06-30');
+    await page.getByRole('button', { name: 'Try again' }).click();
+    await expect(period).toHaveText('Jan 16, 2024 – Jun 30, 2024');
+  });
+
+  test('keeps an explicit date at either edge until its own handle moves', async ({ page }) => {
+    test.setTimeout(180_000);
+    await openCombinedDashboard(page);
+    const from = page.getByLabel('From', { exact: true });
+    const to = page.getByLabel('To', { exact: true });
+    const period = page.getByTestId('period');
+    const full = await period.innerText();
+    const canvas = page.getByRole('img', { name: /Stacked area chart/ }).locator('canvas');
+    const drag = async (x: number, target: number) => {
+      const y = await canvas.evaluate((el) => el.clientHeight - 18);
+      const [request] = await Promise.all([
+        page.waitForRequest(aggregate, { timeout: 5000 }),
+        canvas.dragTo(canvas, { sourcePosition: { x, y }, targetPosition: { x: target, y } }),
+      ]);
+      const params = new URL(request.url()).searchParams;
+      return [params.get('from'), params.get('to')];
+    };
+
+    await to.fill('2024-02-07');
+    await expect(period).toHaveText('Jan 8, 2024 – Feb 7, 2024');
+    await filterCli(page);
+    await expect(to).toHaveAttribute('max', '2024-02-07');
+    expect(await drag(43, 294)).toEqual(['2024-01-15', '2024-02-07']);
+    await expect(period).toHaveText('Jan 15, 2024 – Feb 7, 2024');
+    await page.getByRole('button', { name: 'Clear filters' }).click();
+    await expect(to).toHaveAttribute('max', '2025-01-17');
+    await expect(to).toHaveValue('2024-02-07');
+
+    await filterCli(page);
+    await expect(to).toHaveAttribute('max', '2024-02-07');
+    await from.fill('2024-01-08');
+    await expect(period).toHaveText('Jan 8, 2024 – Feb 7, 2024');
+    expect(await drag(1071, 825)).toEqual(['2024-01-08', '2024-01-31']);
+    await expect(period).toHaveText('Jan 8, 2024 – Jan 31, 2024');
+    expect(await drag(839, 1080)).toEqual(['2024-01-08', null]);
+    await page.getByRole('button', { name: 'Clear filters' }).click();
+    await expect(period).toHaveText(full);
   });
 
   test('keeps the theme chosen before hydration', async ({ page }) => {
@@ -109,14 +295,7 @@ test('home opens analysed projects, a selected dashboard, and a group with its s
   page,
 }) => {
   test.setTimeout(180_000);
-  await signIn(page, undefined, '', false);
-  // Make both analyses available even when this test runs on its own.
-  await page.goto(`${BASE}/dashboard?p=101:main&p=111:develop`);
-  const coverage = page.getByTestId('coverage');
-  await expect(coverage).toBeVisible();
-  const missing = page.getByRole('button', { name: /^Analyze missing/ });
-  if (await missing.isVisible()) await missing.click();
-  await expect(coverage).toContainText('2/2 projects in the charts', { timeout: 150_000 });
+  const coverage = await openCombinedDashboard(page);
 
   const dashboard = (path: string, branch: string) =>
     page.getByRole('link', { name: `Open dashboard for ${path} (${branch})`, exact: true });

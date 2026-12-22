@@ -18,11 +18,13 @@ const date = (d: number) => isoDay(d * DAY_MS);
 
 export function Compare({
   data,
+  period = data.period,
   dates,
   onChange,
   selection,
 }: {
   data: AggregateData;
+  period?: AggregateData['period'];
   dates: Dates | null;
   onChange: (dates: Dates | null) => void;
   selection: string;
@@ -35,11 +37,11 @@ export function Compare({
   if (!open)
     return (
       <Button
-        disabled={!data.period}
+        disabled={!period}
         onClick={() => {
-          if (!data.period) return;
-          setA(isoDay(data.period[0]));
-          setB(isoDay(data.period[1]));
+          if (!period) return;
+          setA(isoDay(period[0]));
+          setB(isoDay(period[1]));
           setOpen(true);
         }}
       >

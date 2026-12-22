@@ -4,7 +4,6 @@ import Link from 'next/link';
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
   visibleSummary,
-  timeWindow,
   type AggregateData,
   type BucketChoice,
   type Dates,
@@ -40,6 +39,7 @@ import {
 import { SaveView, useSpace } from '../PersonalSpace';
 import { ConcentrationTable } from './ConcentrationTable';
 import { Compare } from './Compare';
+import { visiblePeriod, zoomPeriod } from './period';
 import { EChart } from './EChart';
 import { TeamSelect } from './TeamSelect';
 import { slotColor, useChartTheme } from './theme';
@@ -128,8 +128,8 @@ export function GroupDashboard({
     if (by === 'team' && teamLevel) params.set('teamLevel', JSON.stringify(teamLevel));
     if (teamFilter) params.set('team', JSON.stringify(teamFilter));
     if (period) {
-      params.set('from', isoDay(period[0]));
-      params.set('to', isoDay(period[1]));
+      if (Number.isFinite(period[0])) params.set('from', isoDay(period[0]));
+      if (Number.isFinite(period[1])) params.set('to', isoDay(period[1]));
     }
     for (const [name, values] of Object.entries(filters) as [keyof Filters, string[]][])
       for (const v of values) params.append(name, v);
@@ -293,7 +293,13 @@ export function GroupDashboard({
         settings={{ combined: true, by, top, bucket, filters, teamFilter, teamLevel, axis: 'time' }}
       />
       {view?.data && (
-        <Compare data={view.data} dates={dates} onChange={setDates} selection={selection} />
+        <Compare
+          data={view.data}
+          period={visiblePeriod(period, view.data.timeline) ?? view.data.timeline}
+          dates={dates}
+          onChange={setDates}
+          selection={selection}
+        />
       )}
       {view?.data && (
         <Charts
@@ -307,7 +313,7 @@ export function GroupDashboard({
           top={top}
           bucket={bucket}
           filters={filters}
-          period={period}
+          requestedPeriod={period}
           onBy={setBy}
           onTop={setTop}
           onBucket={setBucket}
@@ -463,7 +469,7 @@ function Coverage({
 
 /** Charts, filters and summary of the combined data; every control reads the server again. */
 function Charts({
-  data,
+  data: latest,
   by,
   teamLevel,
   teamFilter,
@@ -472,7 +478,7 @@ function Charts({
   top,
   bucket,
   filters,
-  period,
+  requestedPeriod,
   onBy,
   onTop,
   onBucket,
@@ -488,7 +494,7 @@ function Charts({
   top: number;
   bucket: BucketChoice;
   filters: Filters;
-  period: [number, number] | null;
+  requestedPeriod: [number, number] | null;
   onBy: (v: GroupBy) => void;
   onTop: (v: number) => void;
   onBucket: (v: BucketChoice) => void;
@@ -498,8 +504,9 @@ function Charts({
   const theme = useChartTheme();
   const [hidden, setHidden] = useState<ReadonlySet<string>>(new Set());
   const [showAll, setShowAll] = useState(false);
-  const drag = useRef<[number, number] | null | undefined>(undefined);
-  const [snap, setSnap] = useState(0);
+  // Keep the slider's scale fixed for the gesture, even if a filter response arrives.
+  const [dragData, setDragData] = useState<AggregateData | null>(null);
+  const data = dragData ?? latest;
   const debounce = useRef<ReturnType<typeof setTimeout> | undefined>(undefined);
   useEffect(() => () => clearTimeout(debounce.current), []);
 
@@ -511,10 +518,14 @@ function Charts({
   const timeline = data.timeline;
   const [start, end] = data.period ?? [0, 0];
   const endMs = end + DAY_MS - 1;
+  const [from, to] = visiblePeriod(requestedPeriod, timeline) ?? timeline ?? [0, 0];
+  // Leave untouched bounds open, as in the aggregate API. The visible timeline may
+  // still belong to a project filter that has just been cleared.
+  const [requestedFrom, requestedTo] = requestedPeriod ?? [-Infinity, Infinity];
 
   const choosePeriod = (next: [number, number] | null) => {
     clearTimeout(debounce.current);
-    drag.current = undefined;
+    setDragData(null);
     onPeriod(next);
   };
   const toggle = (key: string) =>
@@ -533,28 +544,22 @@ function Charts({
         batch?: { start?: number; end?: number }[];
       };
       const z = e.batch?.[0] ?? e;
-      if (z.start === undefined || z.end === undefined || xs.length === 0) return;
-      const isFull = z.start <= 0 && z.end >= 100;
-      const next: [number, number] | null = isFull
-        ? null
-        : timeWindow(xs, timeline?.[0] ?? 0, z.start, z.end);
-      drag.current = next;
+      if (z.start === undefined || z.end === undefined || !timeline || xs.length === 0) return;
+      const range = zoomPeriod(xs, timeline, requestedPeriod, z.start, z.end);
+      setDragData(data);
       clearTimeout(debounce.current);
       debounce.current = setTimeout(() => {
-        drag.current = undefined;
-        // Only snap locally if the dates stayed the same. Otherwise leave the
-        // slider in place until the server returns the new summary.
-        if (next && next[0] === start && next[1] === endMs) setSnap((n) => n + 1);
-        onPeriod(next);
+        setDragData(null);
+        onPeriod(range);
       }, 400);
     },
-    [xs, timeline, onPeriod, start, endMs],
+    [data, xs, timeline, onPeriod, requestedPeriod],
   );
   const handlers = useMemo(() => ({ datazoom: onZoom }), [onZoom]);
 
   const areaOption = useMemo(
-    () => areaChart(data, series, xs, theme, hidden, drag.current),
-    [data, series, xs, theme, hidden, snap],
+    () => areaChart(data, series, xs, theme, hidden, visiblePeriod(requestedPeriod, timeline)),
+    [data, series, xs, theme, hidden, requestedPeriod, timeline],
   );
 
   const { bars, rows, periodTotal } = useMemo(() => visibleSummary(data, hidden), [data, hidden]);
@@ -650,22 +655,22 @@ function Charts({
           <div className="ml-auto flex flex-wrap items-center gap-2 text-xs text-zinc-600 dark:text-zinc-400">
             <DateField
               label="From"
-              value={start}
+              value={from}
               min={timeline[0]}
-              max={end}
-              onChange={(v) => choosePeriod([v, Math.max(v, end)])}
+              max={to}
+              onChange={(v) => choosePeriod([v, Math.max(v, requestedTo)])}
             />
             <DateField
               label="To"
-              value={end}
-              min={start}
+              value={to}
+              min={from}
               max={timeline[1]}
-              onChange={(v) => choosePeriod([Math.min(start, v), v])}
+              onChange={(v) => choosePeriod([Math.min(requestedFrom, v), v])}
             />
             <span data-testid="period">
               {dateFmt.format(start)} – {dateFmt.format(end)}
             </span>
-            {period && (
+            {requestedPeriod && (
               <Button
                 variant="ghost"
                 className="px-2 py-1 text-xs"
