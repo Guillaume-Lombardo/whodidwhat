@@ -472,8 +472,8 @@ function Charts({
   const theme = useChartTheme();
   const [hidden, setHidden] = useState<ReadonlySet<string>>(new Set());
   const [showAll, setShowAll] = useState(false);
-  const periodRef = useRef<[number, number] | null>(period);
-  const [rebuild, setRebuild] = useState(0);
+  const drag = useRef<[number, number] | null | undefined>(undefined);
+  const [snap, setSnap] = useState(0);
   const debounce = useRef<ReturnType<typeof setTimeout> | undefined>(undefined);
   useEffect(() => () => clearTimeout(debounce.current), []);
 
@@ -488,9 +488,8 @@ function Charts({
 
   const choosePeriod = (next: [number, number] | null) => {
     clearTimeout(debounce.current);
-    periodRef.current = next;
+    drag.current = undefined;
     onPeriod(next);
-    setRebuild((r) => r + 1);
   };
   const toggle = (key: string) =>
     setHidden((h) => {
@@ -513,19 +512,23 @@ function Charts({
       const next: [number, number] | null = isFull
         ? null
         : timeWindow(xs, timeline?.[0] ?? 0, z.start, z.end);
-      periodRef.current = next;
+      drag.current = next;
       clearTimeout(debounce.current);
-      // The server recomputes the summary (and possibly the bucket) for the period.
-      debounce.current = setTimeout(() => onPeriod(next), 400);
+      debounce.current = setTimeout(() => {
+        drag.current = undefined;
+        // Only snap locally if the dates stayed the same. Otherwise leave the
+        // slider in place until the server returns the new summary.
+        if (next && next[0] === start && next[1] === endMs) setSnap((n) => n + 1);
+        onPeriod(next);
+      }, 400);
     },
-    [xs, timeline, onPeriod],
+    [xs, timeline, onPeriod, start, endMs],
   );
   const handlers = useMemo(() => ({ datazoom: onZoom }), [onZoom]);
 
   const areaOption = useMemo(
-    () => areaChart(data, series, xs, theme, hidden, periodRef.current),
-    // `rebuild` re-applies a period set from the date fields (read from the ref).
-    [data, series, xs, theme, hidden, rebuild],
+    () => areaChart(data, series, xs, theme, hidden, drag.current),
+    [data, series, xs, theme, hidden, snap],
   );
 
   const { bars, rows, periodTotal } = useMemo(() => visibleSummary(data, hidden), [data, hidden]);

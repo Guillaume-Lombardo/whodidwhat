@@ -715,16 +715,22 @@ export function wholeDays(start: number, end: number): [number, number] {
   return [Math.floor(start / DAY_MS) * DAY_MS, (Math.floor(end / DAY_MS) + 1) * DAY_MS - 1];
 }
 
-/** A slider window on bucket ends covers whole UTC days. Include the first partial
- * bucket from the start of the history when the left handle is at zero. */
+/** Mirror the time axis exactly, including the first partial bucket. ECharts
+ * rounds time coordinates to milliseconds, including fractional slider positions. */
 export function timeWindow(
   xs: readonly number[],
   firstDayMs: number,
   start: number,
   end: number,
 ): [number, number] {
-  const lo = xs[0] ?? firstDayMs;
-  const hi = xs.at(-1) ?? lo;
-  const at = (pct: number) => lo + ((hi - lo) * pct) / 100;
-  return wholeDays(start <= 0 ? firstDayMs : at(start), at(end));
+  const span = (xs.at(-1) ?? firstDayMs) - firstDayMs;
+  const at = (pct: number) => firstDayMs + Math.round((span * pct) / 100);
+  // Moving a whole-day selection by a fraction of a day must not widen it.
+  // Snap the bar as a unit. Resizing a handle still includes both days touched.
+  const width = Math.round((span * (end - start)) / 100) + 1;
+  if (width % DAY_MS === 0) {
+    const from = Math.round(at(start) / DAY_MS) * DAY_MS;
+    return [from, from + width - 1];
+  }
+  return wholeDays(at(start), at(end));
 }

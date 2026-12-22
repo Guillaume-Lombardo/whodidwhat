@@ -5,6 +5,7 @@ import { useEffect, useState } from 'react';
 import * as Popover from '@radix-ui/react-popover';
 import {
   DAY_MS,
+  wholeDays,
   type Bucket,
   type AggregateData,
   type AggregateSeries,
@@ -335,14 +336,11 @@ export function FilterMenu({
   );
 }
 
-/**
- * x of each bucket's point: its last day inside the timeline (the value is the lines owned at the
- * end of the bucket).
- */
+/** Place ownership at the last millisecond of each bucket inside the timeline. */
 export function pointTimes(data: AggregateData): number[] {
   if (!data.timeline) return [];
-  const last = data.timeline[1];
-  return data.buckets.map((t, i) => Math.min((data.buckets[i + 1] ?? Infinity) - DAY_MS, last));
+  const limit = data.timeline[1] + DAY_MS;
+  return data.buckets.map((_, i) => (data.buckets[i + 1] ?? limit) - 1);
 }
 
 export function areaChart(
@@ -351,10 +349,14 @@ export function areaChart(
   xs: number[],
   theme: ChartTheme,
   hidden: ReadonlySet<string>,
-  period: [number, number] | null,
+  period: [number, number] | null = data.period,
   commits?: DashboardData['commits'],
 ): ChartOption {
-  let zoom = period ? { startValue: period[0], endValue: period[1] } : {};
+  const timePeriod = !commits && data.period ? wholeDays(...data.period) : null;
+  // A combined response can arrive during a newer drag. Keep the latest zoom,
+  // but use the response's own dates for its summary points and labels.
+  const range = !commits && period ? wholeDays(...period) : null;
+  let zoom = range ? { startValue: range[0], endValue: range[1] } : {};
   if (period && commits) {
     const first = commits.time.findIndex((t) => t * 1000 >= period[0]);
     const last = commits.time.findLastIndex((t) => t * 1000 <= period[1]);
@@ -363,6 +365,30 @@ export function areaChart(
       zoom = { startValue: Math.min(first, last), endValue: Math.max(first, last) };
     else zoom = {};
   }
+  // The final week or month can extend beyond the selected day. Insert the exact
+  // summary there, keeping later bucket ends available when the user zooms out.
+  const first = timePeriod ? xs.findIndex((x) => x >= timePeriod[0]) : -1;
+  const last = timePeriod ? xs.findIndex((x) => x >= timePeriod[1]) : -1;
+  const partial = timePeriod && xs[last] !== timePeriod[1];
+  const lines = new Map(Object.entries(data.moreRowLines));
+  if (partial) {
+    for (const row of data.rows) lines.set(row.series, (lines.get(row.series) ?? 0) + row.lines);
+  }
+  const points = (s: ShownSeries) => {
+    const values = s.values.map((v, i) => [commits ? i : (xs[i] ?? 0), v, i]);
+    if (timePeriod) {
+      if (partial) values.splice(last, 0, [timePeriod[1], lines.get(s.key) ?? 0, -1]);
+      // Extend the first visible value to the left edge, even for a single day.
+      const point = values[first];
+      if (point) values.splice(first, 0, [timePeriod[0], point[1] ?? 0, point[2] ?? 0]);
+    }
+    return values;
+  };
+  const timeLabel = (index: number) =>
+    timePeriod && (index === -1 || xs[index] === timePeriod[1])
+      ? dateFmt.format(timePeriod[1])
+      : bucketLabel(data.buckets[index] ?? 0, data.bucket);
+  const filterMode = commits ? 'none' : 'filter';
   return {
     animation: false,
     useUTC: true,
@@ -381,7 +407,7 @@ export function areaChart(
         const idx = list[0]?.value[2] ?? 0;
         const head = commits
           ? `<div style="margin-bottom:4px"><b>${escapeHtml(dateFmt.format((commits.time[idx] ?? 0) * 1000))}</b> · <span style="font-family:monospace">${escapeHtml(commits.sha[idx] ?? '')}</span>${commits.merge[idx] ? ' · merge' : ''}</div>`
-          : `<div style="margin-bottom:4px"><b>End of ${escapeHtml(bucketLabel(data.buckets[idx] ?? 0, data.bucket))}</b></div>`;
+          : `<div style="margin-bottom:4px"><b>End of ${escapeHtml(timeLabel(idx))}</b></div>`;
         let total = 0;
         const lines = [...list]
           .reverse()
@@ -409,17 +435,23 @@ export function areaChart(
           axisLabel: { color: theme.muted, formatter: (v: number) => `#${String(v + 1)}` },
           splitLine: { show: false },
         }
-      : { type: 'time', ...axisStyle(theme), splitLine: { show: false } },
+      : {
+          type: 'time',
+          min: data.timeline?.[0],
+          max: xs.at(-1),
+          ...axisStyle(theme),
+          splitLine: { show: false },
+        },
     yAxis: {
       type: 'value',
       ...axisStyle(theme),
       axisLabel: { color: theme.muted, formatter: (v: number) => compact.format(v) },
     },
     dataZoom: [
-      { type: 'inside', filterMode: 'none', ...zoom },
+      { type: 'inside', filterMode, ...zoom },
       {
         type: 'slider',
-        filterMode: 'none',
+        filterMode,
         height: 20,
         bottom: 8,
         ...zoom,
@@ -449,8 +481,8 @@ export function areaChart(
       areaStyle: { color: s.color, opacity: 1 },
       itemStyle: { color: s.color },
       emphasis: { disabled: true },
-      // [x, surviving lines, point index]
-      data: s.values.map((v, i) => [commits ? i : (xs[i] ?? 0), v, i]),
+      // [x, surviving lines, point index or -1 for a partial bucket]
+      data: points(s),
     })),
   };
 }

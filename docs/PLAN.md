@@ -77,7 +77,8 @@ documented and versioned rules, not enterprise-critical. Repos < 10k commits eac
   project's commit rows and on the server over compact daily rows for a selection. The browser
   keeps every first-parent point, including commits with identical timestamps. On the time axis
   both dashboards show bucket-end ownership and use inclusive UTC days, including both days
-  touched by a zoom (previously a single project could stop partway through the final day).
+  touched when resizing the zoom. Moving the bar preserves its number of days. If the period
+  ends partway through a week or month, the last point shows ownership on the selected day.
   A commit-axis drag retains its exact time range for ownership and commit counts. Commits at
   the same second count together at a boundary. Churn has day precision on either axis and
   counts only days inside the period, even for partial weeks or months. A period with no

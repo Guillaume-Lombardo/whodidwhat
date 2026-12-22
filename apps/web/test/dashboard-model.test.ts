@@ -254,9 +254,12 @@ describe('people and teams (read time)', () => {
 });
 
 it('keeps the first partial week and includes the end day of a time zoom', () => {
-  const xs = [4 * DAY, 11 * DAY, 18 * DAY];
-  expect(timeWindow(xs, DAY, 0, 50)).toEqual([DAY, 12 * DAY - 1]);
-  expect(timeWindow(xs, DAY, 25, 75)).toEqual([7 * DAY, 15 * DAY - 1]);
+  const xs = [5 * DAY - 1, 12 * DAY - 1, 19 * DAY - 1];
+  expect(timeWindow(xs, DAY, 0, 50)).toEqual([DAY, 11 * DAY - 1]);
+  expect(timeWindow(xs, DAY, 25, 75)).toEqual([5 * DAY, 15 * DAY - 1]);
+  // Drag a two-day selection just short of one day to the right.
+  const pct = (offset: number) => (100 * offset) / (18 * DAY - 1);
+  expect(timeWindow(xs, DAY, pct(0.9 * DAY), pct(2.9 * DAY - 1))).toEqual([2 * DAY, 4 * DAY - 1]);
 });
 
 it('keeps daily detail for a local one-week zoom into a long history', () => {
@@ -291,4 +294,68 @@ it('draws a marker when a whole history fits in one time bucket', () => {
     { symbol: 'circle', showSymbol: true },
     ...series.slice(1).map(() => ({ symbol: 'none', showSymbol: false })),
   ]);
+});
+
+it.each([
+  ['day', 3, 0, 1, 2],
+  ['day', 2, 0, 0, 1],
+  ['day', 3, 1, 1, 2],
+  ['day', 3, 2, 2, 3],
+  ['week', 3, 0, 1, 2],
+  ['month', 3, 1, 1, 2],
+  ['week', 10, 4, 14, 2],
+  ['month', 10, 4, 35, 5],
+  ['month', 10, 0, 72, 10],
+] as const)(
+  'ends %s ownership for %i commits on days %i to %i at %i lines',
+  (bucket, count, from, to, total) => {
+    const data = sample();
+    const first = day('2025-01-01');
+    const days = Array.from({ length: count }, (_, i) => first + (count === 10 ? i * 8 : i));
+    data.commits.time = days.map((d) => d * 86400);
+    data.deltas = days.map((_, i) => [i, i, 0, 1]);
+    data.churn = days.map((d, i) => [d, i, 0, 1, 0]);
+    const result = view(data, { axis: 'time', period: [first + from, first + to], bucket, top: 1 });
+    const summary = visibleSummary(result, new Set());
+    expect(summary.periodTotal).toBe(total);
+    expect(summary.bars.reduce((sum, b) => sum + b.added, 0)).toBe(
+      days.filter((d) => d >= first + from && d <= first + to).length,
+    );
+    const series = result.series.map((s, i) => ({ ...s, id: String(i), color: LIGHT.others }));
+    const xs = pointTimes(result);
+    const start = (first + from) * DAY;
+    const end = (first + to + 1) * DAY - 1;
+    const chart = areaChart(result, series, xs, LIGHT, new Set());
+    const points = chart.series as { data: number[][] }[];
+    expect(points.map((s) => s.data.find(([x]) => x === end)?.[1])).toEqual([1, total - 1]);
+    expect(chart.dataZoom).toMatchObject(Array(2).fill({ startValue: start, endValue: end }));
+    const lo = first * DAY;
+    const hi = ((days.at(-1) ?? first) + 1) * DAY - 1;
+    expect(chart.xAxis).toMatchObject({ min: lo, max: hi });
+    const pct = (x: number) => (100 * (x - lo)) / (hi - lo);
+    expect(timeWindow(xs, lo, pct(start), pct(end))).toEqual([start, end]);
+    if (from === to)
+      expect(points.map((s) => s.data.find(([x]) => x === start)?.[1])).toEqual([1, total - 1]);
+  },
+);
+
+it('keeps the exact commit zoom between two points on the same day', () => {
+  const data = sample();
+  const start = day('2025-01-01') * 86400;
+  data.commits.time = data.commits.time.map((_, i) => start + i * 3600);
+  const range: [number, number] = [(start + 3600) * 1000, (start + 7200) * 1000];
+  const result = view(data, { commitWindow: range });
+  const series = result.series.map((s, i) => ({ ...s, id: String(i), color: LIGHT.others }));
+  const chart = areaChart(
+    result,
+    series,
+    pointTimes(result),
+    LIGHT,
+    new Set(),
+    range,
+    data.commits,
+  );
+  expect(chart.dataZoom).toMatchObject(
+    Array(2).fill({ startValue: 1, endValue: 2, filterMode: 'none' }),
+  );
 });
