@@ -26,3 +26,4 @@ Each lot is one pull request. Details and rules: [PLAN.md](PLAN.md).
 - [x] Lot 17 — Incremental analysis and resume.
 - [x] Lot 18 — Components and knowledge concentration.
 - [x] Lot 19 — Scheduled refreshes.
+- [x] Version 0.3.1.

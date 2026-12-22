@@ -430,7 +430,7 @@ Lots 7–10 shipped as version 0.2.0.
     results can also search GitLab and load another batch.
 
 
-### Version 0.4 (lots 12–19)
+### Version 0.3.1 (lots 12–19)
 
 12. **Git attribution parity and differential tests.** Algorithm version 3 uses targeted blame
     for competing rename destinations (§1). Scripted cases cover identical and edited copies
