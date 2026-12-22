@@ -43,6 +43,13 @@
       "when": 1797943358907,
       "tag": "0005_personal_spaces",
       "breakpoints": true
+    },
+    {
+      "idx": 6,
+      "version": "6",
+      "when": 1797946584595,
+      "tag": "0006_checkpoints",
+      "breakpoints": true
     }
   ]
 }

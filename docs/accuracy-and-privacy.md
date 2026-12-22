@@ -119,11 +119,26 @@ choice (local storage).
 | Data | Where | How long |
 |---|---|---|
 | Analyses: project id and path, branch and analysed commit; per commit of its history, the author's name and email (after mailmap), commit sha and dates; line counts per author, language and day | SQLite, tables written by the worker | `WDW_ANALYSIS_RETENTION` after creation once published (default `7d`, or `never` for no age limit), then deleted with all its rows on the next purge pass. Older heads of a branch: 15 minutes after a replacement head is seen. |
+| Checkpoints with commit ids, dates, counts, per-line owner numbers, salted hashes of paths and identities and replay counters | SQLite, `checkpoints` | One final snapshot per branch follows the analysis. One intermediate snapshot follows its job until replaced, cleared on publication or purged. Both are subject to disk space limits. |
 | Analysis jobs (project, branch, state, progress, error reason; who asked is kept in the worker's memory only, for the per-user limits) | SQLite | Same configured retention, measured from job completion. |
 | *People & teams* of each viewer: people names, team names, and the git names and emails merged into them, per GitLab user and instance | SQLite, table `people_configs` (written by the web app) | **Until the user clicks *Delete all*** (it is not purged with the analyses). The previous version is kept for *Undo* until the next change or *Delete all*. |
 | Personal space per GitLab instance and user id, including selection names, project ids, branches, grouping, filters (including group paths and team keys), team level, axis, top count and bucket | SQLite, table `personal_spaces` | Until you remove items or choose *Delete personal space*. Independent of analysis retention, with no undo copy. |
 | Session (GitLab instance, user id, username, display name, avatar URL, token rights, and the token) | Encrypted cookie in the viewer's browser only (`HttpOnly`, `Secure`) | 8 hours, or until sign-out |
 | Logs | Container output (`docker compose logs`) | As configured for your container runtime |
+
+When a branch advances, the worker can reuse an earlier analysis after a fresh clone.
+The same first-parent history, mailmap, rules and versions must still apply. A mismatch
+or damaged checkpoint triggers a full calculation if no other valid snapshot exists. The worker saves progress every 250
+first-parent commits, up to 8 MiB per checkpoint. After an interruption it needs another
+request from someone who can clone the branch. A forced refresh always starts from the
+beginning. All readers keep seeing complete published results only.
+
+The hashes carry a new random salt for each snapshot. Someone with the database can
+still test guesses about file names and identities. Protect backups accordingly. With
+`never`, even an interrupted job may keep its checkpoint indefinitely. The worker keeps at most 256 MiB
+of checkpoint data across all projects, removing the oldest writes first. Low disk space
+can clear checkpoints without affecting published analyses. When a new head is seen,
+the old analysis and its snapshot expire together after 15 minutes.
 
 A confirmed *Force refresh* checks your access again, clones the current branch and rebuilds
 its results. During a queued or running refresh, deletion of the matching results for
@@ -151,7 +166,7 @@ reclaims unused database pages. New clones are refused when free disk space drop
   (git's error output is scrubbed of it).
 - **Source code.** Repositories are cloned into a temporary directory of the data volume, used
   for the analysis, then deleted (the whole clone directory is also wiped when the worker starts).
-  Only line counts, commit metadata and author identities are kept.
+  Analyses and checkpoints keep the metadata described above.
 - File contents, file names from analysed repositories and commit messages are not stored.
 
 Dashboards, *Analysed projects* and *People & teams* only show data from

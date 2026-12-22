@@ -17,7 +17,7 @@ async function main(): Promise<void> {
   // The worker owns the schema: migrations run before the health check can pass.
   const db = openDatabase(join(config.dataDir, DB_FILE));
   migrateDatabase(db);
-  const store = new Store(db);
+  const store = new Store(db, config.minFreeBytes);
   try {
     if (store.enableIncrementalVacuum())
       process.stdout.write('worker: incremental vacuum enabled\n');

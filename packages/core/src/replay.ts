@@ -37,6 +37,7 @@ interface Planned {
   commit: LogCommit;
   idx: number;
   ops: Op[];
+  probes: string[];
 }
 
 export interface ReplayCommitEvent {
@@ -47,7 +48,16 @@ export interface ReplayCommitEvent {
   deltas: OwnershipDeltaRow[];
 }
 
+export interface ReplayPrefix {
+  tip: CommitMeta;
+  files: Map<string, number[]>;
+  probes: string[];
+  blames: number;
+  merges: number;
+}
+
 export interface ReplayOptions {
+  prefix?: ReplayPrefix;
   ctx: GitContext;
   identities: IdentityTable;
   classifier: Classifier;
@@ -135,7 +145,8 @@ function competingDestinations(entries: EntryWithPatch[]): Set<EntryWithPatch> {
  * yields one event per first-parent commit with that commit's ownership deltas.
  */
 export class Replay {
-  private readonly state = new Map<string, number[]>();
+  private readonly state: Map<string, number[]>;
+  readonly probes: Set<string>;
   private readonly classes: FileClass[] = [];
   private readonly classIds = new Map<string, number>();
   private readonly pathClass = new Map<string, number>();
@@ -147,6 +158,16 @@ export class Replay {
   readonly stats: ReplayStats = { commits: 0, merges: 0, blames: 0, blobProbes: 0 };
 
   constructor(private readonly opts: ReplayOptions) {
+    const prefix = opts.prefix;
+    this.state = prefix?.files ?? new Map<string, number[]>();
+    this.probes = new Set(prefix?.probes);
+    if (prefix) {
+      this.lastAxis = Date.parse(prefix.tip.axisDate) / 1000;
+      this.stats.commits = prefix.tip.idx + 1;
+      this.stats.merges = prefix.merges;
+      this.stats.blames = prefix.blames;
+      this.stats.blobProbes = this.probes.size;
+    }
     this.limiter = new Limiter(Math.max(1, opts.blameConcurrency));
     this.lookahead = Math.max(1, opts.lookahead ?? 64);
   }
@@ -158,12 +179,15 @@ export class Replay {
 
   async *run(): AsyncGenerator<ReplayCommitEvent> {
     const { ctx } = this.opts;
-    const { child, exited } = streamGit(ctx, replayLogArgs(ctx.sha));
+    const { child, exited } = streamGit(
+      ctx,
+      replayLogArgs(this.opts.prefix ? `${this.opts.prefix.tip.sha}..${ctx.sha}` : ctx.sha),
+    );
     const reader = new ByteReader(child.stdout);
     const probe = new BlobProbe(ctx);
     const window: Promise<Planned>[] = [];
     try {
-      let idx = 0;
+      let idx = this.stats.commits;
       for await (const commit of parseReplayLog(reader)) {
         const planned = this.plan(commit, idx++, probe);
         planned.catch(noop);
@@ -176,7 +200,6 @@ export class Replay {
     } finally {
       // Prefetched blames still queued must not start once the consumer has stopped.
       this.closed = true;
-      this.stats.blobProbes = probe.requests;
       if (child.exitCode === null) child.kill('SIGKILL');
       probe.kill();
       for (const p of window) p.catch(noop);
@@ -200,7 +223,6 @@ export class Replay {
   }
 
   private startBlame(sha: string, path: string): Op {
-    this.stats.blames++;
     const owners = this.limiter.run(() =>
       this.closed
         ? Promise.reject(new Error('replay closed'))
@@ -212,18 +234,26 @@ export class Replay {
 
   private async plan(commit: LogCommit, idx: number, probe: BlobProbe): Promise<Planned> {
     const competing = commit.parents.length > 1 ? undefined : competingDestinations(commit.entries);
+    // Lookahead may have started work beyond a checkpoint. Only count applied operations.
+    const probes: string[] = [];
+    const tracked = {
+      isBinary(sha: string) {
+        probes.push(sha);
+        return probe.isBinary(sha);
+      },
+    };
     const ops: Op[] = [];
     for (const e of commit.entries) {
-      if (!competing || competing.has(e)) await this.planBlameEntry(commit, e, probe, ops);
-      else await this.planEntry(commit, e, probe, ops);
+      if (!competing || competing.has(e)) await this.planBlameEntry(commit, e, tracked, ops);
+      else await this.planEntry(commit, e, tracked, ops);
     }
-    return { commit, idx, ops };
+    return { commit, idx, ops, probes };
   }
 
   private async planEntry(
     commit: LogCommit,
     e: EntryWithPatch,
-    probe: BlobProbe,
+    probe: Pick<BlobProbe, 'isBinary'>,
     ops: Op[],
   ): Promise<void> {
     const oldReg = e.status !== 'A' && isRegularMode(e.oldMode);
@@ -270,7 +300,7 @@ export class Replay {
   private async planBlameEntry(
     commit: LogCommit,
     e: EntryWithPatch,
-    probe: BlobProbe,
+    probe: Pick<BlobProbe, 'isBinary'>,
     ops: Op[],
   ): Promise<void> {
     const oldReg = e.status !== 'A' && isRegularMode(e.oldMode);
@@ -333,6 +363,7 @@ export class Replay {
         owners = applyHunks([], op.hunks, author, `${where} ${op.path}`);
         path = op.path;
       } else {
+        this.stats.blames++;
         const local = await op.owners;
         const ids = local.authors.map(([name, email]) => identities.intern(name, email));
         owners = local.lines.map((i) => ids[i] ?? -1);
@@ -344,6 +375,8 @@ export class Replay {
     }
 
     const isMerge = commit.parents.length > 1;
+    for (const sha of planned.probes) this.probes.add(sha);
+    this.stats.blobProbes = this.probes.size;
     this.stats.commits++;
     if (isMerge) this.stats.merges++;
     const committerTime = commit.committerTime ?? commit.authorTime;

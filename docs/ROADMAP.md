@@ -23,6 +23,6 @@ Each lot is one pull request. Details and rules: [PLAN.md](PLAN.md).
 - [x] Lot 14 — Shared analytics engine for single and multi-project dashboards.
 - [x] Lot 15 — Force refresh of an analysis.
 - [x] Lot 16 — Personal spaces: saved selections, favourites and date comparison.
-- [ ] Lot 17 — Incremental analysis and resume.
+- [x] Lot 17 — Incremental analysis and resume.
 - [ ] Lot 18 — Components and knowledge concentration.
 - [ ] Lot 19 — Scheduled refreshes.

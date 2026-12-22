@@ -342,7 +342,8 @@ Current analyses retain authors’ names and emails until replaced or erased. Se
   later"). A job still waiting after 15 minutes expires and forgets the token (signing out does
   not cancel a waiting job: revoke the token in GitLab to cut it sooner). A head that failed for a
   reason a retry cannot fix (repository too large, not found, branch gone, time limit, analysis
-  error) has a 15-minute cooldown unless you explicitly force a refresh. Each user may retry failed or
+  error) has a 15-minute cooldown unless you explicitly force a refresh or a partial checkpoint
+  from that job or a newer attempt on the same head is still available. Each user may retry failed or
   interrupted analyses 10 times an hour. Finished jobs follow the configured retention.
   Compose caps the worker container's memory (`WDW_WORKER_MEM_LIMIT`, default `2g`) and
   processes (256).

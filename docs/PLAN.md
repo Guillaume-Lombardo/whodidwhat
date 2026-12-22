@@ -9,7 +9,22 @@ documented and versioned rules, not enterprise-critical. Repos < 10k commits eac
 ## 1. Ownership algorithm (core)
 - Worker clones the branch (bare), replays first-parent history once, oldest → newest, maintaining
   per-file arrays of line owners (interned identity ids). `--root`: root commit diffed against the
-  empty tree. Output streamed, never buffered.
+  empty tree. Output streams to the worker. Checkpoint recording buffers a bounded prefix.
+- **Incremental replay (lot 17).** After a fresh clone, require a full history, identical
+  instance, project id, branch, algorithm, Git, object format, rules and checkpoint format.
+  Compare the analysed head's exact `.mailmap` tree entry (including absence) with the saved
+  one, even for an intermediate checkpoint. Require every saved commit in order from the root
+  of the new first-parent chain. Choose the longest compatible snapshot, preferring one
+  with churn on ties. Restore the axis maximum, dense replay identities, ownership
+  arrays, applied blame count and distinct probe object ids. Ignore work still in lookahead.
+  Send saved events through the usual writer and replay only `base..head` with the same
+  first-parent flags. Recompute file classes from the restored paths. Verification and
+  churn-disabled runs always start at the root. Reject incompatible or damaged data with a
+  reason in the worker log. On failure of an incremental attempt discard the building rows
+  and try once from scratch within the original timeout. SIGKILL and SIGTERM end the attempt
+  without restarting it. A partial checkpoint from the failed job or a later attempt on
+  that head allows an immediate retry within the per-user limit. Only the job running
+  the shared replay can impose a cooldown on the head.
 - Ordinary non-merge patch: added lines → commit author; removed lines → removed from their
   current owner.
 - **Competing renames.** `log -M` uses each deleted source once. Blame follows one destination
@@ -124,6 +139,14 @@ documented and versioned rules, not enterprise-critical. Repos < 10k commits eac
   skipped; same exclusion rules; same `-M`, `diff.renameLimit=0` and `--diff-algorithm` as the
   replay, so a rename counts only its modified lines (fixture assertion). Merge conflict-resolution
   lines are not counted in churn (documented).
+- **Incremental churn.** For an accepted base B and new head H, reach(B) is a subset
+  of reach(H). The disjoint union of reach(B) and `B..H` is reach(H), also after removing
+  merges. Each remaining commit has the same parent and patch, author day, mailmap and
+  rules in both runs. Sum by day, remapped identity, language and exclusion before any
+  date clamping. The range has no date or first-parent restriction, so a newly merged old
+  topic contributes exactly once. A metadata-only log recovers names and the new traversal
+  order of churn-only identities after replay ids, including authors of empty commits.
+  Intermediate snapshots precede churn and run that pass once in full on recovery.
 - **Churn display:** shown only in time mode (hidden in per-commit mode); chart bounds anchored
   to the ownership timeline (outlier author dates clamped into it).
 - Aliases/teams applied at read time: the per-analysis data stays per identity (and so do the
@@ -193,6 +216,13 @@ documented and versioned rules, not enterprise-critical. Repos < 10k commits eac
   A combined dashboard checks every project of the selection that way (6 at a time, one 15 s
   deadline for all); a refused, failed or late check leaves that project out of the data and lists
   it with its reason, never counted silently; a token GitLab refuses ends the session (401).
+- **Checkpoint privacy.** The worker sends a digest of the branch scope and a bounded
+  snapshot to the engine after clone authentication. The engine gets no token. Format 1
+  stores commit metadata, numeric deltas, owner ids, counters and optional churn. SHA-256
+  keys with a fresh random salt identify raw-byte paths and mailmapped identity pairs.
+  Rebuild them from the authorised tree and log. No paths, names, email addresses, blob
+  contents, credentials or commit messages enter the snapshot. A SHA-256 checksum detects
+  accidental corruption. As with published rows, database writers are trusted.
 - **Personal data:** analyses (git names/emails) follow the configured retention. Alias/team configurations
   contain names/emails and are NOT purged — documented ([accuracy-and-privacy.md](accuracy-and-privacy.md)); exporting them is an explicit
   action whose button says the file holds personal data.
@@ -230,11 +260,20 @@ documented and versioned rules, not enterprise-critical. Repos < 10k commits eac
 - **Refresh execution.** Repeated forced requests by the same requester join their pending
   forced job. Each requester clones with their own token. Overlapping full refreshes of the
   same analysis key can share an in-flight replay. A refresh waits out an ordinary replay
-  and runs again because an ordinary job may use checkpoints in the future. Ordinary requests
+  and runs again because an ordinary job may use checkpoints. Ordinary requests
   can use a ready result during refresh or join the full calculation if no result exists.
-  The runner receives the force flag so future checkpoint reads can be skipped. Recovery
+  Forced jobs never read a checkpoint and write a fresh one when it fits. Recovery
   discards only unfinished analyses. A ready status can include a separate `refresh` job
   with progress, failure or interruption.
+- **Checkpoint storage.** Migration 0006 adds two SQLite slots per branch scope.
+  Every 250 applied first-parent commits before the tip, replace the partial slot in one
+  transaction. It belongs to the job and survives loss of its building analysis. A restart
+  needs a new request and token. Publication replaces the final slot in the same transaction
+  as the analysis and removes obsolete partial state, preserving another running job's
+  progress. Jobs and analyses cascade on deletion. Checkpoints over 8 MiB are skipped.
+  The worker evicts the oldest writes first to keep all snapshot payloads within 256 MiB.
+  A purge below the free-space floor or insufficient headroom for database and WAL writes
+  evicts the cache. SQLite can reuse freed pages before incremental vacuum returns space.
 - Charts: ECharts. One image per app + `compose.yaml` (Docker & Podman).
 - **Images:** `ghcr.io/guillaume-lombardo/whodidwhat-{web,worker}` (public, `linux/amd64` +
   `linux/arm64`), built by GitHub Actions on every PR (no push), published on push to `main`
@@ -392,3 +431,7 @@ Lots 7–10 shipped as version 0.2.0.
     commits in (A, B]. Compute change relative to A only for a nonzero base. Shares use
     each date's full filtered total. The Others subtotal follows chart ranking. Both
     subtotals and totals include entities beyond the combined view's 1,000-row limit.
+17. **Incremental analysis and resume.** Reuse a compatible first-parent prefix and
+    compute churn over newly reachable commits (§1–§4). Compare complete outputs and
+    per-file owners across fixture and generated history cuts. Exercise process death,
+    forced replacement, corruption and retention. See [measurements](benchmark.md).

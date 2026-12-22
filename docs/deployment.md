@@ -70,7 +70,7 @@ secret has a default, so nothing starts until you set them.
 | `WDW_WORKER_CONCURRENCY` | worker | `1` | Analyses at the same time, `1` or `2`. |
 | `WDW_JOB_TIMEOUT_MINUTES` | worker | `30` | Time limit of one job, clone and analysis (1–1440). |
 | `WDW_MAX_REPO_MB` | worker | `2048` | Largest clone on disk; the clone is stopped beyond it. |
-| `WDW_MIN_FREE_MB` | worker | `1024` | Free space to keep on the data volume; a clone is refused or stopped below it. |
+| `WDW_MIN_FREE_MB` | worker | `1024` | Free space to keep on the data volume; a clone is refused or stopped below it. The worker evicts checkpoints under disk pressure and reserves three times the snapshot size above this floor before writing. |
 | `WDW_EXCLUDE_PATHS` | worker | empty (default list) | Additional comma-separated gitignore-style globs, e.g. `*.csv,*.pem,data/**`; a value replaces the default list, `none` disables it. Up to 100 patterns and 256 UTF-8 bytes per pattern. See [which files count](accuracy-and-privacy.md#which-files-and-lines-count). |
 | `WDW_BLAME_JOBS` | worker | `4` | Concurrent `git blame` processes per analysis (1–16). |
 | `WDW_ANALYSIS_RETENTION` | web, worker | `7d` | Age limit for published analyses and finished jobs. Whole units (`s`, `m`, `h`, `d`), from `1h` to `365d`, or `never` to disable deletion by age. |

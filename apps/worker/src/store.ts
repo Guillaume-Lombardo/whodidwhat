@@ -1,5 +1,8 @@
+import { statfsSync } from 'node:fs';
+import { checkpointScope, CHECKPOINT_LIMIT } from '@whodidwhat/core';
 import {
   analyses,
+  checkpoints,
   churnDay,
   commits,
   type Db,
@@ -59,7 +62,73 @@ interface HeadKey {
 }
 
 export class Store {
-  constructor(readonly db: Db) {}
+  constructor(
+    readonly db: Db,
+    private readonly minFreeBytes = 0,
+    private readonly checkpointBudget = 256 * 1024 * 1024,
+  ) {}
+
+  /** Allow for both the WAL and database pages, including replacement. */
+  checkpointSpace(bytes = 0): boolean {
+    const file = this.db.$client.name;
+    if (file === ':memory:') return true;
+    try {
+      const fs = statfsSync(file);
+      if (fs.bavail * fs.bsize >= this.minFreeBytes + bytes * 3) return true;
+      this.db.delete(checkpoints).run();
+    } catch {
+      /* Optional cache. */
+    }
+    return false;
+  }
+
+  loadCheckpoints(scope: string): string[] {
+    // Limit in SQLite before materialising even a damaged row in the worker.
+    return this.db
+      .select({ payload: checkpoints.payload })
+      .from(checkpoints)
+      .where(and(eq(checkpoints.scope, scope), sql`octet_length(payload) <= ${CHECKPOINT_LIMIT}`))
+      .limit(2)
+      .all()
+      .map((row) => row.payload);
+  }
+
+  /** Share the payload budget across branches and slots. SQLite reads the byte
+   * lengths without fetching the contents. Evict in the writing transaction. */
+  private trimCheckpoints(): void {
+    this.db.run(sql`delete from checkpoints where rowid in (
+      select id from (
+        select rowid as id, sum(octet_length(payload)) over (order by rowid desc) as bytes
+        from checkpoints
+      ) where bytes > ${this.checkpointBudget}
+    )`);
+  }
+
+  /** A later attempt may replace the failed job's partial before being interrupted.
+   * Match the same head and use the same ordering as lastJob, including timestamp ties. */
+  hasPartialSince(key: HeadKey, jobId: string): boolean {
+    const scope = checkpointScope(key.instance, key.projectId, key.branch);
+    return !!this.db.get(sql`select 1 from checkpoints c
+      join jobs owner on owner.id=c.job_id
+      join jobs failed on failed.id=${jobId}
+      where c.scope=${scope} and c.stage='partial'
+        and owner.instance=failed.instance and owner.project_id=failed.project_id
+        and owner.branch=failed.branch and owner.expected_sha=failed.expected_sha
+        and owner.algo_version=failed.algo_version and owner.rules_hash=failed.rules_hash
+        and (owner.created_at, owner.rowid) >= (failed.created_at, failed.rowid)`);
+  }
+
+  savePartial(scope: string, jobId: string, payload: string): boolean {
+    const size = Buffer.byteLength(payload);
+    if (size > CHECKPOINT_LIMIT || !this.checkpointSpace(size)) return false;
+    this.db.transaction((tx) => {
+      // REPLACE allocates a fresh rowid even for an existing slot.
+      tx.run(sql`insert or replace into checkpoints (scope,stage,job_id,payload)
+        values (${scope},'partial',${jobId},${payload})`);
+      this.trimCheckpoints();
+    });
+    return true;
+  }
 
   /**
    * Worker start: jobs left `queued`/`running` by a previous process become `interrupted`, and
@@ -228,7 +297,13 @@ export class Store {
   }
 
   /** Atomic publication: the analysis becomes visible and its job done, in one transaction. */
-  publish(jobId: string, analysisId: number, durationMs: number, now = Date.now()): void {
+  publish(
+    jobId: string,
+    analysisId: number,
+    durationMs: number,
+    now = Date.now(),
+    payload?: string,
+  ): void {
     this.db.transaction(
       (tx) => {
         const building = tx
@@ -237,6 +312,20 @@ export class Store {
           .where(and(eq(analyses.id, analysisId), eq(analyses.state, 'building')))
           .get();
         if (!building) throw new Error('Missing analysis to publish');
+        const scope = checkpointScope(building.instance, building.projectId, building.branch);
+        // Keep another running job's progress when two heads finish out of order.
+        tx.delete(checkpoints)
+          .where(
+            and(
+              eq(checkpoints.scope, scope),
+              sql`(stage = 'final' or job_id = ${jobId} or job_id not in (select id from jobs where state = 'running'))`,
+            ),
+          )
+          .run();
+        if (payload && Buffer.byteLength(payload) <= CHECKPOINT_LIMIT) {
+          tx.insert(checkpoints).values({ scope, stage: 'final', analysisId, payload }).run();
+          this.trimCheckpoints();
+        }
         const previous = this.readyAnalysis(building);
         if (previous) tx.delete(analyses).where(eq(analyses.id, previous.id)).run();
         tx.update(analyses)
@@ -301,6 +390,7 @@ export class Store {
    * Orphan cleanup and incremental vacuum also run when deletion by age is disabled.
    */
   purgeExpired(retentionMs: number | null, now = Date.now()): PurgeResult {
+    this.checkpointSpace();
     const { removed, orphans, oldJobs } = this.db.transaction((tx) => {
       let removed = 0;
       let oldJobs = 0;
@@ -315,7 +405,9 @@ export class Store {
           .where(and(notInArray(jobs.state, ['queued', 'running']), lt(jobs.finishedAt, cutoff)))
           .run().changes;
       }
-      let orphans = 0;
+      let orphans = tx.run(sql`delete from checkpoints where
+        (stage='final' and not exists (select 1 from analyses where id=checkpoints.analysis_id))
+        or (stage='partial' and not exists (select 1 from jobs where id=checkpoints.job_id))`).changes;
       for (const table of ANALYSIS_TABLES) {
         orphans += tx.run(
           sql`delete from ${sql.identifier(table)} where analysis_id not in (select id from analyses)`,

@@ -23,7 +23,6 @@ export class BlobProbe {
   private readonly cache = new Map<string, Promise<boolean>>();
   private readonly exited: Promise<void>;
   private failure: Error | undefined;
-  requests = 0;
 
   // Parser state for the response being read.
   private buf: Buffer = Buffer.alloc(0);
@@ -54,7 +53,6 @@ export class BlobProbe {
           return;
         }
         this.queue.push({ sha, resolve, reject });
-        this.requests++;
         this.child.stdin.write(`${sha}\n`);
       });
       this.cache.set(sha, p);

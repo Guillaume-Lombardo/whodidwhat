@@ -1,6 +1,7 @@
 import { readFile, copyFile, mkdir, mkdtemp, readdir, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
+import { checkpointScope } from '@whodidwhat/core';
 import {
   ALGO_VERSION,
   analyses,
@@ -30,6 +31,7 @@ const SHA_A = 'a'.repeat(40);
 const SHA_B = 'b'.repeat(40);
 const INSTANCE = 'https://gitlab.example.com';
 const RETENTION_MS = 3_600_000;
+const scope = checkpointScope(INSTANCE, 7, 'main');
 
 function request(over: Partial<JobRequest> = {}): JobRequest {
   return {
@@ -197,6 +199,65 @@ describe('job queue', () => {
     await q.whenIdle();
     expect(clones).toBe(4);
   });
+
+  it('permits a bounded retry when a timeout left durable progress', async () => {
+    const q = makeQueue({
+      maxRetriesPerUser: 1,
+      clone: cloneHead,
+      analyse: (opts) => {
+        store.savePartial(scope, opts.jobId, 'progress');
+        return Promise.reject(new AnalysisError('timeout', 'Timed out'));
+      },
+    });
+    const first = q.enqueue(request());
+    await q.whenIdle();
+    expect(jobRow(first.jobId)?.errorCode).toBe('timeout');
+    expect(store.loadCheckpoints(scope)).toEqual(['progress']);
+    expect(q.enqueue(request()).state).toBe('queued');
+    await q.whenIdle();
+    expect(() => q.enqueue(request())).toThrow(QueueFull);
+  });
+
+  it('resumes when a later interrupted attempt has advanced past a timeout', async () => {
+    let attempt = 0;
+    const q = makeQueue({
+      clone: cloneHead,
+      analyse: (opts) => {
+        attempt++;
+        if (attempt <= 2) store.savePartial(scope, opts.jobId, String(attempt * 250));
+        return Promise.reject(
+          new AnalysisError(attempt === 2 ? 'interrupted' : 'timeout', 'Stopped'),
+        );
+      },
+    });
+    for (let i = 0; i < 3; i++) {
+      expect(q.enqueue(request()).state).toBe('queued');
+      await q.whenIdle();
+    }
+    // A subsequent timeout without progress still observes the cooldown.
+    expect(q.enqueue(request()).state).toBe('failed');
+  });
+
+  it.each(['interrupted', 'timeout', 'analysis_failed'] as const)(
+    'only the shared replay determines cooldown after %s',
+    async (failure) => {
+      const analyse = vi.fn<typeof runAnalysis>(async (opts) => {
+        if (failure !== 'analysis_failed') store.savePartial(scope, opts.jobId, 'progress');
+        await new Promise((resolve) => setImmediate(resolve));
+        throw new AnalysisError(failure, 'Stopped');
+      });
+      const q = makeQueue({ clone: cloneHead, analyse, concurrency: 2 });
+      const leader = q.enqueue(request());
+      const waiter = q.enqueue(request({ userId: 2, username: 'bob' }));
+      await q.whenIdle();
+      expect(analyse).toHaveBeenCalledTimes(1);
+      expect(jobRow(waiter.jobId)?.errorCode).toBe('interrupted');
+      const next = q.enqueue(request());
+      if (failure === 'analysis_failed')
+        expect(next).toMatchObject({ state: 'failed', jobId: leader.jobId });
+      else expect(next.state).toBe('queued');
+    },
+  );
 
   it('expires a job that waits too long and forgets its token', async () => {
     const release = gate();
@@ -565,7 +626,10 @@ describe('store', () => {
       const writer = storage.writer(first);
       writer.identity(0, 'Before', 'a@example.org');
       writer.flush();
-      storage.publish('none', first, 1, 2);
+      // Seed the pre-refresh schema without invoking today's publication transaction.
+      old.$client
+        .prepare("update analyses set state='ready',published_at=2,duration_ms=1 where id=?")
+        .run(first);
       old.$client
         .prepare(
           `insert into jobs (id,instance,project_id,branch,expected_sha,algo_version,

@@ -171,7 +171,8 @@ export class JobQueue {
         codes: PERMANENT_FAILURES,
         since: now - FAILURE_COOLDOWN_MS,
       });
-    if (permanent) {
+    // A job that made durable progress can resume. Normal retry limits still apply.
+    if (permanent && !store.hasPartialSince(base, permanent.id)) {
       return { jobId: permanent.id, state: 'failed', analysisId: null, deduplicated: true };
     }
     const last = store.lastJob(base);
@@ -294,6 +295,7 @@ export class JobQueue {
     const controller = new AbortController();
     const timer = setTimeout(() => controller.abort(), this.opts.jobTimeoutMs);
     const started = Date.now();
+    let waitingForReplay = false;
     store.startJob(job.id, started);
     try {
       let cloned: { gitDir: string; sha: string };
@@ -326,10 +328,11 @@ export class JobQueue {
       const force = request.force === true;
       const ready = !force && store.readyAnalysis(key);
       let inFlight = this.building.get(analysisKey);
-      // An ordinary replay may eventually use checkpoints. Wait for it to leave the key,
+      // An ordinary replay may use checkpoints. Wait for it to leave the key,
       // then start a full replay or join a concurrent full replay of the same cloned sha.
-      const waitFor = (result: Promise<number | null>) =>
-        Promise.race([
+      const waitFor = async (result: Promise<number | null>) => {
+        waitingForReplay = true;
+        const id = await Promise.race([
           result,
           new Promise<never>((_, reject) => {
             controller.signal.throwIfAborted();
@@ -338,6 +341,9 @@ export class JobQueue {
             });
           }),
         ]);
+        waitingForReplay = false;
+        return id;
+      };
       while (force && inFlight && !inFlight.force) {
         await waitFor(inFlight.result);
         inFlight = this.building.get(analysisKey);
@@ -349,7 +355,7 @@ export class JobQueue {
         const id = await waitFor(inFlight.result);
         controller.signal.throwIfAborted();
         if (id === null)
-          throw new AnalysisError('analysis_failed', 'The analysis of the repository failed.');
+          throw new AnalysisError('interrupted', 'The shared analysis did not finish.');
         store.finishWithExisting(job.id, id);
       } else {
         const run = (this.opts.analyse ?? runAnalysis)({
@@ -363,6 +369,7 @@ export class JobQueue {
           excludePaths: this.opts.excludePaths ?? [],
           signal: controller.signal,
           store,
+          log,
         });
         const shared = run.then(
           (id) => id,
@@ -378,11 +385,14 @@ export class JobQueue {
       log(`job ${job.id}: done in ${String(Date.now() - started)} ms`);
     } catch (err) {
       const timedOut = controller.signal.aborted;
-      const code = timedOut
-        ? 'timeout'
-        : err instanceof CloneError || err instanceof AnalysisError
-          ? err.code
-          : 'internal_error';
+      // Only the job doing the work can establish a permanent failure for the head.
+      const code = waitingForReplay
+        ? 'interrupted'
+        : timedOut
+          ? 'timeout'
+          : err instanceof CloneError || err instanceof AnalysisError
+            ? err.code
+            : 'internal_error';
       const message = timedOut
         ? 'The analysis took longer than the time limit.'
         : err instanceof CloneError || err instanceof AnalysisError
