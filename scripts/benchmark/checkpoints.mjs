@@ -21,7 +21,7 @@ const checkpoint =
     ? undefined
     : {
         scope: checkpointScope('https://example.test', 1, 'main'),
-        input: source ? read.get(source).payload : undefined,
+        input: source ? [read.get(source).payload] : [],
         report(reason) {
           reports.push(reason);
         },

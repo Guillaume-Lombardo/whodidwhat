@@ -16,7 +16,7 @@ export function capture(
   const snapshots: string[] = [];
   const checkpoint: CheckpointOptions = {
     scope,
-    input,
+    input: input ? [input] : [],
     report(reason) {
       reports.push(reason);
     },

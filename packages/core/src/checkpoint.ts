@@ -13,7 +13,7 @@ const FORMAT = 1;
 
 export interface CheckpointOptions {
   scope: string;
-  input?: string;
+  input: readonly string[];
   /** Called with a complete snapshot, or null when it exceeds the budget. */
   save: (payload: string | null, final: boolean) => Promise<void>;
   report: (reason: string) => void;
@@ -142,85 +142,106 @@ export async function restore(
   options: CheckpointOptions,
   total: number,
 ) {
-  if (!options.input) return;
-  try {
-    const text = options.input.slice(64);
-    if (
-      Buffer.byteLength(options.input) > CHECKPOINT_LIMIT ||
-      digest(text) !== options.input.slice(0, 64)
-    )
-      throw new Invalid('checksum');
-    const data = JSON.parse(text) as Snapshot;
-    for (const k of Object.keys(key) as (keyof Compatibility)[]) {
-      if (data.key[k] !== key[k]) throw new Invalid(k);
-    }
-    const last = data.events.at(-1);
-    if (!last || last.commit.idx + 1 !== data.events.length || data.events.length > total)
-      throw new Invalid('prefix length');
-    // Compare every recorded sha, including the root, also excluding shallow/grafted prefixes.
-    const chain = (await runGit(ctx, ['rev-list', '--reverse', '--first-parent', ctx.sha]))
-      .toString()
-      .trim()
-      .split('\n');
-    if (
-      chain.length !== total ||
-      !data.events.every(({ commit }, i) => commit.idx === i && commit.sha === chain[i])
-    )
-      throw new Invalid('first-parent history');
-    const files = await recoverFiles(ctx, last.commit.sha, data, last.identityCount);
-    const authors = await recoverAuthors(ctx, data);
-    const identities = new IdentityTable();
-    const events: ReplayCommitEvent[] = [];
-    for (const { commit, deltas, identityCount } of data.events) {
-      while (identities.list.length < identityCount) {
-        const id = identities.list.length;
-        if (identities.intern(...authors.saved[id]!) !== id) throw new Invalid('duplicate author');
+  if (!options.input.length) return;
+  const candidates: Snapshot[] = [];
+  const reasons: string[] = [];
+  const reject = (err: unknown) =>
+    reasons.push(err instanceof Invalid ? err.message : 'unreadable checkpoint');
+  for (const input of options.input) {
+    try {
+      const text = input.slice(64);
+      if (Buffer.byteLength(input) > CHECKPOINT_LIMIT || digest(text) !== input.slice(0, 64))
+        throw new Invalid('checksum');
+      const data = JSON.parse(text) as Snapshot;
+      for (const k of Object.keys(key) as (keyof Compatibility)[]) {
+        if (data.key[k] !== key[k]) throw new Invalid(k);
       }
-      if (identityCount !== identities.list.length || !Array.isArray(deltas))
-        throw new Invalid('incomplete event');
-      events.push({ commit, deltas, newIdentities: identities.drain() });
+      const last = data.events.at(-1);
+      if (!last || last.commit.idx + 1 !== data.events.length || data.events.length > total)
+        throw new Invalid('prefix length');
+      candidates.push(data);
+    } catch (err) {
+      reject(err);
     }
-    if (!Array.isArray(data.probes) || !Number.isSafeInteger(data.blames) || data.blames < 0)
-      throw new Invalid('incomplete counters');
-    const prefix: ReplayPrefix = {
-      tip: last.commit,
-      files,
-      probes: data.probes,
-      blames: data.blames,
-      merges: events.filter((e) => e.commit.isMerge).length,
-    };
-    const churn = data.churn;
-    if (
-      churn &&
-      (!Array.isArray(churn.rows) ||
-        churn.commits > authors.commits ||
-        !churn.rows.every((r) => authors.saved[r.identityId]))
-    )
-      throw new Invalid('incomplete churn');
-    options.report(`reused ${String(events.length)} commits`);
-    return {
-      events,
-      identities,
-      prefix,
-      churn: churn && {
-        total: authors.commits,
-        remap() {
-          for (const [name, email] of authors.order) identities.intern(name, email);
-          const ids = authors.saved.map(([name, email]) => identities.intern(name, email));
-          return {
-            sha: last.commit.sha,
-            commits: churn.commits,
-            rows: churn.rows.map((row) => ({ ...row, identityId: ids[row.identityId]! })),
-          };
-        },
-      },
-    };
-  } catch (err) {
-    options.report(
-      `full replay: ${err instanceof Invalid ? err.message : 'unreadable checkpoint'}`,
-    );
-    return;
   }
+  // An interrupted forced refresh can be shorter than the last published analysis.
+  candidates.sort(
+    (a, b) => b.events.length - a.events.length || Number(!!b.churn) - Number(!!a.churn),
+  );
+  for (const data of candidates) {
+    try {
+      const result = await recover(ctx, data, total);
+      options.report(`reused ${String(result.events.length)} commits`);
+      return result;
+    } catch (err) {
+      reject(err);
+    }
+  }
+  options.report(`full replay: ${reasons.join(', ')}`);
+}
+
+async function recover(ctx: GitContext, data: Snapshot, total: number) {
+  const last = data.events.at(-1)!;
+  // Compare every recorded sha, including the root, also excluding shallow/grafted prefixes.
+  const chain = (await runGit(ctx, ['rev-list', '--reverse', '--first-parent', ctx.sha]))
+    .toString()
+    .trim()
+    .split('\n');
+  if (
+    chain.length !== total ||
+    !data.events.every(({ commit }, i) => commit.idx === i && commit.sha === chain[i])
+  )
+    throw new Invalid('first-parent history');
+  const files = await recoverFiles(ctx, last.commit.sha, data, last.identityCount);
+  const authors = await recoverAuthors(ctx, data);
+  const identities = new IdentityTable();
+  const events: ReplayCommitEvent[] = [];
+  for (const { commit, deltas, identityCount } of data.events) {
+    while (identities.list.length < identityCount) {
+      const id = identities.list.length;
+      if (identities.intern(...authors.saved[id]!) !== id) throw new Invalid('duplicate author');
+    }
+    if (identityCount !== identities.list.length || !Array.isArray(deltas))
+      throw new Invalid('incomplete event');
+    events.push({ commit, deltas, newIdentities: identities.drain() });
+  }
+  if (!Array.isArray(data.probes) || !Number.isSafeInteger(data.blames) || data.blames < 0)
+    throw new Invalid('incomplete counters');
+  const prefix: ReplayPrefix = {
+    tip: last.commit,
+    files,
+    probes: data.probes,
+    blames: data.blames,
+    merges: events.filter((e) => e.commit.isMerge).length,
+  };
+  const churn = data.churn;
+  if (
+    churn &&
+    (!Array.isArray(churn.rows) ||
+      !Number.isSafeInteger(churn.commits) ||
+      churn.commits < 0 ||
+      churn.commits > authors.commits ||
+      !churn.rows.every((r) => authors.saved[r.identityId]))
+  )
+    throw new Invalid('incomplete churn');
+
+  return {
+    events,
+    identities,
+    prefix,
+    churn: churn && {
+      total: authors.commits,
+      remap() {
+        for (const [name, email] of authors.order) identities.intern(name, email);
+        const ids = authors.saved.map(([name, email]) => identities.intern(name, email));
+        return {
+          sha: last.commit.sha,
+          commits: churn.commits,
+          rows: churn.rows.map((row) => ({ ...row, identityId: ids[row.identityId]! })),
+        };
+      },
+    },
+  };
 }
 
 /** Bound prefix buffering independently of the size of the repository. */

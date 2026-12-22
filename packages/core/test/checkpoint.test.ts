@@ -73,6 +73,13 @@ describe.skipIf(!pinnedGit)('checkpoint replay', () => {
     }
     await fallback(input.slice(0, -1), 'checksum');
     await fallback(input + 'x', 'checksum');
+    const invalid = JSON.parse(input.slice(64)) as { churn: { commits: number } };
+    invalid.churn.commits = -1;
+    const malformed = JSON.stringify(invalid);
+    await fallback(
+      createHash('sha256').update(malformed).digest('hex') + malformed,
+      'incomplete churn',
+    );
     for (const scope of [
       checkpointScope('https://other.test', 1, 'main'),
       checkpointScope('https://example.test', 2, 'main'),

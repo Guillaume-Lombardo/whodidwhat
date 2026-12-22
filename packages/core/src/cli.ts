@@ -95,7 +95,7 @@ async function main(): Promise<number> {
     for await (const part of process.stdin) input += String(part);
     options.checkpoint = {
       scope: values['checkpoint-scope'],
-      input,
+      input: JSON.parse(input) as string[],
       report(reason) {
         out.write(JSON.stringify({ type: 'checkpoint_status', reason }) + '\n');
       },

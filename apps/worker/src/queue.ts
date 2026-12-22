@@ -171,7 +171,8 @@ export class JobQueue {
         codes: PERMANENT_FAILURES,
         since: now - FAILURE_COOLDOWN_MS,
       });
-    if (permanent) {
+    // A job that made durable progress can resume. Normal retry limits still apply.
+    if (permanent && !store.hasPartial(permanent.id)) {
       return { jobId: permanent.id, state: 'failed', analysisId: null, deduplicated: true };
     }
     const last = store.lastJob(base);

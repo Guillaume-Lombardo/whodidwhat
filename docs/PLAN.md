@@ -14,13 +14,16 @@ documented and versioned rules, not enterprise-critical. Repos < 10k commits eac
   instance, project id, branch, algorithm, Git, object format, rules and checkpoint format.
   Compare the analysed head's exact `.mailmap` tree entry (including absence) with the saved
   one, even for an intermediate checkpoint. Require every saved commit in order from the root
-  of the new first-parent chain. Restore the axis maximum, dense replay identities, ownership
+  of the new first-parent chain. Choose the longest compatible snapshot, preferring one
+  with churn on ties. Restore the axis maximum, dense replay identities, ownership
   arrays, applied blame count and distinct probe object ids. Ignore work still in lookahead.
   Send saved events through the usual writer and replay only `base..head` with the same
   first-parent flags. Recompute file classes from the restored paths. Verification and
   churn-disabled runs always start at the root. Reject incompatible or damaged data with a
   reason in the worker log. On failure of an incremental attempt discard the building rows
-  and try once from scratch within the original timeout.
+  and try once from scratch within the original timeout. A signal terminates the attempt
+  without restarting it. A job that saved partial progress can be retried immediately
+  within the usual per-user retry limit.
 - Ordinary non-merge patch: added lines → commit author; removed lines → removed from their
   current owner.
 - **Competing renames.** `log -M` uses each deleted source once. Blame follows one destination
@@ -263,10 +266,11 @@ documented and versioned rules, not enterprise-critical. Repos < 10k commits eac
   with progress, failure or interruption.
 - **Checkpoint storage.** Migration 0006 adds two SQLite slots per branch scope.
   Every 250 applied first-parent commits before the tip, replace the partial slot in one
-  statement. It belongs to the job and survives loss of its building analysis. A restart
+  transaction. It belongs to the job and survives loss of its building analysis. A restart
   needs a new request and token. Publication replaces the final slot in the same transaction
   as the analysis and removes obsolete partial state, preserving another running job's
   progress. Jobs and analyses cascade on deletion. Checkpoints over 8 MiB are skipped.
+  The worker evicts the oldest writes first to keep all snapshot payloads within 256 MiB.
   A purge below the free-space floor or insufficient headroom for database and WAL writes
   evicts the cache. SQLite can reuse freed pages before incremental vacuum returns space.
 - Charts: ECharts. One image per app + `compose.yaml` (Docker & Podman).

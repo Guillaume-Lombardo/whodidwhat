@@ -26,7 +26,7 @@ export function childExcludePaths(patterns: readonly string[]): string {
 
 export class AnalysisError extends Error {
   constructor(
-    readonly code: 'analysis_failed' | 'timeout',
+    readonly code: 'analysis_failed' | 'timeout' | 'interrupted',
     message: string,
     readonly detail = '',
   ) {
@@ -60,35 +60,35 @@ export async function runAnalysis(opts: RunAnalysisOptions): Promise<number> {
   const started = Date.now();
   const scope = checkpointScope(key.instance, key.projectId, key.branch);
   const report = (reason: string) => opts.log?.(`job ${opts.jobId}: ${reason}`);
-  let input: string | undefined;
+  let input: string[] = [];
   if (opts.force) report('full replay: forced');
   else {
     try {
-      input = store.loadCheckpoint(scope);
+      input = store.loadCheckpoints(scope);
     } catch {
       report('checkpoint read failed');
     }
-    if (!input) report('full replay: no checkpoint');
+    if (!input.length) report('full replay: no checkpoint');
   }
   try {
     return await attempt(opts, scope, input, report, started);
   } catch (error) {
     if (
-      !input ||
+      !input.length ||
       opts.signal.aborted ||
       !(error instanceof AnalysisError) ||
       error.code !== 'analysis_failed'
     )
       throw error;
     report('full replay: incremental attempt failed');
-    return attempt(opts, scope, undefined, report, started);
+    return attempt(opts, scope, [], report, started);
   }
 }
 
 async function attempt(
   opts: RunAnalysisOptions,
   scope: string,
-  input: string | undefined,
+  input: string[],
   report: (reason: string) => void,
   started: number,
 ): Promise<number> {
@@ -119,7 +119,7 @@ async function attempt(
     },
   );
   child.stdin.on('error', () => undefined); // A child killed before reading can close the pipe.
-  child.stdin.end(input ?? '');
+  child.stdin.end(JSON.stringify(input));
   const kill = () => {
     try {
       if (child.pid !== undefined) process.kill(-child.pid, 'SIGKILL');
@@ -263,9 +263,13 @@ async function attempt(
     kill();
     await exited.catch(() => undefined);
     if (analysisId !== null) store.discardAnalysis(analysisId);
-    if (err instanceof AnalysisError) throw err;
     if (opts.signal.aborted)
       throw new AnalysisError('timeout', 'The analysis took longer than the time limit.');
+    // An external kill may leave a truncated last NDJSON line. Do not mistake
+    // our own cleanup after a writer error for an interrupted engine.
+    if (child.signalCode && (err instanceof AnalysisError || err instanceof SyntaxError))
+      throw new AnalysisError('interrupted', 'The replay engine was interrupted.');
+    if (err instanceof AnalysisError) throw err;
     throw new AnalysisError(
       'analysis_failed',
       'The analysis of the repository failed.',

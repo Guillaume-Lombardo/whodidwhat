@@ -128,15 +128,17 @@ choice (local storage).
 
 When a branch advances, the worker can reuse an earlier analysis after a fresh clone.
 The same first-parent history, mailmap, rules and versions must still apply. A mismatch
-or damaged checkpoint triggers a full calculation. The worker saves progress every 250
+or damaged checkpoint triggers a full calculation if no other valid snapshot exists. The worker saves progress every 250
 first-parent commits, up to 8 MiB per checkpoint. After an interruption it needs another
 request from someone who can clone the branch. A forced refresh always starts from the
 beginning. All readers keep seeing complete published results only.
 
 The hashes carry a new random salt for each snapshot. Someone with the database can
 still test guesses about file names and identities. Protect backups accordingly. With
-`never`, even an interrupted job may keep its checkpoint indefinitely. Low disk space
-can clear checkpoints without affecting published analyses.
+`never`, even an interrupted job may keep its checkpoint indefinitely. The worker keeps at most 256 MiB
+of checkpoint data across all projects, removing the oldest writes first. Low disk space
+can clear checkpoints without affecting published analyses. When a new head is seen,
+the old analysis and its snapshot expire together after 15 minutes.
 
 A confirmed *Force refresh* checks your access again, clones the current branch and rebuilds
 its results. During a queued or running refresh, deletion of the matching results for

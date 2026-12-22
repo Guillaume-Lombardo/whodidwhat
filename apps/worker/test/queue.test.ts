@@ -198,6 +198,23 @@ describe('job queue', () => {
     expect(clones).toBe(4);
   });
 
+  it('permits a bounded retry when a timeout left durable progress', async () => {
+    const q = makeQueue({
+      maxRetriesPerUser: 1,
+      clone: cloneHead,
+      analyse: (opts) => {
+        store.savePartial('branch', opts.jobId, 'progress');
+        return Promise.reject(new AnalysisError('timeout', 'Timed out'));
+      },
+    });
+    const first = q.enqueue(request());
+    await q.whenIdle();
+    expect(store.hasPartial(first.jobId)).toBe(true);
+    expect(q.enqueue(request()).state).toBe('queued');
+    await q.whenIdle();
+    expect(() => q.enqueue(request())).toThrow(QueueFull);
+  });
+
   it('expires a job that waits too long and forgets its token', async () => {
     const release = gate();
     const clone: typeof hardenedClone = async (req, opts) => {

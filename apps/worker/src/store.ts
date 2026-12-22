@@ -65,6 +65,7 @@ export class Store {
   constructor(
     readonly db: Db,
     private readonly minFreeBytes = 0,
+    private readonly checkpointBudget = 256 * 1024 * 1024,
   ) {}
 
   /** Allow for both the WAL and database pages, including replacement. */
@@ -81,33 +82,45 @@ export class Store {
     return false;
   }
 
-  loadCheckpoint(scope: string): string | undefined {
+  loadCheckpoints(scope: string): string[] {
     // Limit in SQLite before materialising even a damaged row in the worker.
     return this.db
       .select({ payload: checkpoints.payload })
       .from(checkpoints)
-      .where(
-        and(
-          eq(checkpoints.scope, scope),
-          sql`length(cast(payload as blob)) <= ${CHECKPOINT_LIMIT}`,
-        ),
-      )
-      .orderBy(sql`stage = 'partial' desc`)
-      .limit(1)
-      .get()?.payload;
+      .where(and(eq(checkpoints.scope, scope), sql`octet_length(payload) <= ${CHECKPOINT_LIMIT}`))
+      .limit(2)
+      .all()
+      .map((row) => row.payload);
+  }
+
+  /** Share the payload budget across branches and slots. SQLite reads the byte
+   * lengths without fetching the contents. Evict in the writing transaction. */
+  private trimCheckpoints(): void {
+    this.db.run(sql`delete from checkpoints where rowid in (
+      select id from (
+        select rowid as id, sum(octet_length(payload)) over (order by rowid desc) as bytes
+        from checkpoints
+      ) where bytes > ${this.checkpointBudget}
+    )`);
+  }
+
+  hasPartial(jobId: string): boolean {
+    return !!this.db
+      .select({ jobId: checkpoints.jobId })
+      .from(checkpoints)
+      .where(and(eq(checkpoints.jobId, jobId), eq(checkpoints.stage, 'partial')))
+      .get();
   }
 
   savePartial(scope: string, jobId: string, payload: string): boolean {
     const size = Buffer.byteLength(payload);
     if (size > CHECKPOINT_LIMIT || !this.checkpointSpace(size)) return false;
-    this.db
-      .insert(checkpoints)
-      .values({ scope, jobId, stage: 'partial', payload })
-      .onConflictDoUpdate({
-        target: [checkpoints.scope, checkpoints.stage],
-        set: { jobId, payload },
-      })
-      .run();
+    this.db.transaction((tx) => {
+      // REPLACE allocates a fresh rowid even for an existing slot.
+      tx.run(sql`insert or replace into checkpoints (scope,stage,job_id,payload)
+        values (${scope},'partial',${jobId},${payload})`);
+      this.trimCheckpoints();
+    });
     return true;
   }
 
@@ -305,6 +318,7 @@ export class Store {
           .run();
         if (payload && Buffer.byteLength(payload) <= CHECKPOINT_LIMIT) {
           tx.insert(checkpoints).values({ scope, stage: 'final', analysisId, payload }).run();
+          this.trimCheckpoints();
         }
         const previous = this.readyAnalysis(building);
         if (previous) tx.delete(analyses).where(eq(analyses.id, previous.id)).run();
