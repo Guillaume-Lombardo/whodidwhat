@@ -136,6 +136,14 @@ documented and versioned rules, not enterprise-critical. Repos < 10k commits eac
   jobs finishing out of order are safe; tested). Analyses not matching the current head are deleted
   after 15 min once a different head is observed; a read miss refreshes the branch head once.
 
+- **Same-key replacement (lot 15).** Migration 0004 includes state in the unique key. One
+  building analysis can coexist with one ready analysis. The worker deletes the matching ready
+  row and its children, promotes the new row and finishes the job in a single transaction.
+  WAL readers keep their snapshot. The new autoincrement id selects a new cube and the new
+  publication time triggers a combined dashboard read. Both purge passes skip a branch during
+  a queued or running refresh, including while its cloned sha is unknown. Normal retention
+  resumes after completion, expiry, failure or recovery.
+
 ## 3. Security
 - **Instance allowlist** `GITLAB_ALLOWED_HOSTS` (hosts or base URLs; default: `GITLAB_DEFAULT_URL`);
   an instance is a normalized base URL (scheme, host, port, optional sub-path), matched exactly;
@@ -171,6 +179,13 @@ documented and versioned rules, not enterprise-critical. Repos < 10k commits eac
   (429 beyond), 15 min maximum wait in the queue (then `expired`, token dropped), permanent
   failures of a head not retried for 15 min, 10 retries per user and hour, container memory and PID limits in compose. A private CA is trusted with `WDW_GIT_CA_FILE`
   (`GIT_SSL_CAINFO`), never by disabling verification.
+- **Force refresh.** A same-origin `POST /api/analyses` with `force: true` names a single project
+  and branch. The web app checks the session instance, reads branch access and head without
+  the cache and resolves the project path from GitLab. The flag bypasses the permanent failure
+  cooldown. Queue and retry caps still apply. The worker also allows each GitLab user on an
+  instance 10 forced jobs per rolling hour, at most 3 on one project branch across all heads.
+  Deduplicated requests do not consume additional slots. The worker keeps these counters in
+  memory and returns HTTP 429 with `Retry-After` in seconds when full.
 - **Access check on every read** of an analysis, status or progress:
   `GET /projects/:id/repository/branches/:branch` with the viewer's token. **Cached ~5 min keyed
   by (HMAC(server secret, instance + token), project id, branch), cleared on logout; tested that a
@@ -205,6 +220,14 @@ documented and versioned rules, not enterprise-critical. Repos < 10k commits eac
 - Jobs: in-memory queue in the worker, status in SQLite, dedup by key and requester before the
   clone, by analysed sha after it; on worker start, `queued`/`running` → `interrupted`; finished
   jobs follow the configured retention from their finish time.
+- **Refresh execution.** Repeated forced requests by the same requester join their pending
+  forced job. Each requester clones with their own token. Overlapping full refreshes of the
+  same analysis key can share an in-flight replay. A refresh waits out an ordinary replay
+  and runs again because an ordinary job may use checkpoints in the future. Ordinary requests
+  can use a ready result during refresh or join the full calculation if no result exists.
+  The runner receives the force flag so future checkpoint reads can be skipped. Recovery
+  discards only unfinished analyses. A ready status can include a separate `refresh` job
+  with progress, failure or interruption.
 - Charts: ECharts. One image per app + `compose.yaml` (Docker & Podman).
 - **Images:** `ghcr.io/guillaume-lombardo/whodidwhat-{web,worker}` (public, `linux/amd64` +
   `linux/arm64`), built by GitHub Actions on every PR (no push), published on push to `main`
@@ -339,3 +362,8 @@ Lots 7–10 shipped as version 0.2.0.
     precede reads and the server cache remains independent of the viewer. Fixed-seed tests read
     the same SQLite histories through both readers and compare every day, week and month end,
     including the sum of staggered projects.
+15. **Force refresh of one branch.** Confirm *Force refresh* on its dashboard or in
+    *Analysed projects*. A new clone, full replay and churn calculation replace the result
+    even at the same sha. The dashboard keeps the charts visible during refresh and shows
+    errors alongside the previous result. Loading a page and analysing a selection never
+    request a forced refresh.

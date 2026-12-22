@@ -142,6 +142,8 @@ export function createApp(deps: AppDeps): Server {
     if (!/^[\x21-\x7e]{8,512}$/.test(token)) throw new HttpError(400, 'bad_request');
     const inst = instance(body.instance, deps.allowedInstances);
     if (!inst.startsWith('https://')) throw new HttpError(400, 'protocol_refused');
+    if (body.force !== undefined && typeof body.force !== 'boolean')
+      throw new HttpError(400, 'bad_request');
     let result;
     try {
       result = deps.queue.enqueue({
@@ -150,11 +152,15 @@ export function createApp(deps: AppDeps): Server {
         projectPath,
         branch: branch(body.branch),
         expectedSha: sha(body.expectedSha),
+        force: body.force === true,
         username,
         token,
       });
     } catch (err) {
-      if (err instanceof QueueFull) throw new HttpError(429, `busy_${err.scope}`);
+      if (err instanceof QueueFull) {
+        res.setHeader('Retry-After', String(err.retryAfter));
+        throw new HttpError(429, `busy_${err.scope}`);
+      }
       throw err;
     }
     send(res, 202, result);

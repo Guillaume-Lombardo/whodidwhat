@@ -113,6 +113,12 @@ choice (local storage).
 | Session (GitLab instance, user id, username, display name, avatar URL, token rights, and the token) | Encrypted cookie in the viewer's browser only (`HttpOnly`, `Secure`) | 8 hours, or until sign-out |
 | Logs | Container output (`docker compose logs`) | As configured for your container runtime |
 
+A confirmed *Force refresh* checks your access again, clones the current branch and rebuilds
+its results. During a queued or running refresh, deletion of that branch's analyses is deferred
+until a later purge pass. A successful replacement immediately removes the old analysis of the
+same commit and rules. Failure leaves it subject to the usual retention. Jobs record whether
+a refresh was forced. The worker keeps per-user refresh limits in memory.
+
 The footer shows the effective retention. The age-based purge runs on worker startup and then
 every `WDW_PURGE_INTERVAL` (default `1h`). The web app's derived analysis cache has the same age
 limit and a 96 MB memory budget. It drops data for analyses deleted by the worker on the next

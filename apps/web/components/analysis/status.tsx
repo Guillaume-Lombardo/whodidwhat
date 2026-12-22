@@ -19,6 +19,9 @@ export type ActiveStatus = Extract<BranchStatus, { state: 'queued' | 'running' }
 export const isActive = (s: BranchStatus | undefined): s is ActiveStatus =>
   s?.state === 'queued' || s?.state === 'running';
 
+export const isComputing = (s: BranchStatus | undefined) =>
+  isActive(s) || (s?.state === 'ready' && isActive(s.refresh));
+
 const entryKey = (id: number, branch: string) => `${String(id)}:${branch}`;
 
 /** Starts (or joins) the analysis of a branch's current head. */
@@ -92,7 +95,7 @@ export function useAnalysisStatuses(
           return next;
         });
         setError(null);
-        const active = result.some((s) => isActive(s.status));
+        const active = result.some((s) => isComputing(s.status));
         timer = setTimeout(() => void load(), active ? POLL_ACTIVE_MS : POLL_IDLE_MS);
       } catch (err) {
         if (cancelled) return;

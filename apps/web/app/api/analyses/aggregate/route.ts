@@ -119,7 +119,7 @@ export function GET(request: Request): Promise<Response> {
             branch,
             path: analysis.projectPath,
             included: true,
-            status: readyStatus(analysis),
+            status: readyStatus(db, analysis),
           };
         });
         if (cubes.length === 0) return { projects, data: null };

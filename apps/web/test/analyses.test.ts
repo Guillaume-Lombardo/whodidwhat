@@ -81,7 +81,10 @@ beforeAll(async () => {
     void readBody(req).then((body) => {
       workerCalls.push({ path: req.url ?? '', body, auth: req.headers.authorization });
       const reply = req.url === '/jobs' ? jobsReply : { status: 200, body: '{}' };
-      res.writeHead(reply.status, { 'content-type': 'application/json' });
+      res.writeHead(reply.status, {
+        'content-type': 'application/json',
+        ...(reply.status === 429 && { 'Retry-After': '120' }),
+      });
       res.end(reply.body);
     });
   });
@@ -481,6 +484,64 @@ describe('POST /api/analyses', () => {
       {},
     );
 
+  const force = { projectId: 101, branch: 'main', force: true };
+  it('forces a fresh check for ready heads and follows the branch when it moves', async () => {
+    const cookie = await cookieFor(GOOD);
+    setBranchHead(101, 'main', S1);
+    publish(101, 'main', S1, 1000, 10);
+    await statuses(cookie, '101:main');
+    expect((await launch(cookie, force)).status).toBe(200);
+    setBranchHead(101, 'main', S2);
+    expect((await launch(cookie, force)).status).toBe(200);
+    expect(
+      workerCalls.filter((c) => c.path === '/jobs').map((c) => [c.body.force, c.body.expectedSha]),
+    ).toEqual([
+      [true, S1],
+      [true, S2],
+    ]);
+  });
+
+  it('never sends a job on a refused, expired, malformed or cross-instance refresh', async () => {
+    const cookie = await cookieFor(GOOD);
+    setBranchHead(101, 'main', S1);
+    publish(101, 'main', S1, 1000, 10);
+    await statuses(cookie, '101:main');
+    expect((await launch(cookie, { ...force, force: 'yes' })).status).toBe(400);
+    expect((await launch(cookie, { ...force, instance: 'https://other.invalid' })).status).toBe(
+      409,
+    );
+    expect(
+      (await launch(cookie, force, { ...ORIGIN, origin: 'https://other.invalid' })).status,
+    ).toBe(403);
+    setProjectAccess(GOOD, 101, false);
+    const denied = await launch(cookie, force);
+    expect(denied.status).toBe(403);
+    expect(await denied.text()).not.toContain(S1);
+    expect((await statuses(cookie, '101:main'))[0]?.status.state).toBe('denied');
+    vi.useFakeTimers({ toFake: ['Date'] });
+    try {
+      vi.setSystemTime(Date.now() + 9 * 3600_000);
+      expect((await launch(cookie, force)).status).toBe(401);
+    } finally {
+      vi.useRealTimers();
+    }
+    vi.stubEnv('GITLAB_DEFAULT_URL', 'https://other.invalid');
+    resetConfig();
+    expect((await launch(cookie, force)).status).toBe(401);
+    expect(workerCalls.filter((c) => c.path === '/jobs')).toEqual([]);
+  });
+
+  it('returns the refresh cap with a retry delay', async () => {
+    const cookie = await cookieFor(GOOD);
+    jobsReply = { status: 429, body: '{"error":"busy_branch"}' };
+    const res = await launch(cookie, force);
+    expect(res.status).toBe(429);
+    expect(res.headers.get('Retry-After')).toBe('120');
+    expect(await res.json()).toMatchObject({
+      error: { code: 'refresh_limit', message: expect.stringContaining('2 min') as string },
+    });
+  });
+
   it('checks access, then hands the job to the worker with the clone path from the API', async () => {
     const cookie = await cookieFor(GOOD);
     setBranchHead(101, 'main', S1);
@@ -559,6 +620,46 @@ describe('aggregated dashboard', () => {
     return { status: res.status, body: (await res.json()) as AggregateView };
   }
   const sel = (...p: string[]) => p.map((x) => `p=${encodeURIComponent(x)}`).join('&');
+
+  it('keeps ready data and progress or failure together and replaces cached cubes for the same sha', async () => {
+    const cookie = await cookieFor(GOOD);
+    const other = await cookieFor(OTHER);
+    setBranchHead(101, 'main', S1);
+    setBranchHead(111, 'main', S2);
+    const old = publish(101, 'main', S1, 1000, 5);
+    publish(111, 'main', S2, 2000, 7);
+    const query = sel('101:main', '111:main');
+    expect((await aggregated(other, query)).body.data?.totalLines).toBe(12);
+    for (const state of ['running', 'failed', 'interrupted'] as const) {
+      db.delete(jobs).run();
+      job(101, 'main', S1, state);
+      db.update(jobs).set({ force: true }).run();
+      const status = { state: 'ready', publishedAt: 1000, refresh: { state } };
+      expect((await statuses(cookie, '101:main', '111:main'))[0]?.status).toMatchObject(status);
+      expect((await data(cookie, '101:main')).body).toMatchObject({
+        status,
+        data: { deltas: [[0, 0, 0, 5]] },
+      });
+      const view = (await aggregated(other, query)).body;
+      expect(view.projects[0]?.status).toMatchObject(status);
+      expect(view.data?.totalLines).toBe(12);
+    }
+    db.transaction(() => {
+      db.delete(analyses).where(eq(analyses.id, old)).run();
+      publish(101, 'main', S1, 3000, 10);
+      db.update(jobs).set({ state: 'done', sha: S1 }).run();
+    });
+    const updated = (await aggregated(other, query)).body;
+    expect(updated.data?.totalLines).toBe(17);
+    expect(updated.projects[0]?.status).toMatchObject({ state: 'ready', publishedAt: 3000 });
+    expect(updated.projects[0]?.status).not.toHaveProperty('refresh');
+    setBranchHead(101, 'main', S3);
+    publish(101, 'main', S3, 4000, 20);
+    db.update(jobs)
+      .set({ sha: S3, finishedAt: Date.now() + 1 })
+      .run();
+    expect((await aggregated(other, query)).body.data?.totalLines).toBe(27);
+  });
 
   it('aggregates the granted projects, leaves out and reports the refused and pending ones', async () => {
     const now = Date.now();

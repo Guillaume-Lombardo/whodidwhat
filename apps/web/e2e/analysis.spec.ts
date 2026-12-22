@@ -120,6 +120,76 @@ test.describe('analysis and dashboard', () => {
     expect(await page.evaluate(() => performance.timeOrigin)).toBe(documentStart);
   });
 
+  test('confirms one full refresh from the dashboard and from the home list', async ({
+    page,
+  }, info) => {
+    test.setTimeout(180_000);
+    await signIn(page);
+    await page.goto(`${BASE}/dashboard?p=101:main`);
+    const summary = page.getByTestId('summary');
+    const analyze = page.getByRole('button', { name: 'Analyze', exact: true });
+    await expect(summary.or(analyze)).toBeVisible();
+    if (await analyze.isVisible()) await analyze.click();
+    await expect(summary).toBeVisible({ timeout: 120_000 });
+
+    const dir = process.env.WDW_E2E_DATA_DIR;
+    if (!dir) throw new Error('Missing test database');
+    const reader = openDatabase(join(dir, DB_FILE), { readonly: true });
+    const ready = () =>
+      reader.$client
+        .prepare(
+          `select id,sha,published_at from analyses
+      where state='ready' and project_id=101 and branch='main'`,
+        )
+        .get() as { id: number; sha: string; published_at: number };
+    const force = page.getByRole('button', {
+      name: /Force refresh for platform *\/ *api \(main\)/i,
+    });
+    const progress = page.getByRole('progressbar', { name: 'Analysis progress' });
+    const requests: string[] = [];
+    page.on('request', (request) => {
+      if (request.method() === 'POST' && request.url().endsWith('/api/analyses'))
+        requests.push(request.postData() ?? '');
+    });
+    try {
+      const first = ready();
+      const totals = await summary.innerText();
+      page.once('dialog', (dialog) => dialog.dismiss());
+      await force.click();
+      expect(requests).toEqual([]);
+      page.once('dialog', (dialog) => dialog.accept());
+      await force.click();
+      await expect(progress).toBeVisible();
+      await expect(summary).toBeVisible();
+      await expect(page.getByRole('img', { name: /Stacked area chart/ })).toBeVisible();
+      await page.screenshot({ path: info.outputPath('refresh-light.png') });
+      await expect(progress).toBeHidden({ timeout: 60_000 });
+      await expect(summary).toHaveText(totals, { useInnerText: true });
+      const refreshed = ready();
+      expect(refreshed.id).toBeGreaterThan(first.id);
+      expect(refreshed.sha).toBe(first.sha);
+      expect(refreshed.published_at).toBeGreaterThan(first.published_at);
+
+      await page.getByRole('button', { name: 'Switch to dark theme' }).click();
+      await page.goto(BASE);
+      await expect(force).toBeVisible();
+      await page.screenshot({ path: info.outputPath('refresh-list.png') });
+      page.once('dialog', (dialog) => dialog.accept());
+      await force.click();
+      await expect(page).toHaveURL(/dashboard\?.*p=101%3Amain/);
+      await expect(summary).toBeVisible();
+      await expect(progress).toBeHidden({ timeout: 60_000 });
+      await expect(summary).toHaveText(totals, { useInnerText: true });
+      await page.screenshot({ path: info.outputPath('refresh-dark.png') });
+      expect(ready().id).toBeGreaterThan(refreshed.id);
+      expect(requests).toHaveLength(2);
+      for (const body of requests)
+        expect(JSON.parse(body)).toMatchObject({ force: true, projectId: 101, branch: 'main' });
+    } finally {
+      reader.$client.close();
+    }
+  });
+
   test('a dashboard the token cannot see shows the refusal and no data', async ({ page }) => {
     await signIn(page);
     await page.goto(`${BASE}/dashboard?p=999999:main`);
