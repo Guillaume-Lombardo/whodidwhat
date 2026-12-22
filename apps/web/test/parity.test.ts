@@ -3,7 +3,7 @@ import { migrateDatabase } from '@whodidwhat/core/db/migrate';
 import { expect, it } from 'vitest';
 import { dashboardData } from '../lib/analyses';
 import { readCube } from '../lib/cubes';
-import { aggregate, dashboardCube, type AggregateOptions } from '../lib/aggregate';
+import { aggregate, dashboardCube, OTHERS_KEY, type AggregateOptions } from '../lib/aggregate';
 import { emptyPeopleDoc, groupIdentities, peopleResolver, teamKey } from '../lib/people';
 import type { DashboardData } from '../lib/types';
 
@@ -238,6 +238,36 @@ it('uses the same email spelling for an unaliased person in both readers', () =>
       const result = aggregate([cube], { ...options, people: peopleResolver(emptyPeopleDoc()) });
       expect(result.rows.find((r) => r.name === 'Ana')?.detail).toBe('a@example.org');
     }
+  } finally {
+    db.$client.close();
+  }
+});
+
+it('counts empty commits without inventing an Others subtotal when all series fit', () => {
+  const db = openDatabase(':memory:');
+  try {
+    const [p] = fixtures(db);
+    if (!p) throw new Error('Missing fixture');
+    // Dan committed on day two but changed only excluded files.
+    const local = dashboardCube({
+      ...p.data,
+      deltas: p.data.deltas.filter((r) => r[1] !== 10),
+      churn: p.data.churn.filter((r) => r[1] !== 10),
+    });
+    const { series, comparison } = aggregate([local], {
+      ...options,
+      groupBy: 'identity',
+      top: 8,
+      compare: [first, first + 5],
+    });
+    expect(series.map((s) => s.key)).not.toContain(OTHERS_KEY);
+    expect(comparison?.others).toBeNull();
+    expect(comparison?.total.commits).toBe(2);
+    expect(comparison?.rows.find((r) => r.name === 'Dan')).toMatchObject({
+      a: 0,
+      b: 0,
+      commits: 1,
+    });
   } finally {
     db.$client.close();
   }

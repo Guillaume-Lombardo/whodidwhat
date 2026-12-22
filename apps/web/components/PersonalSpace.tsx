@@ -131,16 +131,23 @@ export function SpaceList() {
       <div className="flex flex-wrap items-center justify-between gap-2">
         <h2 className="font-semibold">Personal space</h2>
         <div className="flex flex-wrap gap-3">
-          <a
+          <button
+            type="button"
             className={link}
-            download="personal-space.json"
-            href={
-              'data:application/json;charset=utf-8,' +
-              encodeURIComponent(JSON.stringify(space.items, null, 2))
-            }
+            onClick={() => {
+              const blob = new Blob([JSON.stringify(space.items, null, 2)], {
+                type: 'application/json',
+              });
+              const url = URL.createObjectURL(blob);
+              const download = document.createElement('a');
+              download.href = url;
+              download.download = 'personal-space.json';
+              download.click();
+              setTimeout(() => URL.revokeObjectURL(url), 0);
+            }}
           >
             Export personal data
-          </a>
+          </button>
           <button
             className={link}
             disabled={busy}

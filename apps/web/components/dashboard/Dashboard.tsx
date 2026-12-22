@@ -362,7 +362,12 @@ function Charts({
       ? settings.by
       : 'person',
   );
-  const [level, setLevel] = useState(settings?.teamLevel ?? '');
+  const [selectedLevel, setLevel] = useState(settings?.teamLevel ?? '');
+  const level = data.groups.hierarchy.some(
+    (t) => t.parent !== null && teamKey(t.parent) === selectedLevel,
+  )
+    ? selectedLevel
+    : '';
   const [selectedTeam, setTeamFilter] = useState(settings?.teamFilter ?? '');
   const teamFilter =
     selectedTeam === UNASSIGNED_KEY ||

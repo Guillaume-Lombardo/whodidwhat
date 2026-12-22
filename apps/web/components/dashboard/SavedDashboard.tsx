@@ -22,7 +22,8 @@ export function SavedDashboard({
   return (
     <div className="space-y-3">
       <p className="wrap-anywhere text-sm font-medium">
-        {item.name ?? 'Favourite'} · {labels.filter(Boolean).join(', ')}
+        {item.name ?? 'Favourite'}
+        {labels.some(Boolean) && ' · ' + labels.filter(Boolean).join(', ')}
       </p>
       {!!unavailable.length && (
         <Alert tone="warning">

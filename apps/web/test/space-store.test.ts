@@ -7,9 +7,20 @@ import { migrate } from 'drizzle-orm/better-sqlite3/migrator';
 import { expect, it } from 'vitest';
 import { changeSpace, readSpace } from '../lib/space-store';
 
+const settings = {
+  by: 'person',
+  top: 3,
+  axis: 'time',
+  bucket: 'auto',
+  teamLevel: '',
+  teamFilter: '',
+  filters: { lang: [], group: [], project: [] },
+};
+
 it('upgrades a populated 0004 database and enforces the favourite cap atomically', async () => {
   const folder = await mkdtemp(join(tmpdir(), 'space-'));
-  const db = openDatabase(join(folder, 'upgrade.sqlite'));
+  const file = join(folder, 'upgrade.sqlite');
+  let db = openDatabase(file);
   const owner = { instance: 'https://example.org', userId: 1 };
   try {
     await mkdir(join(folder, 'meta'));
@@ -40,6 +51,21 @@ it('upgrades a populated 0004 database and enforces the favourite cap atomically
       );
     for (let i = 1; i <= 200; i++) space = pin(i);
     expect(() => pin(201)).toThrow(/limit/);
+    space = changeSpace(
+      db,
+      owner,
+      {
+        revision: space.revision,
+        op: 'save',
+        name: 'Release',
+        settings,
+        entries: [{ id: 1, branch: 'main' }],
+      },
+      false,
+    );
+    db.$client.close();
+    db = openDatabase(file);
+    migrateDatabase(db);
     expect(readSpace(db, owner)).toEqual(space);
   } finally {
     db.$client.close();
@@ -52,15 +78,6 @@ it('bounds named selections and the serialized document, leaving the last good r
   const owner = { instance: 'https://example.org', userId: 1 };
   try {
     migrateDatabase(db);
-    const settings = {
-      by: 'person',
-      top: 3,
-      axis: 'time',
-      bucket: 'auto',
-      teamLevel: '',
-      teamFilter: '',
-      filters: { lang: [], group: [], project: [] },
-    };
     let space = readSpace(db, owner);
     const save = (n: number) =>
       changeSpace(

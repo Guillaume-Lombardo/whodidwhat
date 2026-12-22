@@ -753,7 +753,7 @@ export function aggregate(cubes: readonly ProjectCube[], opts: AggregateOptions)
             compared,
             info,
             seriesOf,
-            others,
+            othersUsed ? others : -1,
             commits ? ne : MAX_SUMMARY_ROWS,
           ),
         }

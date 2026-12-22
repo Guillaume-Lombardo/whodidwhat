@@ -1,3 +1,4 @@
+import { readFile } from 'node:fs/promises';
 import { join } from 'node:path';
 import { BASE, expect, signIn, test } from './helpers';
 
@@ -74,6 +75,13 @@ test('private selections, favourite branches and shareable UTC comparisons', asy
   await page.getByLabel('New name').press('Enter');
   await expect(link(renamed)).toBeVisible();
   await shot('space-light');
+  const exported = page.waitForEvent('download');
+  await button('Export personal data').click();
+  const download = await exported;
+  expect(download.suggestedFilename()).toBe('personal-space.json');
+  const payload = await readFile(await download.path(), 'utf8');
+  expect(JSON.parse(payload)).toContainEqual(expect.objectContaining({ name: renamed }));
+  expect(payload).not.toContain('platform/api');
   await link('★ #101 · main').click();
   await expect(page.getByTestId('summary')).toBeVisible();
   await button('★ Unpin branch').click();
