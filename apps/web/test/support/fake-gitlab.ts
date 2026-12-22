@@ -207,6 +207,11 @@ function groupJson(g: Group) {
   };
 }
 
+export function renameProject(id: number, name: string) {
+  const project = PROJECTS.find((p) => p.id === id);
+  if (project) project.name = name;
+}
+
 function projectJson(p: Project, base: string) {
   const path = `${p.namespace}/${p.path}`;
   const nsName =

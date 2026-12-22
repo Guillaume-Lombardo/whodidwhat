@@ -2,6 +2,7 @@ import { BadRequest, positiveInt, withGitLab } from '@/lib/api';
 import {
   aggregate,
   BUCKET_CHOICES,
+  comparisonDates,
   type BucketChoice,
   GROUP_BYS,
   type GroupBy,
@@ -72,6 +73,9 @@ export function GET(request: Request): Promise<Response> {
     if (!GROUP_BYS.includes(by)) throw new BadRequest('Invalid grouping.');
     if (!BUCKET_CHOICES.includes(bucket)) throw new BadRequest('Invalid bucket.');
     const top = q.has('top') ? Math.min(positiveInt(q.get('top'), 'top'), MAX_SLOTS) : MAX_SLOTS;
+    const compare = comparisonDates(q.get('a'), q.get('b'));
+    if ((q.has('a') || q.has('b')) && !compare)
+      throw new BadRequest('Choose valid dates with A before B.');
     const from = dayParam(q.get('from'), 'from');
     const to = dayParam(q.get('to'), 'to');
     const projectValues = setParam(url, 'project');
@@ -126,6 +130,7 @@ export function GET(request: Request): Promise<Response> {
         const doc = readPeople(db, { instance: session.instance, userId: session.user.id }).doc;
         const data = aggregate(cubes, {
           groupBy: by,
+          compare,
           bucket,
           top,
           period: from === null && to === null ? null : [from ?? -Infinity, to ?? Infinity],

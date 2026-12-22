@@ -7,6 +7,7 @@ import {
   timeWindow,
   type AggregateData,
   type BucketChoice,
+  type Dates,
   type GroupBy,
 } from '@/lib/aggregate';
 import { teamKey, UNASSIGNED_KEY } from '@/lib/people';
@@ -36,6 +37,8 @@ import {
   useRefreshRulesFooter,
   whole,
 } from './common';
+import { SaveView, useSpace } from '../PersonalSpace';
+import { Compare } from './Compare';
 import { EChart } from './EChart';
 import { TeamSelect } from './TeamSelect';
 import { slotColor, useChartTheme } from './theme';
@@ -69,22 +72,27 @@ const NO_FILTERS: Filters = { lang: [], project: [], group: [] };
  * each read; the ready ones are combined, the others are listed with what they are waiting for.
  */
 export function GroupDashboard({
+  initialDates,
   instance,
   entries,
   ignored,
 }: {
+  initialDates: Dates | null;
   instance: string;
   entries: { id: number; branch: string }[];
   /** Entries of the link without a branch (left out). */
   ignored: number;
 }) {
   const selection = selectionSearch('', entries, instance);
-  const [by, setBy] = useState<GroupBy>('person');
-  const [teamLevel, setTeamLevel] = useState('');
-  const [teamFilter, setTeamFilter] = useState('');
-  const [top, setTop] = useState<number>(8);
-  const [bucket, setBucket] = useState<BucketChoice>('auto');
-  const [filters, setFilters] = useState<Filters>(NO_FILTERS);
+  const { opened } = useSpace();
+  const settings = opened?.item.settings;
+  const [dates, setDates] = useState(initialDates);
+  const [by, setBy] = useState<GroupBy>(settings?.by ?? 'person');
+  const [teamLevel, setTeamLevel] = useState(settings?.teamLevel ?? '');
+  const [teamFilter, setTeamFilter] = useState(settings?.teamFilter ?? '');
+  const [top, setTop] = useState<number>(settings?.top ?? 8);
+  const [bucket, setBucket] = useState<BucketChoice>(settings?.bucket ?? 'auto');
+  const [filters, setFilters] = useState<Filters>(settings?.filters ?? NO_FILTERS);
   const [period, setPeriod] = useState<[number, number] | null>(null);
   const [round, setRound] = useState(0);
   const [load, setLoad] = useState<Load>({ state: 'loading' });
@@ -107,6 +115,10 @@ export function GroupDashboard({
 
   const query = useMemo(() => {
     const params = new URLSearchParams(selection.slice(1));
+    if (dates) {
+      params.set('a', isoDay(dates[0] * DAY_MS));
+      params.set('b', isoDay(dates[1] * DAY_MS));
+    }
     params.set('by', by);
     params.set('top', String(top));
     params.set('bucket', bucket);
@@ -119,7 +131,7 @@ export function GroupDashboard({
     for (const [name, values] of Object.entries(filters) as [keyof Filters, string[]][])
       for (const v of values) params.append(name, v);
     return `?${params.toString()}`;
-  }, [selection, by, top, bucket, period, filters, teamLevel, teamFilter]);
+  }, [selection, by, top, bucket, period, filters, teamLevel, teamFilter, dates]);
 
   useEffect(() => {
     let cancelled = false;
@@ -268,6 +280,13 @@ export function GroupDashboard({
         <Card className="p-8 text-center text-sm text-zinc-600 dark:text-zinc-400">
           No project of the selection is ready yet: the charts appear as soon as one is.
         </Card>
+      )}
+      <SaveView
+        entries={opened?.item.entries ?? entries}
+        settings={{ by, top, bucket, filters, teamFilter, teamLevel, axis: 'time' }}
+      />
+      {view?.data && (
+        <Compare data={view.data} dates={dates} onChange={setDates} selection={selection} />
       )}
       {view?.data && (
         <Charts

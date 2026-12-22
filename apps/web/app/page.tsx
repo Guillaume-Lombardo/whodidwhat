@@ -1,4 +1,5 @@
 import { cookies } from 'next/headers';
+import { PersonalSpace, SpaceList } from '@/components/PersonalSpace';
 import { Header } from '@/components/Header';
 import { LoginForm } from '@/components/LoginForm';
 import { ProjectsHome } from '@/components/picker/ProjectsHome';
@@ -43,12 +44,19 @@ export default async function Home({
       <Header session={signedIn ? toPublicSession(session) : null} />
       <main className="mx-auto max-w-6xl px-4 py-8">
         {signedIn ? (
-          <ProjectsHome
+          <PersonalSpace
             instance={session.instance}
-            initialSelection={selection}
-            foreignInstance={foreignInstance}
-            maxSelection={MAX_SELECTION}
-          />
+            userId={session.user.id}
+            key={JSON.stringify([session.instance, session.user.id])}
+          >
+            <SpaceList />
+            <ProjectsHome
+              instance={session.instance}
+              initialSelection={selection}
+              foreignInstance={foreignInstance}
+              maxSelection={MAX_SELECTION}
+            />
+          </PersonalSpace>
         ) : (
           <>
             {selection.length > 0 && (

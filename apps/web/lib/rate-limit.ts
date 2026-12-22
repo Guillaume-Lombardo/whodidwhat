@@ -65,6 +65,8 @@ class Limiter {
 
 const signIn = new Limiter(PER_CLIENT_LIMIT, GLOBAL_LIMIT);
 const peopleChanges = new Limiter(PEOPLE_PER_USER_LIMIT, PEOPLE_GLOBAL_LIMIT);
+const spaceChanges = new Limiter(PEOPLE_PER_USER_LIMIT, PEOPLE_GLOBAL_LIMIT);
+export const takeSpaceChange = (key: string) => spaceChanges.take(key, Date.now());
 
 /**
  * The client's address. X-Forwarded-For is client-controlled unless trusted proxies append to it:
@@ -96,4 +98,5 @@ export function takePeopleChange(userKey: string, now = Date.now()): number | nu
 export function resetRateLimits(): void {
   signIn.reset();
   peopleChanges.reset();
+  spaceChanges.reset();
 }

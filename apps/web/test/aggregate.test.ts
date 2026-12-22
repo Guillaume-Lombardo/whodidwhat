@@ -6,6 +6,7 @@ import { migrateDatabase } from '@whodidwhat/core/db/migrate';
 import { describe, expect, it, vi } from 'vitest';
 import {
   aggregate,
+  comparisonDates,
   type AggregateOptions,
   MAX_BUCKETS,
   MAX_SUMMARY_ROWS,
@@ -256,7 +257,11 @@ describe('multi-project aggregation', () => {
       'g/a',
       Array.from({ length: n }, (_, i) => ({ day: 0, who: `P${String(i)}`, delta: n - i })),
     );
-    const data = aggregate([crowd], opts({ top: 3 }));
+    crowd.firstDay = D0 - 1;
+    const data = aggregate([crowd], opts({ top: 3, compare: [D0 - 1, D0] }));
+    expect(data.comparison?.moreRows).toBe(25);
+    expect(data.comparison?.total.delta).toBe((n * (n + 1)) / 2);
+    expect(data.comparison?.others?.delta).toBe(((n - 3) * (n - 2)) / 2);
     expect(data.rows).toHaveLength(MAX_SUMMARY_ROWS);
     expect(data.moreRows).toBe(25);
     // The 25 smallest (1..25 lines) are all in Others: the footer adds them back.
@@ -419,5 +424,71 @@ describe('cube cache', () => {
       db.$client.close();
       await rm(dir, { recursive: true, force: true });
     }
+  });
+});
+
+describe('UTC end-of-day comparison', () => {
+  const a = cube(
+    1,
+    'team/a',
+    [
+      { day: 0, who: 'Ann', delta: 10 },
+      { day: 0, who: 'Ann', delta: 2 },
+      { day: 2, who: 'Ann', delta: -12 },
+      { day: 2, who: 'Ben', delta: 8 },
+      { day: 5, who: 'Ann', delta: 3 },
+    ],
+    [
+      { day: 0, who: 'Ann', added: 12, removed: 0 },
+      { day: 2, who: 'Ben', added: 8, removed: 12 },
+      { day: 5, who: 'Ann', added: 3, removed: 0 },
+    ],
+  );
+  const b = cube(2, 'team/b', [{ day: 1, who: 'Cal', delta: 4 }]);
+  it('validates real dates and requires A strictly before B, even after clamping', () => {
+    for (const start of ['2024-02-31', '2024-03-01', '2024-03-02', 'bad'])
+      expect(comparisonDates(start, '2024-03-01')).toBeNull();
+    expect(comparisonDates('2024-02-29', '2024-03-01')).not.toBeNull();
+    for (const compare of [
+      [0, 0],
+      [1, 0],
+      [D0 + 6, D0 + 8],
+    ] as [number, number][])
+      expect(aggregate([a], opts({ compare })).comparison).toBeUndefined();
+  });
+  it('counts (A,B] independently of zoom and buckets with complete totals and Others', () => {
+    const compare: [number, number] = [D0 - 1, D0 + 2];
+    const result = aggregate(
+      [a, b],
+      opts({ compare, bucket: 'month', top: 1, period: [D0 + 5, D0 + 5] }),
+    ).comparison;
+    expect(result?.dates).toEqual([D0, D0 + 2]);
+    expect(result?.total).toMatchObject({
+      a: 12,
+      b: 12,
+      delta: 0,
+      relative: 0,
+      added: 8,
+      removed: 12,
+    });
+    expect(result?.others).toMatchObject({ a: 12, b: 4, delta: -8, relative: -8 / 12 });
+    expect(result?.rows).toMatchObject([
+      { name: 'Ben', a: 0, b: 8, relative: null, shareA: 0, shareB: 8 / 12 },
+      { name: 'Cal', a: 0, b: 4, relative: null },
+      { name: 'Ann', a: 12, b: 0, relative: -1, shareA: 1, shareB: 0 },
+    ]);
+    const filtered = aggregate(
+      [a, b],
+      opts({ compare, filters: { projects: new Set([1]) } }),
+    ).comparison;
+    expect(filtered?.total.delta).toBe(-12 + 8);
+    expect(filtered?.rows.reduce((n, r) => n + r.delta, 0)).toBe(filtered?.total.delta);
+    expect(aggregate([a], opts({ compare: [D0 + 2, D0 + 4] })).comparison?.total).toMatchObject({
+      a: 8,
+      b: 8,
+      delta: 0,
+      added: 0,
+      removed: 0,
+    });
   });
 });

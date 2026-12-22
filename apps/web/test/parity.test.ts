@@ -242,3 +242,30 @@ it('uses the same email spelling for an unaliased person in both readers', () =>
     db.$client.close();
   }
 });
+
+it('compares the same snapshots from daily and commit rows including simultaneous commits', () => {
+  const db = openDatabase(':memory:');
+  try {
+    const [p] = fixtures(db);
+    if (!p) throw new Error('Missing fixture');
+    const local = dashboardCube(p.data);
+    for (const groupBy of ['person', 'team', 'identity', 'language'] as const) {
+      const opts: AggregateOptions = { ...options, groupBy, compare: [first, first + 5] };
+      const server = aggregate([p.cube], opts).comparison;
+      const single = aggregate([local], {
+        ...opts,
+        axis: 'commit',
+        period: [first, first],
+      }).comparison;
+      expect(single?.rows.map(({ commits: _, ...row }) => row)).toEqual(server?.rows);
+      expect(single?.total).toMatchObject({ a: 25, b: 36, delta: 11 });
+      expect(single?.total.commits).toBe(groupBy === 'language' ? undefined : 2);
+      expect(
+        aggregate([local], { ...opts, filters: { languages: new Set(['Go']) } }).comparison?.total
+          .commits,
+      ).toBeUndefined();
+    }
+  } finally {
+    db.$client.close();
+  }
+});
