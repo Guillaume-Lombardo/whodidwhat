@@ -1,15 +1,17 @@
 import { describe, expect, it } from 'vitest';
+import { areaChart, pointTimes } from '../components/dashboard/common';
+import { LIGHT } from '../components/dashboard/theme';
 import {
   bucketFor,
+  timeWindow,
   bucketStart,
-  churnBars,
-  entitiesOf,
+  aggregate,
+  dashboardCube,
+  visibleSummary,
   MAX_SLOTS,
-  OTHERS,
-  scopeDashboardTeams,
-  stackedSeries,
-  summaryRows,
-} from '../lib/dashboard-model';
+  OTHERS_KEY,
+  type AggregateOptions,
+} from '../lib/aggregate';
 import { emptyPeopleDoc, groupIdentities, type PeopleDoc, teamKey } from '../lib/people';
 import type { DashboardData } from '../lib/types';
 
@@ -48,128 +50,90 @@ function sample(doc: PeopleDoc = emptyPeopleDoc()): DashboardData {
   };
 }
 
-describe('dashboard model', () => {
-  it('ranks entities and gives the largest fixed colour slots, whatever N is', () => {
-    const data = sample();
-    const people = entitiesOf(data, 'person');
-    expect(people.map((e) => e.key)).toEqual([0, 1, 2, 3, 4, 5, 6, 7, 8, 9]);
-    expect(people.map((e) => e.color)).toEqual([0, 1, 2, 3, 4, 5, 6, 7, null, null]);
-    const top3 = stackedSeries(data, 'person', people, 3);
-    const top8 = stackedSeries(data, 'person', people, 8);
-    expect(top3.map((s) => [s.key, s.color])).toEqual([
-      [0, 0],
-      [1, 1],
-      [2, 2],
-      [OTHERS, null],
-    ]);
-    // Survivors keep their colour when N changes; never more than 8 slots plus Others.
-    expect(top8.slice(0, 3).map((s) => s.color)).toEqual([0, 1, 2]);
-    expect(top8).toHaveLength(MAX_SLOTS + 1);
+function view(data: DashboardData, options: Partial<AggregateOptions> = {}) {
+  return aggregate([dashboardCube(data)], {
+    groupBy: 'person',
+    axis: 'commit',
+    bucket: 'day',
+    period: null,
+    top: 8,
+    teams: data.groups.hierarchy,
+    filters: {},
+    ...options,
   });
+}
 
-  it('stacks cumulative surviving lines and folds the rest into Others', () => {
-    const data = sample();
-    const series = stackedSeries(data, 'person', entitiesOf(data, 'person'), 3);
-    expect(series[0]?.values).toEqual(new Array(10).fill(100));
-    expect(series[1]?.values).toEqual([0, 90, 90, 90, 90, 90, 90, 90, 90, 90]);
-    const others = series.at(-1);
-    expect(others?.values.at(-1)).toBe(70 + 60 + 50 + 40 + 30 + 20 + 10);
-    // Per commit, the stack equals the total surviving lines.
-    const total = series.reduce((a, s) => a + (s.values.at(-1) ?? 0), 0);
-    expect(total).toBe(550);
-    // No Others series when every entity is shown.
-    const langs = stackedSeries(data, 'language', entitiesOf(data, 'language'), 8);
-    expect(langs.map((s) => s.key)).toEqual([0, 1]);
-    // A folded entity with churn but no surviving lines still gets an Others entry.
-    const churnOnly = sample();
-    churnOnly.deltas = churnOnly.deltas.filter((row) => row[1] === 0);
-    expect(stackedSeries(churnOnly, 'person', entitiesOf(churnOnly, 'person'), 3).at(-1)?.key).toBe(
-      OTHERS,
-    );
-  });
+it('keeps ranked colours, cumulative lines and a shared Others legend entry', () => {
+  const data = sample();
+  const top3 = view(data, { top: 3 });
+  const top8 = view(data);
+  expect(top3.series.map((s) => [s.name, s.slot])).toEqual([
+    ['Person 0', 0],
+    ['Person 1', 1],
+    ['Person 2', 2],
+    ['Others', null],
+  ]);
+  expect(top8.series.slice(0, 3)).toEqual(top3.series.slice(0, 3));
+  expect(top8.series).toHaveLength(MAX_SLOTS + 1);
+  expect(top3.series[0]?.values).toEqual(new Array(10).fill(100));
+  expect(top3.series[1]?.values).toEqual([0, 90, 90, 90, 90, 90, 90, 90, 90, 90]);
+  expect(top3.series.at(-1)?.values.at(-1)).toBe(280);
+  expect(top3.totalLines).toBe(550);
+  const shown = visibleSummary(top3, new Set([OTHERS_KEY]));
+  expect(shown.periodTotal).toBe(270);
+  expect(shown.rows[0]?.share).toBe(100 / 550);
+  expect(shown.bars.map((b) => b.added)).toEqual([100, 90, 80]);
+  data.deltas = data.deltas.slice(0, 1);
+  expect(view(data, { top: 3 }).series.at(-1)?.key).toBe(OTHERS_KEY);
+});
 
-  it('buckets churn by period length and keeps only the visible entities', () => {
-    expect(bucketFor(0, 60 * DAY)).toBe('day');
-    expect(bucketFor(0, 400 * DAY)).toBe('week');
-    expect(bucketFor(0, 1000 * DAY)).toBe('month');
-    expect(new Date(bucketStart(day('2024-01-10'), 'week')).toISOString()).toBe(
-      '2024-01-08T00:00:00.000Z',
-    ); // Monday
-    expect(new Date(bucketStart(day('2024-02-20'), 'month')).toISOString()).toBe(
-      '2024-02-01T00:00:00.000Z',
-    );
-    const data = sample();
-    const all = churnBars(data, 'person', () => true, 0, Number.MAX_SAFE_INTEGER, 'day');
-    expect(all).toHaveLength(10);
-    expect(all[0]).toEqual({ time: day('2024-01-01') * DAY, added: 100, removed: 0 });
-    const onlyFirst = churnBars(
-      data,
-      'person',
-      (k) => k === 0,
-      0,
-      Number.MAX_SAFE_INTEGER,
-      'month',
-    );
-    expect(onlyFirst).toEqual([{ time: Date.UTC(2024, 0, 1), added: 100, removed: 0 }]);
-    // Author dates outside the ownership timeline are clamped into it.
-    const early = sample();
-    early.churn.push([day('2020-05-05'), 0, 0, 7, 0], [day('2030-01-01'), 0, 0, 5, 0]);
-    const clamped = churnBars(early, 'person', () => true, 0, Number.MAX_SAFE_INTEGER, 'day');
-    expect(clamped[0]).toEqual({ time: day('2024-01-01') * DAY, added: 107, removed: 0 });
-    expect(clamped.at(-1)).toEqual({ time: day('2024-03-31') * DAY, added: 15, removed: 9 });
-    // Period limits.
-    const period = churnBars(
-      data,
-      'person',
-      () => true,
-      day('2024-01-11') * DAY,
-      day('2024-01-21') * DAY,
-      'day',
-    );
-    expect(period.map((b) => b.added)).toEqual([90, 80]);
-  });
+it('counts empty commits without giving their authors a colour slot', () => {
+  const data = sample();
+  data.deltas = [];
+  data.churn = [];
+  const result = view(data);
+  expect(result.series).toEqual([]);
+  expect(result.rows).toHaveLength(10);
+  expect(result.commitCount).toBe(10);
+  expect(result.rows.every((r) => r.commits === 1 && r.lines === 0)).toBe(true);
+});
 
-  it('summarises lines at the end of the period and the activity within it', () => {
-    const data = sample();
-    const people = entitiesOf(data, 'person');
-    const rows = summaryRows(
-      data,
-      'person',
-      people,
-      day('2024-01-11') * DAY,
-      day('2024-01-21') * DAY,
-    );
-    // Lines owned at commit 2 (end of the period): persons 0, 1, 2.
-    expect(rows.map((r) => [r.key, r.lines, r.added, r.commits])).toEqual([
-      [0, 100, 0, 0],
-      [1, 90, 90, 1],
-      [2, 80, 80, 1],
-    ]);
-    expect(rows[0]?.share).toBeCloseTo(100 / 270);
-    // A period between two commits keeps the lines owned at the commit before it.
-    const between = summaryRows(
-      data,
-      'person',
-      people,
-      day('2024-01-12') * DAY,
-      day('2024-01-13') * DAY,
-    );
-    expect(between.map((r) => [r.key, r.lines, r.commits])).toEqual([
-      [0, 100, 0],
-      [1, 90, 0],
-    ]);
-    const langs = summaryRows(
-      data,
-      'language',
-      entitiesOf(data, 'language'),
-      0,
-      Number.MAX_SAFE_INTEGER,
-    );
-    expect(langs.map((r) => [r.name, r.lines, r.commits])).toEqual([
-      ['TypeScript', 300, null],
-      ['Python', 250, null],
-    ]);
-  });
+it('buckets churn and clamps outlier dates to this project', () => {
+  expect(bucketFor(0, 60 * DAY)).toBe('day');
+  expect(bucketFor(0, 400 * DAY)).toBe('week');
+  expect(bucketFor(0, 1000 * DAY)).toBe('month');
+  expect(new Date(bucketStart(day('2024-01-10'), 'week')).toISOString()).toBe(
+    '2024-01-08T00:00:00.000Z',
+  ); // Monday
+  expect(new Date(bucketStart(day('2024-02-20'), 'month')).toISOString()).toBe(
+    '2024-02-01T00:00:00.000Z',
+  );
+  const data = sample();
+
+  const early = sample();
+  early.churn.push([day('2020-05-05'), 0, 0, 7, 0], [day('2030-01-01'), 0, 0, 5, 0]);
+  const { bars } = visibleSummary(view(early), new Set());
+  expect(bars).toHaveLength(10);
+  expect(bars[0]).toEqual({ time: day('2024-01-01') * DAY, added: 107, removed: 0 });
+  expect(bars.at(-1)).toEqual({ time: day('2024-03-31') * DAY, added: 15, removed: 9 });
+  const period = view(data, { period: [day('2024-01-11'), day('2024-01-21')] });
+  expect(visibleSummary(period, new Set()).bars.map((b) => b.added)).toEqual([90, 80]);
+  expect(period.rows.map((r) => [r.lines, r.commits])).toEqual([
+    [100, 0],
+    [90, 1],
+    [80, 1],
+  ]);
+  expect(period.rows[0]?.share).toBe(100 / 270);
+  const gap = view(data, { period: [day('2024-01-12'), day('2024-01-13')] });
+  expect(gap.rows.map((r) => [r.lines, r.commits])).toEqual([
+    [100, 0],
+    [90, 0],
+  ]);
+  const languages = view(data, { groupBy: 'language' });
+  expect(languages.rows.map((r) => [r.name, r.lines, r.commits])).toEqual([
+    ['TypeScript', 300, undefined],
+    ['Python', 250, undefined],
+  ]);
 });
 
 describe('people and teams (read time)', () => {
@@ -192,12 +156,9 @@ describe('people and teams (read time)', () => {
       { name: 'Three', teams: [], identities: [{ name: 'Person 3', email: 'p3@example.com' }] },
     ],
   });
-  const all = () => (_key: number) => true;
-  const end = (data: DashboardData) => (data.commits.time.at(-1) ?? 0) * 1000;
-
   it('merges identities into people and counts each person in their main team only', () => {
     const data = sample(doc());
-    const people = entitiesOf(data, 'person');
+    const people = view(data).rows;
     expect(people[0]).toMatchObject({ name: 'Duo', lines: 190, detail: '2 identities' });
     expect(people.find((e) => e.name === 'Two')).toMatchObject({ lines: 80 });
     // Identities in no person stay as they are.
@@ -206,7 +167,7 @@ describe('people and teams (read time)', () => {
       detail: 'p9@example.com',
     });
     expect(people).toHaveLength(9);
-    const teams = entitiesOf(data, 'team');
+    const teams = view(data, { groupBy: 'team' }).rows;
     expect(teams.map((e) => [e.name, e.lines])).toEqual([
       ['Unassigned', 280],
       ['Web', 190],
@@ -251,20 +212,22 @@ describe('people and teams (read time)', () => {
       },
     ];
     for (const { level, rows } of expected) {
-      const data = scopeDashboardTeams(raw, level, '');
-      const entities = entitiesOf(data, 'team');
-      expect(entities.map(({ name, lines }) => [name, lines])).toEqual(rows);
-      const series = stackedSeries(data, 'team', entities, 8);
+      const { series, rows: summary } = view(raw, { groupBy: 'team', teamLevel: level });
+      expect(summary.map(({ name, lines }) => [name, lines])).toEqual(rows);
       expect(
         series[0]?.values.map((_, i) => series.reduce((sum, s) => sum + (s.values[i] ?? 0), 0)),
       ).toEqual([100, 190, 270, 340, 400, 450, 490, 520, 540, 550]);
-      const summary = summaryRows(data, 'team', entities, 0, end(data));
+
       expect(summary.reduce((sum, r) => sum + r.added, 0)).toBe(550);
       expect(summary.reduce((sum, r) => sum + (r.commits ?? 0), 0)).toBe(10);
     }
-    const filtered = scopeDashboardTeams(raw, teamKey('Core'), teamKey('Web'));
+
     for (const dim of ['person', 'team', 'identity', 'language'] as const) {
-      const rows = summaryRows(filtered, dim, entitiesOf(filtered, dim), 0, end(filtered));
+      const { rows } = view(raw, {
+        groupBy: dim,
+        teamLevel: teamKey('Core'),
+        filters: { team: teamKey('Web') },
+      });
       expect(rows.reduce((sum, row) => sum + row.lines, 0)).toBe(260);
       expect(rows.reduce((sum, row) => sum + row.added, 0)).toBe(260);
       expect(rows.reduce((sum, row) => sum + (row.commits ?? 0), 0)).toBe(
@@ -275,24 +238,57 @@ describe('people and teams (read time)', () => {
 
   it('keeps every total unchanged whatever the grouping', () => {
     const data = sample(doc());
-    const total = (dim: 'person' | 'team' | 'identity' | 'language') =>
-      entitiesOf(data, dim).reduce((a, e) => a + e.lines, 0);
-    expect(
-      new Set(['person', 'team', 'identity', 'language'].map((d) => total(d as never))),
-    ).toEqual(new Set([550]));
-    for (const dim of ['person', 'team', 'identity'] as const) {
-      const rows = summaryRows(data, dim, entitiesOf(data, dim), 0, end(data));
-      expect(rows.reduce((a, r) => a + r.lines, 0)).toBe(550);
-      expect(rows.reduce((a, r) => a + r.added, 0)).toBe(550);
-      expect(rows.reduce((a, r) => a + (r.commits ?? 0), 0)).toBe(10);
-      const bars = churnBars(data, dim, all(), 0, end(data) + DAY, 'month');
-      expect(bars.reduce((a, b) => a + b.added, 0)).toBe(550);
-      const series = stackedSeries(data, dim, entitiesOf(data, dim), 3);
-      expect(series.reduce((a, s) => a + (s.values.at(-1) ?? 0), 0)).toBe(550);
+    for (const groupBy of ['person', 'team', 'identity', 'language'] as const) {
+      const result = view(data, { groupBy, top: 3 });
+      expect(result.totalLines).toBe(550);
+      expect(result.rows.reduce((a, r) => a + r.added, 0)).toBe(550);
+      expect(result.series.reduce((a, s) => a + (s.values.at(-1) ?? 0), 0)).toBe(550);
+      expect(result.commitCount).toBe(10);
     }
-    const duo = summaryRows(data, 'person', entitiesOf(data, 'person'), 0, end(data)).find(
-      (r) => r.name === 'Duo',
-    );
-    expect(duo).toMatchObject({ lines: 190, commits: 2, share: 190 / 550 });
+    expect(view(data).rows.find((r) => r.name === 'Duo')).toMatchObject({
+      lines: 190,
+      commits: 2,
+      share: 190 / 550,
+    });
   });
+});
+
+it('keeps the first partial week and includes the end day of a time zoom', () => {
+  const xs = [4 * DAY, 11 * DAY, 18 * DAY];
+  expect(timeWindow(xs, DAY, 0, 50)).toEqual([DAY, 12 * DAY - 1]);
+  expect(timeWindow(xs, DAY, 25, 75)).toEqual([7 * DAY, 15 * DAY - 1]);
+});
+
+it('keeps daily detail for a local one-week zoom into a long history', () => {
+  const data = sample();
+  const last = day('2024-01-01');
+  const days = [
+    last - 7300,
+    last - 100,
+    last - 50,
+    ...Array.from({ length: 7 }, (_, i) => last - 6 + i),
+  ];
+  data.commits.time = days.map((d) => d * 86400);
+  data.churn.forEach((row, i) => {
+    row[0] = days[i] ?? last;
+  });
+  const result = view(data, { axis: 'time', bucket: 'auto', period: [last - 6, last] });
+  expect(result.bucket).toBe('day');
+  expect(visibleSummary(result, new Set()).bars).toHaveLength(7);
+  expect(result.series[3]?.values.slice(-7)).toEqual(new Array(7).fill(70));
+});
+
+it('draws a marker when a whole history fits in one time bucket', () => {
+  const data = sample();
+  const start = day('2024-01-01') * 86400;
+  data.commits.time = data.commits.time.map((_, i) => start + i * 3600);
+  // A churn-only author's zero would place a marker over the previous owner.
+  data.deltas = data.deltas.slice(0, 1);
+  const result = view(data, { axis: 'time' });
+  const series = result.series.map((s, i) => ({ ...s, id: String(i), color: LIGHT.others }));
+  const chart = areaChart(result, series, pointTimes(result), LIGHT, new Set(), null);
+  expect(chart.series).toMatchObject([
+    { symbol: 'circle', showSymbol: true },
+    ...series.slice(1).map(() => ({ symbol: 'none', showSymbol: false })),
+  ]);
 });

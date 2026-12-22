@@ -1,9 +1,14 @@
 'use client';
 
-import * as Popover from '@radix-ui/react-popover';
 import Link from 'next/link';
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
-import type { AggregateData, AggregateSeries, BucketChoice, Facet, GroupBy } from '@/lib/aggregate';
+import {
+  visibleSummary,
+  timeWindow,
+  type AggregateData,
+  type BucketChoice,
+  type GroupBy,
+} from '@/lib/aggregate';
 import { teamKey, UNASSIGNED_KEY } from '@/lib/people';
 import { selectionSearch } from '@/lib/selection';
 import type { AggregateProject, AggregateView, ProjectLookup } from '@/lib/types';
@@ -16,26 +21,24 @@ import {
   useAnalysisStatuses,
 } from '../analysis/status';
 import { ApiError, apiFetch, isSessionEnded } from '../fetch-json';
-import { Alert, Button, Card, Checkbox, cx, Spinner } from '../ui';
+import { Alert, Button, Card, cx, Spinner } from '../ui';
 import {
-  axisStyle,
-  bucketLabel,
+  areaChart,
+  FilterMenu,
+  pointTimes,
+  type ShownSeries,
   churnChart,
-  compact,
   DateField,
   DAY_MS,
   dateFmt,
-  escapeHtml,
   isoDay,
   Segmented,
-  swatch,
-  tooltipStyle,
   useRefreshRulesFooter,
   whole,
 } from './common';
-import { type ChartOption, EChart } from './EChart';
+import { EChart } from './EChart';
 import { TeamSelect } from './TeamSelect';
-import { type ChartTheme, slotColor, useChartTheme } from './theme';
+import { slotColor, useChartTheme } from './theme';
 
 type Load =
   | { state: 'loading' }
@@ -432,12 +435,6 @@ function Coverage({
   );
 }
 
-interface ShownSeries extends AggregateSeries {
-  /** Internal ECharts series name (keys are untrusted text). */
-  id: string;
-  color: string;
-}
-
 /** Charts, filters and summary of the combined data; every control reads the server again. */
 function Charts({
   data,
@@ -512,17 +509,16 @@ function Charts({
       };
       const z = e.batch?.[0] ?? e;
       if (z.start === undefined || z.end === undefined || xs.length === 0) return;
-      const lo = xs[0] ?? 0;
-      const hi = xs[xs.length - 1] ?? 0;
-      const at = (pct: number) => lo + ((hi - lo) * pct) / 100;
       const isFull = z.start <= 0 && z.end >= 100;
-      const next: [number, number] | null = isFull ? null : [at(z.start), at(z.end)];
+      const next: [number, number] | null = isFull
+        ? null
+        : timeWindow(xs, timeline?.[0] ?? 0, z.start, z.end);
       periodRef.current = next;
       clearTimeout(debounce.current);
       // The server recomputes the summary (and possibly the bucket) for the period.
       debounce.current = setTimeout(() => onPeriod(next), 400);
     },
-    [xs, onPeriod],
+    [xs, timeline, onPeriod],
   );
   const handlers = useMemo(() => ({ datazoom: onZoom }), [onZoom]);
 
@@ -532,33 +528,13 @@ function Charts({
     [data, series, xs, theme, hidden, rebuild],
   );
 
-  const bars = useMemo(() => {
-    const shown = series.filter((s) => !hidden.has(s.key));
-    const out: { time: number; added: number; removed: number }[] = [];
-    data.buckets.forEach((t, i) => {
-      const next = data.buckets[i + 1] ?? Infinity;
-      if (next <= start || t > endMs) return;
-      let added = 0;
-      let removed = 0;
-      for (const s of shown) {
-        added += s.added[i] ?? 0;
-        removed += s.removed[i] ?? 0;
-      }
-      if (added !== 0 || removed !== 0) out.push({ time: t, added, removed });
-    });
-    return out;
-  }, [data, series, hidden, start, endMs]);
+  const { bars, rows, periodTotal } = useMemo(() => visibleSummary(data, hidden), [data, hidden]);
   const churnOption = useMemo(
     () => churnChart(bars, data.bucket, start, endMs, theme),
     [bars, data.bucket, start, endMs, theme],
   );
 
-  const rows = useMemo(() => data.rows.filter((r) => !hidden.has(r.series)), [data.rows, hidden]);
   const shownRows = showAll ? rows : rows.slice(0, 15);
-  // Exact even beyond the table's 1000 rows: the rows left out are summed per series.
-  const periodTotal =
-    rows.reduce((a, r) => a + r.lines, 0) +
-    Object.entries(data.moreRowLines).reduce((a, [k, v]) => (hidden.has(k) ? a : a + v), 0);
   const [, title, column] = GROUP_LABELS[data.groupBy];
   const filtered =
     !!teamFilter || filters.lang.length + filters.project.length + filters.group.length > 0;
@@ -826,196 +802,4 @@ function Charts({
       </Card>
     </div>
   );
-}
-
-/** A filter on one facet: values with their lines (the other filters applied). */
-function FilterMenu({
-  label,
-  facets,
-  selected,
-  onChange,
-}: {
-  label: string;
-  facets: Facet<string>[];
-  selected: string[];
-  onChange: (values: string[]) => void;
-}) {
-  const [draft, setDraft] = useState<string[]>(selected);
-  const [open, setOpen] = useState(false);
-  const [query, setQuery] = useState('');
-  const chosen = new Set(draft);
-  const q = query.trim().toLowerCase();
-  const list = q === '' ? facets : facets.filter((f) => f.name.toLowerCase().includes(q));
-  return (
-    <Popover.Root
-      open={open}
-      onOpenChange={(o) => {
-        setOpen(o);
-        if (o) setDraft(selected);
-        else {
-          setQuery('');
-          // Applied on close: one server read for a set of choices.
-          if (JSON.stringify(draft) !== JSON.stringify(selected)) onChange(draft);
-        }
-      }}
-    >
-      <Popover.Trigger
-        className={cx(
-          'inline-flex items-center gap-1 rounded-md border px-2 py-1 text-xs font-medium',
-          selected.length > 0
-            ? 'border-indigo-400 bg-indigo-50 text-indigo-700 dark:border-indigo-700 dark:bg-indigo-950 dark:text-indigo-300'
-            : 'border-zinc-300 text-zinc-700 hover:bg-zinc-100 dark:border-zinc-700 dark:text-zinc-300 dark:hover:bg-zinc-800',
-        )}
-      >
-        {label}
-        {selected.length > 0 && ` (${String(selected.length)})`}
-        <svg viewBox="0 0 16 16" className="size-3 shrink-0" aria-hidden="true">
-          <path d="m4 6 4 4 4-4" fill="none" stroke="currentColor" strokeWidth="1.5" />
-        </svg>
-      </Popover.Trigger>
-      <Popover.Portal>
-        <Popover.Content
-          align="start"
-          sideOffset={4}
-          aria-label={`${label} filter`}
-          className="z-50 w-80 rounded-lg border border-zinc-200 bg-white p-2 shadow-lg dark:border-zinc-700 dark:bg-zinc-900"
-        >
-          {facets.length > 8 && (
-            <input
-              type="search"
-              autoFocus
-              value={query}
-              onChange={(e) => setQuery(e.target.value)}
-              placeholder={`Search ${label.toLowerCase()}`}
-              aria-label={`Search ${label.toLowerCase()}`}
-              className="mb-2 w-full rounded-md border border-zinc-300 bg-white px-2 py-1 text-sm dark:border-zinc-700 dark:bg-zinc-950"
-            />
-          )}
-          <ul className="max-h-72 overflow-y-auto">
-            {list.map((f) => (
-              <li key={f.value}>
-                <label className="flex cursor-pointer items-center gap-2 rounded px-2 py-1 text-xs hover:bg-zinc-100 dark:hover:bg-zinc-800">
-                  <Checkbox
-                    label={f.name}
-                    checked={chosen.has(f.value)}
-                    onChange={(c) =>
-                      setDraft((d) => (c ? [...d, f.value] : d.filter((v) => v !== f.value)))
-                    }
-                  />
-                  <span className="min-w-0 flex-1 truncate" title={f.name}>
-                    {f.name}
-                  </span>
-                  <span className="tabular-nums text-zinc-500">{compact.format(f.lines)}</span>
-                </label>
-              </li>
-            ))}
-            {list.length === 0 && <li className="px-2 py-1 text-xs text-zinc-500">No match.</li>}
-          </ul>
-          <div className="mt-2 flex justify-between border-t border-zinc-200 pt-2 dark:border-zinc-800">
-            <Button variant="ghost" className="px-2 py-1 text-xs" onClick={() => setDraft([])}>
-              All
-            </Button>
-            <Popover.Close asChild>
-              <Button variant="primary" className="px-2.5 py-1 text-xs">
-                Apply
-              </Button>
-            </Popover.Close>
-          </div>
-        </Popover.Content>
-      </Popover.Portal>
-    </Popover.Root>
-  );
-}
-
-/**
- * x of each bucket's point: its last day inside the timeline (the value is the lines owned at the
- * end of the bucket).
- */
-function pointTimes(data: AggregateData): number[] {
-  if (!data.timeline) return [];
-  const last = data.timeline[1];
-  return data.buckets.map((t, i) => Math.min((data.buckets[i + 1] ?? Infinity) - DAY_MS, last));
-}
-
-function areaChart(
-  data: AggregateData,
-  series: ShownSeries[],
-  xs: number[],
-  theme: ChartTheme,
-  hidden: ReadonlySet<string>,
-  period: [number, number] | null,
-): ChartOption {
-  const zoom = period ? { startValue: period[0], endValue: period[1] } : {};
-  return {
-    animation: false,
-    useUTC: true,
-    color: series.map((s) => s.color),
-    grid: { left: 8, right: 16, top: 16, bottom: 56, containLabel: true },
-    legend: {
-      show: false,
-      selected: Object.fromEntries(series.map((s) => [s.id, !hidden.has(s.key)])),
-    },
-    tooltip: {
-      trigger: 'axis',
-      axisPointer: { type: 'line', lineStyle: { color: theme.muted, type: 'dashed' } },
-      ...tooltipStyle(theme),
-      formatter: (params: unknown) => {
-        const list = params as { seriesIndex: number; value: [number, number, number] }[];
-        const idx = list[0]?.value[2] ?? 0;
-        const head = `<div style="margin-bottom:4px"><b>End of ${escapeHtml(bucketLabel(data.buckets[idx] ?? 0, data.bucket))}</b></div>`;
-        let total = 0;
-        const lines = [...list]
-          .reverse()
-          .map((p) => {
-            const s = series[p.seriesIndex];
-            const v = p.value[1];
-            total += v;
-            return `<div style="display:flex;justify-content:space-between;gap:16px"><span>${swatch(s?.color ?? theme.others)}${escapeHtml(s?.name ?? '')}</span><span style="font-variant-numeric:tabular-nums">${whole.format(v)}</span></div>`;
-          })
-          .join('');
-        return `${head}${lines}<div style="display:flex;justify-content:space-between;gap:16px;margin-top:4px;border-top:1px solid ${theme.grid};padding-top:4px"><span>Total shown</span><span style="font-variant-numeric:tabular-nums">${whole.format(total)}</span></div>`;
-      },
-    },
-    xAxis: { type: 'time', ...axisStyle(theme), splitLine: { show: false } },
-    yAxis: {
-      type: 'value',
-      ...axisStyle(theme),
-      axisLabel: { color: theme.muted, formatter: (v: number) => compact.format(v) },
-    },
-    dataZoom: [
-      { type: 'inside', filterMode: 'none', ...zoom },
-      {
-        type: 'slider',
-        filterMode: 'none',
-        height: 20,
-        bottom: 8,
-        ...zoom,
-        borderColor: theme.grid,
-        fillerColor: theme.zoomFill,
-        backgroundColor: 'transparent',
-        handleStyle: { color: theme.surface, borderColor: theme.muted },
-        moveHandleStyle: { color: theme.muted },
-        textStyle: { color: theme.muted },
-        dataBackground: { lineStyle: { color: theme.muted }, areaStyle: { color: theme.grid } },
-        selectedDataBackground: {
-          lineStyle: { color: theme.muted },
-          areaStyle: { color: theme.grid },
-        },
-        labelFormatter: (v: number) => dateFmt.format(v),
-      },
-    ],
-    series: series.map((s) => ({
-      type: 'line',
-      name: s.id,
-      stack: 'lines',
-      symbol: 'none',
-      showSymbol: false,
-      lineStyle: { width: 1.5, color: theme.surface },
-      areaStyle: { color: s.color, opacity: 1 },
-      itemStyle: { color: s.color },
-      emphasis: { disabled: true },
-      // [x, lines at the end of the bucket, bucket index]
-      data: s.values.map((v, i) => [xs[i] ?? 0, v, i]),
-    })),
-  };
 }

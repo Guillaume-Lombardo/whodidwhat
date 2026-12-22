@@ -141,8 +141,10 @@ and [project picker (light)](docs/screenshots/picker-light.png).
   per-commit axis; drag or scroll to zoom on a period; click a legend entry to hide it. Below, the
   churn (lines added up, removed down, per day, week or month depending on the period; time axis
   only) and a summary table (lines owned at the end of the period, share, lines added and removed
-  and commits in it) follow the same dimension, legend and period. Colours follow the entity, not
-  its rank; light and dark themes have their own palettes. Lines in vendored, generated and lock
+  and commits in it) follow the same dimension, legend and period. The language filter applies
+  to both charts and the table. Commit counts are unavailable with a language filter because
+  the stored data cannot identify every language changed by a commit. Colours follow the
+  ranking at the filtered head and stay fixed when zooming. Lines in vendored, generated and lock
   files are left out (their count is shown). Periods are UTC days; on the per-commit axis the
   period is kept as a time range, so commits made in the same second as a period edge count
   together (known limit).

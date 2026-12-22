@@ -1,8 +1,7 @@
-import type { Db } from '@whodidwhat/core/db';
-import { getConfig } from './config';
-import { type Bucket, bucketFor, bucketStart } from './dashboard-model';
+import type { DashboardData } from './types';
 import {
   emptyPeopleDoc,
+  identityKey,
   peopleResolver,
   type IdentityRef,
   type ResolvedIdentity,
@@ -11,7 +10,7 @@ import {
 import { teamHierarchy, teamMatches, teamRollup } from './team-hierarchy';
 
 /**
- * Multi-project aggregation (PLAN §2): every project's surviving lines are resampled on time
+ * Shared dashboard analytics (PLAN §2): every project's surviving lines are resampled on time
  * buckets with carry-forward (a bucket holds the lines owned after the project's last commit at
  * or before the bucket's end, 0 before its first commit), then summed across projects; churn is
  * summed per bucket. Computed per request from the stored deltas; nothing is precomputed on disk.
@@ -38,7 +37,29 @@ export const GROUP_BYS: readonly GroupBy[] = [
 export type BucketChoice = 'auto' | Bucket;
 export const BUCKET_CHOICES: readonly BucketChoice[] = ['auto', 'day', 'week', 'month'];
 
-const DAY_MS = 86_400_000;
+export type Bucket = 'day' | 'week' | 'month';
+
+export const DAY_MS = 86_400_000;
+
+/** Bucket size for a period: daily bars up to ~3 months, weekly up to 2 years, then monthly. */
+export function bucketFor(startMs: number, endMs: number): Bucket {
+  const days = (endMs - startMs) / DAY_MS;
+  if (days <= 92) return 'day';
+  if (days <= 730) return 'week';
+  return 'month';
+}
+
+/** Start (UTC, epoch ms) of the bucket holding `day` (epoch day); weeks start on Monday. */
+export function bucketStart(day: number, bucket: Bucket): number {
+  if (bucket === 'day') return day * DAY_MS;
+  if (bucket === 'week') {
+    const weekday = (((day + 3) % 7) + 7) % 7; // 1970-01-01 was a Thursday; Monday = 0
+    return (day - weekday) * DAY_MS;
+  }
+  const d = new Date(day * DAY_MS);
+  return Date.UTC(d.getUTCFullYear(), d.getUTCMonth(), 1);
+}
+
 /** At most this many buckets (about 11 years of days): a finer choice falls back to a coarser one. */
 export const MAX_BUCKETS = 4000;
 /** Categorical slots (same palette as the single-project dashboard). */
@@ -53,7 +74,14 @@ export const OTHERS_KEY = '\u0000others';
 
 /** One published analysis, in the compact form the aggregation reads (immutable). */
 export interface ProjectCube {
-  analysisId: number;
+  analysisId?: number;
+  /** Available only on a single project in the browser. */
+  commits?: {
+    time: number[];
+    author: Int32Array;
+    index: Int32Array;
+    resolved: ResolvedIdentity[];
+  };
   projectId: number;
   branch: string;
   /** `path_with_namespace` at analysis time, or `#<id>` when unknown. */
@@ -70,7 +98,7 @@ export interface ProjectCube {
   head: Float64Array;
   /** Whether a (person, language) pair has any ownership or churn row (same layout as head). */
   present: Uint8Array;
-  /** Non-excluded ownership deltas summed per (axis day, person, language), sorted by day. */
+  /** Non-excluded deltas in commit order, optionally compacted by day on the server. */
   own: { day: Int32Array; person: Int32Array; lang: Int32Array; delta: Float64Array };
   /** Non-excluded churn per (day clamped into the project's timeline, person, language). */
   churn: {
@@ -92,6 +120,10 @@ export interface AggregateFilters {
 }
 
 export interface AggregateOptions {
+  /** Ownership points per first-parent commit or time bucket. Churn always uses days. */
+  axis?: 'commit' | 'time';
+  /** Exact millisecond window for a drag on the commit axis only. */
+  commitWindow?: [number, number];
   groupBy: GroupBy;
   bucket: BucketChoice;
   top: number;
@@ -111,7 +143,7 @@ export interface AggregateSeries {
   detail: string | null;
   /** Colour slot 0..7 (rank among all entities at the head), null for Others. */
   slot: number | null;
-  /** Surviving lines at the end of each bucket. */
+  /** Surviving lines at each ownership point (commit or bucket end). */
   values: number[];
   /** Lines added and removed in each bucket. */
   added: number[];
@@ -119,6 +151,7 @@ export interface AggregateSeries {
 }
 
 export interface AggregateRow {
+  commits?: number;
   key: string;
   name: string;
   detail: string | null;
@@ -139,6 +172,7 @@ export interface Facet<T> {
 }
 
 export interface AggregateData {
+  commitCount?: number;
   groupBy: GroupBy;
   teamLevel: string;
   teamFilter: string;
@@ -180,135 +214,13 @@ function inc(arr: Float64Array, i: number, v: number): void {
   arr[i] = (arr[i] ?? 0) + v;
 }
 
-const dayOf = (iso: string): number =>
-  Math.floor(Date.parse(`${iso.slice(0, 10)}T00:00:00Z`) / DAY_MS);
-
-/** Reads one published analysis into its compact form (a handful of grouped queries). */
-export function readCube(
-  db: Db,
-  analysis: { id: number; projectId: number; branch: string; projectPath: string | null },
-): ProjectCube {
-  const client = db.$client;
-  const people: { name: string; email: string }[] = [];
-  const personIndex = new Map<number, number>();
-  for (const row of client
-    .prepare('select id, name, email from identities where analysis_id = ? order by id')
-    .all(analysis.id) as { id: number; name: string; email: string }[]) {
-    personIndex.set(row.id, people.length);
-    people.push({ name: row.name, email: row.email });
-  }
-  const person = (id: number): number => {
-    let i = personIndex.get(id);
-    if (i === undefined) {
-      // Never expected (every identity is written), but never drop lines either.
-      i = people.length;
-      personIndex.set(id, i);
-      people.push({ name: `Identity ${String(id)}`, email: '' });
-    }
-    return i;
-  };
-  const languages: string[] = [];
-  const langIndex = new Map<string, number>();
-  const lang = (name: string): number => {
-    let i = langIndex.get(name);
-    if (i === undefined) {
-      i = languages.length;
-      languages.push(name);
-      langIndex.set(name, i);
-    }
-    return i;
-  };
-  const bounds = client
-    .prepare('select min(axis_date) first, max(axis_date) last from commits where analysis_id = ?')
-    .get(analysis.id) as { first: string | null; last: string | null };
-  const firstDay = bounds.first === null ? null : dayOf(bounds.first);
-  const lastDay = bounds.last === null ? null : dayOf(bounds.last);
-
-  // Commit axis days by index (the axis is monotonic, so deltas read in commit order are in day
-  // order), then the deltas summed per (day, person, language) while streaming them.
-  const commitDay: number[] = [];
-  const days = new Map<string, number>();
-  const day = (iso: string): number => {
-    const key = iso.slice(0, 10);
-    let d = days.get(key);
-    if (d === undefined) {
-      d = dayOf(key);
-      days.set(key, d);
-    }
-    return d;
-  };
-  for (const [idx, axis] of client
-    .prepare('select idx, axis_date from commits where analysis_id = ? order by idx')
-    .raw()
-    .iterate(analysis.id) as Iterable<[number, string]>) {
-    commitDay[idx] = day(axis);
-  }
-  const ownDay: number[] = [];
-  const ownPerson: number[] = [];
-  const ownLang: number[] = [];
-  const ownDelta: number[] = [];
-  let current = NaN;
-  const pending = new Map<number, number>();
-  const flush = () => {
-    for (const [pl, delta] of pending) {
-      if (delta === 0) continue;
-      ownDay.push(current);
-      ownPerson.push(Math.floor(pl / 65_536));
-      ownLang.push(pl % 65_536);
-      ownDelta.push(delta);
-    }
-    pending.clear();
-  };
-  for (const [idx, id, l, delta] of client
-    .prepare(
-      `select commit_idx, identity_id, language, delta from ownership_delta
-       where analysis_id = ? and excluded = 0 order by commit_idx`,
-    )
-    .raw()
-    .iterate(analysis.id) as Iterable<[number, number, string, number]>) {
-    const d = commitDay[idx] ?? firstDay ?? 0;
-    if (d !== current) {
-      flush();
-      current = d;
-    }
-    // The language table has a few hundred entries (far below 65,536).
-    const pl = person(id) * 65_536 + lang(l);
-    pending.set(pl, (pending.get(pl) ?? 0) + delta);
-  }
-  flush();
-  const own = {
-    day: Int32Array.from(ownDay),
-    person: Int32Array.from(ownPerson),
-    lang: Int32Array.from(ownLang),
-    delta: Float64Array.from(ownDelta),
-  };
-
-  const churnRows = client
-    .prepare(
-      `select day_utc, identity_id, language, sum(added), sum(removed)
-       from churn_day where analysis_id = ? and excluded = 0
-       group by 1, 2, 3`,
-    )
-    .raw()
-    .all(analysis.id) as [string, number, string, number, number][];
-  const churn = {
-    day: new Int32Array(churnRows.length),
-    person: new Int32Array(churnRows.length),
-    lang: new Int32Array(churnRows.length),
-    added: new Float64Array(churnRows.length),
-    removed: new Float64Array(churnRows.length),
-  };
-  churnRows.forEach(([d, id, l, added, removed], i) => {
-    // Author dates outside the ownership timeline are clamped into it (PLAN §2), per project.
-    let cd = day(d);
-    if (firstDay !== null && lastDay !== null) cd = Math.min(Math.max(cd, firstDay), lastDay);
-    churn.day[i] = cd;
-    churn.person[i] = person(id);
-    churn.lang[i] = lang(l);
-    churn.added[i] = added;
-    churn.removed[i] = removed;
-  });
-
+/** Finish a fresh set of columns from either reader before sharing the immutable cube. */
+export function buildCube(input: Omit<ProjectCube, 'head' | 'present'>): ProjectCube {
+  const { people, languages, own, churn, firstDay, lastDay } = input;
+  const days =
+    firstDay === null || lastDay === null
+      ? churn.day
+      : churn.day.map((day) => Math.min(lastDay, Math.max(firstDay, day)));
   const width = languages.length;
   const head = new Float64Array(people.length * width);
   const present = new Uint8Array(people.length * width);
@@ -320,142 +232,57 @@ export function readCube(
   for (let i = 0; i < churn.day.length; i++)
     present[(churn.person[i] ?? 0) * width + (churn.lang[i] ?? 0)] = 1;
 
-  const excluded = client
-    .prepare(
-      'select coalesce(sum(delta), 0) n from ownership_delta where analysis_id = ? and excluded = 1',
-    )
-    .get(analysis.id) as { n: number };
+  return { ...input, churn: { ...churn, day: days }, head, present };
+}
 
-  return {
-    analysisId: analysis.id,
+/** Decode the compact API rows once per load. Keep commit indexes even for equal timestamps. */
+export function dashboardCube(data: DashboardData): ProjectCube {
+  const { analysis, identities, groups, commits, deltas, churn, languages, excludedLines } = data;
+  const positions = new Map(identities.map((p, i) => [p.id, i]));
+  const person = (id: number | undefined) => positions.get(id ?? -1) ?? -1;
+  const day = (i: number) => Math.floor((commits.time[i] ?? 0) / 86400);
+  const resolved = identities.map((_, i) => {
+    const p = groups.people[groups.person[i] ?? -1];
+    const t = groups.teams[groups.team[i] ?? -1];
+    if (!p || !t) throw new Error('Missing identity grouping');
+    return {
+      personKey: p.key,
+      personName: p.name,
+      personDetail: p.detail,
+      teamKey: t.key,
+      teamName: t.name,
+    };
+  });
+  return buildCube({
     projectId: analysis.projectId,
     branch: analysis.branch,
-    path: analysis.projectPath ?? `#${String(analysis.projectId)}`,
-    group: parentGroup(analysis.projectPath),
-    firstDay,
-    lastDay,
-    people,
+    path: '#' + String(analysis.projectId),
+    group: '',
+    firstDay: commits.time.length ? day(0) : null,
+    lastDay: commits.time.length ? day(commits.time.length - 1) : null,
+    people: identities,
     languages,
-    head,
-    present,
-    own,
-    churn,
-    excludedLines: excluded.n,
-  };
-}
-
-/**
- * Published analyses never change (a new head is a new analysis, ids are never reused), so their
- * compact form is kept in memory, bounded by an approximate size. Callers look the analysis up in
- * the database first: a purged analysis is never served from here.
- */
-const CACHE_BUDGET_BYTES = 96 * 1024 * 1024;
-
-interface CachedAnalysis {
-  id: number;
-  instance: string;
-  projectId: number;
-  branch: string;
-  sha: string;
-  createdAt: number;
-  projectPath: string | null;
-}
-
-const cache = new Map<number, { cube: ProjectCube; bytes: number; analysis: CachedAnalysis }>();
-let cachedBytes = 0;
-let cacheSweep: NodeJS.Timeout | undefined;
-
-function sizeOf(cube: ProjectCube): number {
-  return (
-    cube.own.day.length * 20 +
-    cube.head.length * 9 +
-    cube.churn.day.length * 28 +
-    cube.people.reduce((a, p) => a + 64 + 2 * (p.name.length + p.email.length), 0) +
-    1024
-  );
-}
-
-function drop(id: number): void {
-  const entry = cache.get(id);
-  if (!entry) return;
-  cache.delete(id);
-  cachedBytes -= entry.bytes;
-}
-
-const sameAnalysis = (a: CachedAnalysis, b: CachedAnalysis) =>
-  a.instance === b.instance &&
-  a.projectId === b.projectId &&
-  a.branch === b.branch &&
-  a.sha === b.sha &&
-  a.createdAt === b.createdAt &&
-  a.projectPath === b.projectPath;
-
-/** Drops age-expired cubes, including their names and email addresses. */
-function evictExpired(cutoff: number): void {
-  for (const [id, entry] of cache) if (entry.analysis.createdAt < cutoff) drop(id);
-}
-
-/** Also forget superseded analyses that the worker has deleted, including with `never`. */
-function evictDeleted(db: Db): void {
-  if (cache.size === 0) return;
-  try {
-    // Bind one value so the query works even when the cache has more entries than SQLite's
-    // parameter limit.
-    const liveIds = db.$client
-      .prepare('select id from analyses where id in (select value from json_each(?))')
-      .pluck()
-      .all(JSON.stringify([...cache.keys()])) as number[];
-    const live = new Set(liveIds);
-    for (const id of cache.keys()) if (!live.has(id)) drop(id);
-  } catch {
-    // If the database is unavailable, the next successful read starts with an empty cache.
-    clearCubeCache();
-  }
-}
-
-export function cachedCube(
-  db: Db,
-  analysis: CachedAnalysis,
-  { analysisRetentionMs, purgeIntervalMs } = getConfig().retention,
-  now = Date.now(),
-): ProjectCube {
-  const cutoff = analysisRetentionMs === null ? -Infinity : now - analysisRetentionMs;
-  if (analysisRetentionMs !== null) evictExpired(cutoff);
-  cacheSweep ??= setInterval(() => {
-    if (analysisRetentionMs !== null) evictExpired(Date.now() - analysisRetentionMs);
-    evictDeleted(db);
-  }, purgeIntervalMs).unref();
-  const hit = cache.get(analysis.id);
-  // An id names one analysis for the life of a database file; a replaced file may reuse it.
-  if (hit && sameAnalysis(hit.analysis, analysis)) {
-    cache.delete(analysis.id);
-    cache.set(analysis.id, hit); // most recently used last
-    return hit.cube;
-  }
-  drop(analysis.id);
-  const cube = readCube(db, analysis);
-  const bytes = sizeOf(cube);
-  if (bytes <= CACHE_BUDGET_BYTES && analysis.createdAt >= cutoff) {
-    const { id, instance, projectId, branch, sha, createdAt, projectPath } = analysis;
-    cache.set(id, {
-      cube,
-      bytes,
-      analysis: { id, instance, projectId, branch, sha, createdAt, projectPath },
-    });
-    cachedBytes += bytes;
-    for (const [old] of cache) {
-      if (cachedBytes <= CACHE_BUDGET_BYTES) break;
-      drop(old);
-    }
-  }
-  return cube;
-}
-
-export function clearCubeCache(): void {
-  cache.clear();
-  cachedBytes = 0;
-  clearInterval(cacheSweep);
-  cacheSweep = undefined;
+    excludedLines,
+    commits: {
+      time: commits.time,
+      author: Int32Array.from(commits.author, person),
+      index: Int32Array.from(deltas, (r) => r[0] ?? 0),
+      resolved,
+    },
+    own: {
+      day: Int32Array.from(deltas, (r) => day(r[0] ?? 0)),
+      person: Int32Array.from(deltas, (r) => person(r[1])),
+      lang: Int32Array.from(deltas, (r) => r[2] ?? 0),
+      delta: Float64Array.from(deltas, (r) => r[3] ?? 0),
+    },
+    churn: {
+      day: Int32Array.from(churn, (r) => r[0] ?? 0),
+      person: Int32Array.from(churn, (r) => person(r[1])),
+      lang: Int32Array.from(churn, (r) => r[2] ?? 0),
+      added: Float64Array.from(churn, (r) => r[3] ?? 0),
+      removed: Float64Array.from(churn, (r) => r[4] ?? 0),
+    },
+  });
 }
 
 /** Bucket index of each day on a timeline starting at `firstDay`. */
@@ -516,7 +343,9 @@ function entityKeys(
           ? { key: r.personKey, name: r.personName, detail: r.personDetail }
           : { ...(rollup.get(r.teamKey) ?? { key: r.teamKey, name: r.teamName }), detail: null },
       );
-      const byKey = new Map(entities.map((e) => [e.key, e]));
+      // Match groupIdentities: keep the first spelling of a loose person's email.
+      const byKey = new Map<string, EntityInfo>();
+      for (const entity of entities) if (!byKey.has(entity.key)) byKey.set(entity.key, entity);
       return {
         ofRow: (person) => entities[person]?.key ?? '',
         info: (key) => byKey.get(key) ?? { key, name: key, detail: null },
@@ -524,7 +353,7 @@ function entityKeys(
     }
     case 'identity': {
       // The mailmapped identity: same name and email (emails compared without case, like git).
-      const keys = cube.people.map((p) => `${p.name}\n${p.email.toLowerCase()}`);
+      const keys = cube.people.map(identityKey);
       const byKey = new Map(cube.people.map((p, i) => [keys[i] ?? '', p]));
       return {
         ofRow: (person) => keys[person] ?? '',
@@ -576,7 +405,7 @@ export function aggregate(cubes: readonly ProjectCube[], opts: AggregateOptions)
   const resolve = (c: ProjectCube) => {
     const known = resolved.get(c);
     if (known) return known;
-    const identities = c.people.map(people);
+    const identities = c.commits?.resolved ?? c.people.map(people);
     resolved.set(c, identities);
     return identities;
   };
@@ -618,7 +447,7 @@ export function aggregate(cubes: readonly ProjectCube[], opts: AggregateOptions)
     groupFacet.set(c.group, (groupFacet.get(c.group) ?? 0) + (pPass ? langLines : 0));
   }
   const byLines = <T>(a: Facet<T>, b: Facet<T>) =>
-    b.lines - a.lines || a.name.localeCompare(b.name);
+    b.lines - a.lines || a.name.localeCompare(b.name, 'en');
   const facets = {
     languages: [...langFacet]
       .map(([value, lines]) => ({ value, name: value, lines }))
@@ -642,19 +471,28 @@ export function aggregate(cubes: readonly ProjectCube[], opts: AggregateOptions)
   const pStart = empty ? 0 : Math.max(firstDay, Math.min(opts.period?.[0] ?? firstDay, lastDay));
   const pEnd = empty ? 0 : Math.min(lastDay, Math.max(opts.period?.[1] ?? lastDay, pStart));
 
+  const commits = selected.length === 1 ? selected[0]?.commits : undefined;
+  // No network payload for a local zoom. Keep daily detail for long histories,
+  // but still bound allocations for extreme committer dates.
+  const bucketLimit = commits ? 40_000 : MAX_BUCKETS;
   let bucket: Bucket =
     opts.bucket === 'auto' ? bucketFor(pStart * DAY_MS, (pEnd + 1) * DAY_MS) : opts.bucket;
   let bucketAdjusted = false;
   if (!empty) {
     for (;;) {
       const coarser = COARSER[bucket];
-      if (coarser === null || bucketCount(firstDay, lastDay, bucket) <= MAX_BUCKETS) break;
+      if (coarser === null || bucketCount(firstDay, lastDay, bucket) <= bucketLimit) break;
       bucket = coarser;
       bucketAdjusted = opts.bucket !== 'auto';
     }
   }
   const buckets = empty ? [] : bucketStarts(firstDay, lastDay, bucket);
   const nb = buckets.length;
+  const perCommit = opts.axis === 'commit';
+  if (perCommit && !commits) throw new Error('Commit axis requires a single commit history');
+  const points = perCommit && commits ? commits.time.length : nb;
+  const commitWindow = perCommit ? opts.commitWindow : undefined;
+  const [from, to] = commitWindow ?? [pStart * DAY_MS, (pEnd + 1) * DAY_MS - 1];
   // Bucket of every day of the timeline (rows hold days).
   const bucketOfDay = new Int32Array(empty ? 0 : lastDay - firstDay + 1);
   if (!empty) {
@@ -665,6 +503,12 @@ export function aggregate(cubes: readonly ProjectCube[], opts: AggregateOptions)
   // Entities get dense indexes; each cube maps (person, language) to one, or -1 (filtered out).
   const entityIndex = new Map<string, number>();
   const entities: EntityInfo[] = [];
+  // The storage format has no commit-to-language relation. A language filter
+  // therefore suppresses commit counts instead of guessing them from ownership.
+  const countCommits = !!commits && !langFilter;
+  const commitCounts = new Map<string, number>();
+  let commitCount = 0;
+  const commitOnly = new Map<string, EntityInfo>();
   const entityOf = selected.map((c) => {
     const identities = opts.groupBy === 'person' || opts.groupBy === 'team' ? resolve(c) : [];
     const keys = entityKeys(c, opts.groupBy, identities, rollup);
@@ -688,8 +532,23 @@ export function aggregate(cubes: readonly ProjectCube[], opts: AggregateOptions)
         map[person * width + l] = e;
       }
     }
+    if (countCommits && commits) {
+      for (let i = 0; i < commits.time.length; i++) {
+        const ms = (commits.time[i] ?? 0) * 1000;
+        const author = commits.author[i] ?? -1;
+        if (ms < from || ms > to || (pass && !pass[author])) continue;
+        commitCount++;
+        if (opts.groupBy === 'language') continue;
+        const key = keys.ofRow(author, 0);
+        commitCounts.set(key, (commitCounts.get(key) ?? 0) + 1);
+        // Empty commits count in the table without displacing an active series.
+        if (!entityIndex.has(key)) commitOnly.set(key, keys.info(key));
+      }
+    }
     return map;
   });
+  const activeCount = entities.length;
+  for (const entity of commitOnly.values()) entities.push(entity);
   const ne = entities.length;
 
   // Lines per entity at the head and at the end of the period.
@@ -702,7 +561,7 @@ export function aggregate(cubes: readonly ProjectCube[], opts: AggregateOptions)
       const e = map[i] ?? -1;
       if (e >= 0) inc(headLines, e, c.head[i] ?? 0);
     }
-    if (c.lastDay !== null && c.lastDay <= pEnd) {
+    if (!commitWindow && c.lastDay !== null && c.lastDay <= pEnd) {
       for (let i = 0; i < c.head.length; i++) {
         const e = map[i] ?? -1;
         if (e >= 0) inc(endLines, e, c.head[i] ?? 0);
@@ -712,16 +571,17 @@ export function aggregate(cubes: readonly ProjectCube[], opts: AggregateOptions)
     const width = c.languages.length;
     // Rows are sorted by day.
     for (let i = 0; i < c.own.day.length && (c.own.day[i] ?? 0) <= pEnd; i++) {
+      if (commitWindow && commits && (commits.time[commits.index[i] ?? 0] ?? 0) * 1000 > to) break;
       const e = map[(c.own.person[i] ?? 0) * width + (c.own.lang[i] ?? 0)] ?? -1;
       if (e >= 0) inc(endLines, e, c.own.delta[i] ?? 0);
     }
   });
 
   // Ranking at the head (colours follow the entity, not the period), ties by name.
-  const ranked = Array.from({ length: ne }, (_, e) => e).sort(
+  const ranked = Array.from({ length: activeCount }, (_, e) => e).sort(
     (a, b) =>
       (headLines[b] ?? 0) - (headLines[a] ?? 0) ||
-      (entities[a]?.name ?? '').localeCompare(entities[b]?.name ?? ''),
+      (entities[a]?.name ?? '').localeCompare(entities[b]?.name ?? '', 'en'),
   );
   const top = Math.max(1, Math.min(opts.top, MAX_SLOTS));
   const shown = ranked.slice(0, top);
@@ -729,14 +589,14 @@ export function aggregate(cubes: readonly ProjectCube[], opts: AggregateOptions)
   // Series of each entity: its own among the top N, else Others.
   const seriesOf = new Int32Array(ne).fill(others);
   shown.forEach((e, i) => (seriesOf[e] = i));
-  const slotOf = new Map(ranked.slice(0, MAX_SLOTS).map((e, i) => [e, i]));
   const ns = others + 1;
-  const deltaM = new Float64Array(ns * nb);
+  const deltaM = new Float64Array(ns * points);
   const addedM = new Float64Array(ns * nb);
   const removedM = new Float64Array(ns * nb);
   const periodAdded = new Float64Array(ne);
   const periodRemoved = new Float64Array(ne);
-  let othersUsed = false;
+  // The legend controls both charts and stays fixed when zooming past a churn-only series.
+  const othersUsed = activeCount > shown.length;
 
   // Bucketed deltas and churn of the shown series (Others folds the rest).
   selected.forEach((c, ci) => {
@@ -748,8 +608,9 @@ export function aggregate(cubes: readonly ProjectCube[], opts: AggregateOptions)
       const e = map[(own.person[i] ?? 0) * width + (own.lang[i] ?? 0)] ?? -1;
       if (e < 0) continue;
       const s = seriesOf[e] ?? others;
-      if (s === others) othersUsed = true;
-      inc(deltaM, s * nb + (bucketOfDay[(own.day[i] ?? 0) - firstDay] ?? 0), own.delta[i] ?? 0);
+      const point =
+        perCommit && commits ? commits.index[i] : bucketOfDay[(own.day[i] ?? 0) - firstDay];
+      inc(deltaM, s * points + (point ?? 0), own.delta[i] ?? 0);
     }
     const churn = c.churn;
     for (let i = 0; i < churn.day.length; i++) {
@@ -761,7 +622,6 @@ export function aggregate(cubes: readonly ProjectCube[], opts: AggregateOptions)
       // Only the period's days: a bucket straddling an edge shows what the table counts.
       if (day < pStart || day > pEnd) continue;
       const s = seriesOf[e] ?? others;
-      if (s === others) othersUsed = true;
       const at = s * nb + (bucketOfDay[day - firstDay] ?? 0);
       inc(addedM, at, added);
       inc(removedM, at, removed);
@@ -774,13 +634,13 @@ export function aggregate(cubes: readonly ProjectCube[], opts: AggregateOptions)
   for (let s = 0; s < ns; s++) {
     if (s === others && !othersUsed) break;
     const e = shown[s];
-    const values = new Array<number>(nb);
+    const values = new Array<number>(points);
     let total = 0;
-    for (let b = 0; b < nb; b++) values[b] = total += deltaM[s * nb + b] ?? 0;
+    for (let b = 0; b < points; b++) values[b] = total += deltaM[s * points + b] ?? 0;
     series.push({
       ...(e === undefined
         ? { key: OTHERS_KEY, name: 'Others', detail: null, slot: null }
-        : { ...info(e), slot: slotOf.get(e) ?? null }),
+        : { ...info(e), slot: s }),
       values,
       added: Array.from(addedM.subarray(s * nb, (s + 1) * nb)),
       removed: Array.from(removedM.subarray(s * nb, (s + 1) * nb)),
@@ -788,11 +648,14 @@ export function aggregate(cubes: readonly ProjectCube[], opts: AggregateOptions)
   }
 
   const periodTotal = endLines.reduce((a, b) => a + b, 0);
-  const allRows = ranked
-    .map((e): AggregateRow => {
+  const allRows = entities
+    .map((entity, e): AggregateRow => {
       const lines = endLines[e] ?? 0;
       return {
-        ...info(e),
+        ...entity,
+        ...(countCommits && opts.groupBy !== 'language'
+          ? { commits: commitCounts.get(entity.key) ?? 0 }
+          : {}),
         series: seriesOf[e] === others ? OTHERS_KEY : info(e).key,
         lines,
         share: periodTotal > 0 ? lines / periodTotal : 0,
@@ -800,13 +663,15 @@ export function aggregate(cubes: readonly ProjectCube[], opts: AggregateOptions)
         removed: periodRemoved[e] ?? 0,
       };
     })
-    .filter((r) => r.lines !== 0 || r.added !== 0 || r.removed !== 0)
-    .sort((a, b) => b.lines - a.lines || b.added - a.added || a.name.localeCompare(b.name));
-  const moreRowLines: Record<string, number> = {};
-  for (const r of allRows.slice(MAX_SUMMARY_ROWS))
+    .filter((r) => r.lines !== 0 || r.added !== 0 || r.removed !== 0 || !!r.commits)
+    .sort((a, b) => b.lines - a.lines || b.added - a.added || a.name.localeCompare(b.name, 'en'));
+  const limit = commits ? allRows.length : MAX_SUMMARY_ROWS;
+  const moreRowLines: Record<string, number> = Object.create(null) as Record<string, number>;
+  for (const r of allRows.slice(limit))
     moreRowLines[r.series] = (moreRowLines[r.series] ?? 0) + r.lines;
 
   return {
+    ...(countCommits ? { commitCount } : {}),
     groupBy: opts.groupBy,
     teamLevel,
     teamFilter: team ?? '',
@@ -817,11 +682,49 @@ export function aggregate(cubes: readonly ProjectCube[], opts: AggregateOptions)
     timeline: empty ? null : [firstDay * DAY_MS, lastDay * DAY_MS],
     period: empty ? null : [pStart * DAY_MS, pEnd * DAY_MS],
     series,
-    rows: allRows.slice(0, MAX_SUMMARY_ROWS),
-    moreRows: Math.max(0, allRows.length - MAX_SUMMARY_ROWS),
+    rows: allRows.slice(0, limit),
+    moreRows: Math.max(0, allRows.length - limit),
     moreRowLines,
     facets,
     totalLines: headLines.reduce((a, b) => a + b, 0),
     excludedLines,
   };
+}
+
+/** The legend hides whole series. Shares still refer to the unhidden period total. */
+export function visibleSummary(data: AggregateData, hidden: ReadonlySet<string>) {
+  const shown = data.series.filter((s) => !hidden.has(s.key));
+  const bars: { time: number; added: number; removed: number }[] = [];
+  data.buckets.forEach((time, i) => {
+    let added = 0;
+    let removed = 0;
+    for (const s of shown) {
+      added += s.added[i] ?? 0;
+      removed += s.removed[i] ?? 0;
+    }
+    if (added || removed) bars.push({ time, added, removed });
+  });
+  const rows = data.rows.filter((r) => !hidden.has(r.series));
+  const periodTotal =
+    rows.reduce((a, r) => a + r.lines, 0) +
+    Object.entries(data.moreRowLines).reduce((a, [k, v]) => (hidden.has(k) ? a : a + v), 0);
+  return { bars, rows, periodTotal };
+}
+
+export function wholeDays(start: number, end: number): [number, number] {
+  return [Math.floor(start / DAY_MS) * DAY_MS, (Math.floor(end / DAY_MS) + 1) * DAY_MS - 1];
+}
+
+/** A slider window on bucket ends covers whole UTC days. Include the first partial
+ * bucket from the start of the history when the left handle is at zero. */
+export function timeWindow(
+  xs: readonly number[],
+  firstDayMs: number,
+  start: number,
+  end: number,
+): [number, number] {
+  const lo = xs[0] ?? firstDayMs;
+  const hi = xs.at(-1) ?? lo;
+  const at = (pct: number) => lo + ((hi - lo) * pct) / 100;
+  return wholeDays(start <= 0 ? firstDayMs : at(start), at(end));
 }

@@ -64,7 +64,28 @@ test.describe('analysis and dashboard', () => {
 
     await expect(table.getByText('CSV', { exact: true })).toHaveCount(0);
 
+    const reads: string[] = [];
+    page.on('request', (request) => {
+      if (request.url().includes('/api/analyses/')) reads.push(request.url());
+    });
+    await page.getByRole('button', { name: 'Languages', exact: true }).click();
+    await page.getByRole('checkbox', { name: 'Python' }).click();
+    await page.getByRole('button', { name: 'Apply' }).click();
+    await expect(table.getByText('Python', { exact: true })).toBeVisible();
+    await expect(table.getByText('TypeScript', { exact: true })).toHaveCount(0);
+    await page.getByRole('radio', { name: 'People' }).click();
+    await expect(table.getByRole('columnheader', { name: 'Commits' })).toHaveCount(0);
+    await page.getByRole('button', { name: 'Languages (1)' }).click();
+    await page.getByRole('button', { name: 'All', exact: true }).click();
+    await page.getByRole('button', { name: 'Apply' }).click();
+    await expect(table.getByRole('columnheader', { name: 'Commits' })).toBeVisible();
     await page.getByRole('radio', { name: 'Commits' }).click();
+    const from = page.getByLabel('From', { exact: true });
+    const last = await page.getByLabel('To', { exact: true }).inputValue();
+    await from.fill(last);
+    await expect(page.getByRole('button', { name: 'Reset period' })).toBeVisible();
+    await page.getByRole('button', { name: 'Reset period' }).click();
+    expect(reads).toEqual([]);
     await expect(page.getByText('Churn is shown on the time axis.')).toBeVisible();
     await page.getByRole('button', { name: 'Switch to time' }).click();
     await expect(page.getByRole('img', { name: /Diverging bar chart/ })).toBeVisible();
