@@ -128,8 +128,8 @@ export function GroupDashboard({
     if (by === 'team' && teamLevel) params.set('teamLevel', JSON.stringify(teamLevel));
     if (teamFilter) params.set('team', JSON.stringify(teamFilter));
     if (period) {
-      params.set('from', isoDay(period[0]));
-      params.set('to', isoDay(period[1]));
+      if (Number.isFinite(period[0])) params.set('from', isoDay(period[0]));
+      if (Number.isFinite(period[1])) params.set('to', isoDay(period[1]));
     }
     for (const [name, values] of Object.entries(filters) as [keyof Filters, string[]][])
       for (const v of values) params.append(name, v);
@@ -528,8 +528,9 @@ function Charts({
   const [start, end] = data.period ?? [0, 0];
   const endMs = end + DAY_MS - 1;
   const [from, to] = period ?? timeline ?? [0, 0];
-  // Editing one bound must not commit a temporary filter's limit on the other.
-  const [requestedFrom, requestedTo] = requestedPeriod ?? [from, to];
+  // Leave untouched bounds open, as in the aggregate API. The visible timeline may
+  // still belong to a project filter that has just been cleared.
+  const [requestedFrom, requestedTo] = requestedPeriod ?? [-Infinity, Infinity];
 
   const choosePeriod = (next: [number, number] | null) => {
     clearTimeout(debounce.current);
@@ -558,13 +559,18 @@ function Charts({
         ? null
         : timeWindow(xs, timeline?.[0] ?? 0, z.start, z.end);
       drag.current = next;
+      // Preserve a bound beyond the visible edge when only the other handle moves.
+      const range: [number, number] | null = next && [
+        z.start <= 0 ? Math.min(requestedFrom, next[0]) : next[0],
+        z.end >= 100 ? Math.max(requestedTo, next[1]) : next[1],
+      ];
       clearTimeout(debounce.current);
       debounce.current = setTimeout(() => {
         drag.current = undefined;
-        onPeriod(next);
+        onPeriod(range);
       }, 400);
     },
-    [xs, timeline, onPeriod],
+    [xs, timeline, onPeriod, requestedFrom, requestedTo],
   );
   const handlers = useMemo(() => ({ datazoom: onZoom }), [onZoom]);
 

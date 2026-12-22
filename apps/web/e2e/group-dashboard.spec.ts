@@ -181,28 +181,35 @@ test.describe('combined dashboard', () => {
     );
     await expect(period).toHaveText(full);
 
-    await overlap(
-      () => to.fill('2024-10-30'),
-      async () => {
-        await page.getByRole('button', { name: 'Projects', exact: true }).click();
-        await page.getByRole('checkbox', { name: 'platform/tools/cli' }).click();
-        await page.getByRole('button', { name: 'Apply' }).click();
-      },
-      ['2024-01-08', '2024-10-30'],
-    );
+    const filterCli = async () => {
+      await page.getByRole('button', { name: 'Projects', exact: true }).click();
+      await page.getByRole('checkbox', { name: 'platform/tools/cli' }).click();
+      await page.getByRole('button', { name: 'Apply' }).click();
+    };
+    const clear = () => page.getByRole('button', { name: 'Clear filters' }).click();
+    await filterCli();
+    await expect(to).toHaveValue('2024-02-07');
+    await overlap(clear, () => from.fill('2024-01-15'), ['2024-01-15', null]);
+    await page.getByRole('button', { name: 'Reset period' }).click();
+    await expect(period).toHaveText(full);
+
+    await overlap(() => to.fill('2024-10-30'), filterCli, [null, '2024-10-30']);
+    const canvas = page.getByRole('img', { name: /Stacked area chart/ }).locator('canvas');
+    await overlap(clear, async () => {
+      const y = await canvas.evaluate((el) => el.clientHeight - 18);
+      await canvas.dragTo(canvas, { sourcePosition: { x: 43, y }, targetPosition: { x: 294, y } });
+    }, ['2024-01-15', '2024-10-30']);
+    await expect(period).toHaveText('Jan 15, 2024 – Oct 30, 2024');
+    await filterCli();
     // The shorter project limits the controls without discarding the original request.
     await expect(to).toHaveValue('2024-02-07');
-    await overlap(
-      () => page.getByRole('button', { name: 'Clear filters' }).click(),
-      () => from.fill('2024-01-15'),
-      ['2024-01-15', '2024-10-30'],
-    );
-    await expect(period).toHaveText('Jan 15, 2024 – Oct 30, 2024');
+    await overlap(clear, () => from.fill('2024-01-16'), ['2024-01-16', '2024-10-30']);
+    await expect(period).toHaveText('Jan 16, 2024 – Oct 30, 2024');
 
     await page.route(aggregate, (route) => route.fulfill({ status: 503 }), { times: 1 });
     await to.fill('2024-06-30');
     await page.getByRole('button', { name: 'Try again' }).click();
-    await expect(period).toHaveText('Jan 15, 2024 – Jun 30, 2024');
+    await expect(period).toHaveText('Jan 16, 2024 – Jun 30, 2024');
   });
 
   test('keeps the theme chosen before hydration', async ({ page }) => {
