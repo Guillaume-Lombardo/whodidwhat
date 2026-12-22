@@ -31,6 +31,10 @@ rules behind it are in [PLAN.md](PLAN.md) §1–§3; this page says what they me
 - **Churn dates** are author dates of every non-merge commit reachable from the analysed commit,
   kept inside the ownership timeline. Lines written to resolve merge conflicts are not in the
   churn. A renamed file counts only its modified lines.
+- **Competing renames.** If one file is deleted and replaced by two similar files, `git blame`
+  can trace both back to the same original author. Ownership follows that result for each file.
+  Churn uses the commit-wide pairing from `git log -M`, so it can count the second file as
+  entirely added.
 - **The analysis is of one commit:** the branch head when it was analysed. When the branch
   moves (new commits, rebase, force-push) the dashboard offers a new analysis instead of showing
   stale numbers.
@@ -81,7 +85,7 @@ rules behind it are in [PLAN.md](PLAN.md) §1–§3; this page says what they me
 ### What is deliberately not done
 
 - **Whitespace-only changes count** (no `git blame -w`): re-indenting a block makes it yours.
-- **Lines moved or copied between files are not followed** (no `git blame -C`/`-M`): moving a
+- **Individual lines moved or copied between files are not followed** (no `git blame -C`/`-M`): moving a
   function to another file makes its lines new in that file. A renamed file keeps its owners.
 - **Merge commits are not churn**, and **who reviewed or approved** a change is not measured.
 - **Lines of code are not a measure of value.** Generated code that is not recognised as such,

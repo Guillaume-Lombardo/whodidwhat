@@ -10,13 +10,16 @@ import { verifyOwnership } from '../src/verify.js';
 import {
   ambiguous,
   binaries,
+  competing,
   configuredExclusions,
   exclusions,
   LATIN1_NAME,
   linear,
   mailmap,
   merges,
+  splitRename,
 } from './fixtures/fixtures.js';
+import { FixtureRepo, people } from './fixtures/builder.js';
 import { collect, finalByKey, nameOf, pinnedGit, sumDeltas, type Collected } from './helpers.js';
 
 const root = mkdtempSync(join(tmpdir(), 'wdw-fixtures-'));
@@ -332,20 +335,42 @@ describe.skipIf(!pinnedGit)('replay engine vs git blame oracle', () => {
     });
   });
 
-  describe('ambiguous renames (replay is the reference)', () => {
-    let c: Collected;
-    let gitDir: string;
-    beforeAll(async () => {
-      gitDir = ambiguous(root).bare();
-      c = await collect({ gitDir, branch: 'main' });
+  describe('competing rename destinations', () => {
+    it.each([false, true])('follows a deleted source twice (edited: %s)', async (edited) => {
+      const gitDir = splitRename(root, 'c.ts', edited).bare();
+      const c = await collect({ gitDir, branch: 'main', verify: 'all' });
+      expectOracle(c);
+      checkInvariants(c);
+      expect(c.stats.blames).toBe(1);
+      expect(churnByKey(c)['Bob|TypeScript|false']).toEqual([10, 0]);
     });
 
-    it('pairs identical renamed files as stated', async () => {
+    it('classifies the extra destination by its current path', async () => {
+      const gitDir = splitRename(root, 'vendor/c.py', true).bare();
+      const c = await collect({ gitDir, branch: 'main', verify: 'all' });
+      expectOracle(c);
+      expect(deltasOf(c, 1)).toEqual({ 'Alice|Python|true': 9, 'Bob|Python|true': 1 });
+    });
+
+    it.each([
+      ['identical', ambiguous],
+      ['similar', competing],
+    ] as const)('follows blame for %s sources', async (_, fixture) => {
+      const c = await collect({ gitDir: fixture(root).bare(), branch: 'main', verify: 'all' });
+      expectOracle(c);
       checkInvariants(c);
-      expect(await ownersAtEnd(gitDir)).toEqual({
-        'x/first.txt': ['Alice', 'Alice'],
-        'x/second.txt': ['Bob', 'Bob'],
-      });
+    });
+
+    it('keeps unique exact moves and a lone edited rename on the patch path', async () => {
+      const r = new FixtureRepo(root, 'bulk');
+      for (let i = 0; i < 20; i++) r.lines(`old/${String(i)}.ts`, ['common', String(i)]);
+      r.commit(people.alice, 'originals');
+      r.mv('old', 'new').commit(people.bob, 'move directory');
+      r.mv('new/0.ts', 'edited.ts').lines('edited.ts', ['common', '1!']);
+      r.commit(people.carol, 'rename with edit');
+      const c = await collect({ gitDir: r.bare(), branch: 'main', verify: 'all' });
+      expectOracle(c);
+      expect(c.stats.blames).toBe(0);
     });
   });
 

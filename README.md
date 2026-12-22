@@ -59,8 +59,8 @@ owner of the mounted repository (git refuses repositories owned by another user)
 docker run --rm --user "$(id -u):$(id -g)" -v "$PWD/cli.git:/repo.git:ro" whodidwhat-worker:local wdw-replay /repo.git --branch main --verify
 ```
 
-The engine applies the rules of PLAN §1 exactly (first-parent timeline, full-file blame on merges
-and binary → text transitions, mailmap of the analysed revision, attributes disabled, binary =
+The engine applies the rules of PLAN §1 exactly (first-parent timeline, full-file blame on merges,
+competing rename destinations and binary → text transitions, mailmap of the analysed revision, attributes disabled, binary =
 NUL in the first 8000 bytes, symlinks and submodules never tracked). All git commands live in
 `packages/core/src/git/commands.ts`; a test pins their fingerprint to `ALGO_VERSION`, so changing a
 command requires bumping the version. Documented approximations: in churn, a type change
@@ -379,8 +379,7 @@ notes that matter when deploying:
   binary with a common line, `.gitattributes` (`-diff`, `binary`) ignored, symlinks, submodules,
   type changes, mode changes, no-EOL, CRLF, quoted and non-UTF-8 paths, empty commits,
   exclusion-crossing renames, `.mailmap`. Ownership is checked against `git blame --porcelain` at
-  every first-parent commit; the ambiguous fixture (identical files renamed together) states its
-  expected owners explicitly.
+  every first-parent commit, including competing renames and seeded random histories.
 
 ## Running with Docker / Podman Compose
 

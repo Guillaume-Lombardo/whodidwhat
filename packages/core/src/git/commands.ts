@@ -135,7 +135,7 @@ export function churnLogArgs(sha: string): string[] {
   ];
 }
 
-/** Full-file blame used by the replay at merges and binary → text transitions. */
+/** Full-file blame used by the replay for merges, competing renames and binary → text transitions. */
 export function replayBlameArgs(sha: string): string[] {
   return ['blame', '--incremental', ...BLAME_FLAGS, sha];
 }
