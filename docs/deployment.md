@@ -198,9 +198,10 @@ metadata and the current branch head under a shared 20-second deadline. Matching
 skip the clone. User requests take priority over pending scheduled jobs and can reclaim the
 last queue slot. A running job keeps its slot until completion or timeout. After completion,
 the next deadline is one interval away. Each consecutive failure doubles the delay up to
-24 hours. A restart skips missed intervals and retries the first interrupted run immediately.
-Repeated interruptions count towards backoff. Changing the interval makes targets due again
-while preserving existing retention protection until the next check or its original expiry.
+24 hours. A restart skips missed intervals. An interrupted check retries immediately if
+the target had no prior consecutive failures. Otherwise the interruption counts as another
+failure and increases the delay. Changing the interval makes targets due again while
+preserving existing retention protection until the next check or its original expiry.
 
 Successful checks extend [retention](accuracy-and-privacy.md#privacy-what-is-stored)
 for the current result through the next due time plus 15 minutes. A delayed or failed check
