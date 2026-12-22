@@ -170,9 +170,9 @@ main().then(
     )
       reason = err.message;
     else {
-      const code = (err as NodeJS.ErrnoException)?.code;
+      const code = err instanceof Error && 'code' in err ? err.code : undefined;
       if (code === 'ENOENT') reason = code;
-      if (code?.startsWith('ERR_PARSE_ARGS_')) reason = USAGE;
+      if (typeof code === 'string' && code.startsWith('ERR_PARSE_ARGS_')) reason = USAGE;
     }
     process.stderr.write(`error: ${reason}\n`);
     process.exitCode = 2;
