@@ -187,7 +187,7 @@ export function dashboardData(
     .groupBy(ownershipDelta.commitIdx, ownershipDelta.identityId, ownershipDelta.language)
     .orderBy(ownershipDelta.commitIdx)
     .all()
-    .filter((r) => r.delta !== 0)
+    // A zero net delta still marks a pair present, just as in the day-grouped reader.
     .map((r) => [r.commitIdx, r.identityId, lang(r.language), r.delta]);
   const churn = db
     .select({

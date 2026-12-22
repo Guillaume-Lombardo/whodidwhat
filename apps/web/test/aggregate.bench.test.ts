@@ -5,7 +5,8 @@ import { ALGO_VERSION, DB_FILE, openDatabase, rulesHash, type Db } from '@whodid
 import { migrateDatabase } from '@whodidwhat/core/db/migrate';
 import { loadRetentionConfig } from '@whodidwhat/core/shared';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
-import { aggregate, cachedCube, clearCubeCache, type ProjectCube } from '../lib/aggregate';
+import { aggregate, type ProjectCube } from '../lib/aggregate';
+import { cachedCube, clearCubeCache } from '../lib/cubes';
 
 /**
  * Aggregation speed on synthetic data: 50 projects × 10,000 first-parent commits (3 years each,

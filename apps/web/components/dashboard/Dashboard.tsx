@@ -3,17 +3,13 @@
 import Link from 'next/link';
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
-  bucketFor,
-  churnBars,
-  commitRange,
-  countsCommits,
-  type Dimension,
-  entitiesOf,
-  OTHERS,
-  scopeDashboardTeams,
-  stackedSeries,
-  summaryRows,
-} from '@/lib/dashboard-model';
+  aggregate,
+  dashboardCube,
+  visibleSummary,
+  timeWindow,
+  wholeDays,
+  type GroupBy,
+} from '@/lib/aggregate';
 import { selectionSearch } from '@/lib/selection';
 import type { AnalysisStatus, DashboardData, ProjectDto, ProjectLookup } from '@/lib/types';
 import {
@@ -28,22 +24,20 @@ import {
 import { ApiError, apiFetch, isSessionEnded } from '../fetch-json';
 import { Alert, Button, Card, cx, Spinner } from '../ui';
 import {
-  axisStyle,
+  areaChart,
+  FilterMenu,
+  pointTimes,
   churnChart,
-  compact,
   DateField,
   DAY_MS,
   dateFmt,
-  escapeHtml,
   Segmented,
-  swatch,
-  tooltipStyle,
   useRefreshRulesFooter,
   whole,
 } from './common';
-import { type ChartOption, EChart } from './EChart';
+import { EChart } from './EChart';
 import { TeamSelect } from './TeamSelect';
-import { type ChartTheme, slotColor, useChartTheme } from './theme';
+import { slotColor, useChartTheme } from './theme';
 
 interface View {
   status: AnalysisStatus;
@@ -261,6 +255,7 @@ function formatDuration(ms: number): string {
   return `${String(m)} min ${String(s % 60).padStart(2, '0')} s`;
 }
 
+type Dimension = Exclude<GroupBy, 'project' | 'group'>;
 type Axis = 'time' | 'commit';
 
 /** Toolbar label, chart title word, table column and plural of each dimension. */
@@ -272,35 +267,25 @@ const DIM_LABELS: Record<Dimension, [string, string, string, string]> = {
 };
 const TOP_CHOICES = [3, 5, 8] as const;
 
-interface ShownSeries {
-  key: number;
-  /** Internal ECharts series name (git names are untrusted and may collide). */
-  id: string;
-  name: string;
-  detail: string | null;
-  color: string;
-  values: number[];
-}
-
 /** Charts and summary table of a published analysis, sharing dimension, legend and period. */
-function Charts({ data: raw }: { data: DashboardData }) {
+function Charts({ data }: { data: DashboardData }) {
   const theme = useChartTheme();
   const [dim, setDim] = useState<Dimension>('person');
   const [level, setLevel] = useState('');
   const [teamFilter, setTeamFilter] = useState('');
-  const data = useMemo(() => scopeDashboardTeams(raw, level, teamFilter), [raw, level, teamFilter]);
+  const [languages, setLanguages] = useState<string[]>([]);
+  const cube = useMemo(() => dashboardCube(data), [data]);
   const [topN, setTopN] = useState<number>(8);
   const [axis, setAxis] = useState<Axis>('time');
   // Entity keys hidden through the legend; kept when N changes, cleared with the dimension.
-  const [hidden, setHidden] = useState<ReadonlySet<number>>(new Set());
+  const [hidden, setHidden] = useState<ReadonlySet<string>>(new Set());
   const [showAll, setShowAll] = useState(false);
   const times = data.commits.time;
   const n = times.length;
-  const full = useMemo((): [number, number] => {
-    const first = (times[0] ?? 0) * 1000;
-    const last = (times[n - 1] ?? 0) * 1000;
-    return last > first ? [first, last] : [first - DAY_MS, last + DAY_MS];
-  }, [times, n]);
+  const full: [number, number] = [
+    (cube.firstDay ?? 0) * DAY_MS,
+    ((cube.lastDay ?? 0) + 1) * DAY_MS - 1,
+  ];
   // Period in ms; a ref feeds the chart option (no rebuild while dragging), the state the rest.
   const [period, setPeriod] = useState<[number, number] | null>(null);
   const periodRef = useRef<[number, number] | null>(null);
@@ -308,22 +293,36 @@ function Charts({ data: raw }: { data: DashboardData }) {
   const debounce = useRef<ReturnType<typeof setTimeout> | undefined>(undefined);
   useEffect(() => () => clearTimeout(debounce.current), []);
 
-  const entities = useMemo(() => entitiesOf(data, dim), [data, dim]);
-  const series = useMemo((): ShownSeries[] => {
-    const byKey = new Map(entities.map((e) => [e.key, e]));
-    return stackedSeries(data, dim, entities, topN).map((s) => ({
-      key: s.key,
-      id: `s${String(s.key)}`,
-      name: s.name,
-      detail: byKey.get(s.key)?.detail ?? null,
-      color: slotColor(theme, s.color),
-      values: s.values,
-    }));
-  }, [data, dim, entities, topN, theme]);
-
-  const totalLines = useMemo(() => entities.reduce((a, e) => a + e.lines, 0), [entities]);
+  const options = useMemo(
+    () => ({
+      groupBy: dim,
+      teamLevel: level,
+      teams: data.groups.hierarchy,
+      axis,
+      top: topN,
+      bucket: 'auto' as const,
+      filters: { team: teamFilter, ...(languages.length ? { languages: new Set(languages) } : {}) },
+    }),
+    [axis, dim, level, data, teamFilter, languages, topN],
+  );
+  const result = useMemo(
+    () =>
+      aggregate([cube], {
+        ...options,
+        period: period ? [Math.floor(period[0] / DAY_MS), Math.floor(period[1] / DAY_MS)] : null,
+        ...(period && axis === 'commit' ? { commitWindow: period } : {}),
+      }),
+    [cube, options, period, axis],
+  );
+  const { totalLines, bucket, commitCount } = result;
+  const countsCommits = dim !== 'language' && commitCount !== undefined;
+  const series = useMemo(
+    () =>
+      result.series.map((s, i) => ({ ...s, id: `s${String(i)}`, color: slotColor(theme, s.slot) })),
+    [result, theme],
+  );
+  const xs = useMemo(() => pointTimes(result), [result]);
   const [start, end] = period ?? full;
-
   const choose =
     <T,>(set: (v: T) => void, keepHidden = false) =>
     (v: T) => {
@@ -331,22 +330,28 @@ function Charts({ data: raw }: { data: DashboardData }) {
       if (!keepHidden) setHidden(new Set());
       setShowAll(false);
     };
-  const toggle = (key: number) =>
+  const toggle = (key: string) =>
     setHidden((h) => {
       const next = new Set(h);
       if (!next.delete(key)) next.add(key);
       return next;
     });
   const choosePeriod = (next: [number, number] | null) => {
+    clearTimeout(debounce.current);
     periodRef.current = next;
     setPeriod(next);
     setRebuild((r) => r + 1);
   };
 
+  const chooseAxis = (next: Axis) => {
+    const range = periodRef.current;
+    if (next === 'time' && range) choosePeriod(wholeDays(range[0], range[1]));
+    setAxis(next);
+  };
   const onZoom = useCallback(
     (event: unknown) => {
       // Slider events carry start/end, scroll zooms a batch of them: percentages of the data
-      // extent (first to last commit, or commit 0 to n - 1).
+      // extent (first to last bucket, or commit 0 to n - 1).
       const e = event as {
         start?: number;
         end?: number;
@@ -354,14 +359,12 @@ function Charts({ data: raw }: { data: DashboardData }) {
       };
       const z = e.batch?.[0] ?? e;
       if (z.start === undefined || z.end === undefined) return;
-      const [lo, hi] =
-        axis === 'time' ? [(times[0] ?? 0) * 1000, (times[n - 1] ?? 0) * 1000] : [0, n - 1];
-      const at = (pct: number) => lo + ((hi - lo) * pct) / 100;
+      const at = (pct: number) => ((n - 1) * pct) / 100;
       const first = Math.min(n - 1, Math.ceil(at(z.start)));
       const last = Math.max(0, Math.floor(at(z.end)));
       const next: [number, number] =
         axis === 'time'
-          ? [at(z.start), at(z.end)]
+          ? timeWindow(xs, (cube.firstDay ?? 0) * DAY_MS, z.start, z.end)
           : first <= last
             ? // Only the commits inside the window (rounded inwards).
               [(times[first] ?? 0) * 1000, (times[last] ?? 0) * 1000]
@@ -375,35 +378,32 @@ function Charts({ data: raw }: { data: DashboardData }) {
       clearTimeout(debounce.current);
       debounce.current = setTimeout(() => setPeriod(isFull ? null : next), 150);
     },
-    [axis, times, n],
+    [axis, times, n, xs, cube],
   );
   const handlers = useMemo(() => ({ datazoom: onZoom }), [onZoom]);
 
+  // The ownership stack stays fixed while dragging, except when Auto changes buckets.
   const areaOption = useMemo(
-    () => areaChart(data, series, axis, theme, hidden, periodRef.current),
-    // `rebuild` re-applies a reset period (read from the ref).
-    [data, series, axis, theme, hidden, rebuild],
+    () =>
+      areaChart(
+        result,
+        series,
+        xs,
+        theme,
+        hidden,
+        periodRef.current,
+        axis === 'commit' ? data.commits : undefined,
+      ),
+    [cube, options, theme, hidden, rebuild, bucket],
   );
-
-  const visible = useCallback(
-    (key: number) => !hidden.has(series.some((s) => s.key === key) ? key : OTHERS),
-    [series, hidden],
-  );
-  const bucket = bucketFor(start, end);
-  const bars = useMemo(
-    () => churnBars(data, dim, visible, start, end, bucket),
-    [data, dim, visible, start, end, bucket],
+  const { bars, rows, periodTotal } = useMemo(
+    () => visibleSummary(result, hidden),
+    [result, hidden],
   );
   const churnOption = useMemo(
     () => churnChart(bars, bucket, start, end, theme),
     [bars, bucket, start, end, theme],
   );
-  const rows = useMemo(
-    () => summaryRows(data, dim, entities, start, end).filter((r) => visible(r.key)),
-    [data, dim, entities, start, end, visible],
-  );
-  const range = commitRange(data, start, end);
-  const periodTotal = rows.reduce((a, r) => a + r.lines, 0);
   const shownRows = showAll ? rows : rows.slice(0, 15);
 
   if (n === 0) {
@@ -425,17 +425,23 @@ function Charts({ data: raw }: { data: DashboardData }) {
         />
         {dim === 'team' && (
           <TeamSelect
-            teams={raw.groups.hierarchy}
+            teams={data.groups.hierarchy}
             mode="level"
             value={level}
             onChange={choose(setLevel)}
           />
         )}
         <TeamSelect
-          teams={raw.groups.hierarchy}
+          teams={data.groups.hierarchy}
           mode="filter"
           value={teamFilter}
           onChange={choose(setTeamFilter)}
+        />
+        <FilterMenu
+          label="Languages"
+          facets={result.facets.languages}
+          selected={languages}
+          onChange={choose(setLanguages)}
         />
         <Segmented
           label="Show"
@@ -450,7 +456,7 @@ function Charts({ data: raw }: { data: DashboardData }) {
             ['time', 'Time'],
             ['commit', 'Commits'],
           ]}
-          onChange={(v) => setAxis(v)}
+          onChange={chooseAxis}
         />
         <div className="ml-auto flex flex-wrap items-center gap-2 text-xs text-zinc-600 dark:text-zinc-400">
           <DateField
@@ -469,13 +475,7 @@ function Charts({ data: raw }: { data: DashboardData }) {
           />
           <span data-testid="period">
             {dateFmt.format(start)} – {dateFmt.format(end)}
-            {range &&
-              ` · ${whole.format(
-                teamFilter
-                  ? data.commits.author.slice(range[0], range[1] + 1).filter((id) => id !== -1)
-                      .length
-                  : range[1] - range[0] + 1,
-              )} commits`}
+            {commitCount !== undefined && ` · ${whole.format(commitCount)} commits`}
           </span>
           {period && (
             <Button
@@ -517,10 +517,10 @@ function Charts({ data: raw }: { data: DashboardData }) {
             </button>
           ))}
         </div>
-        {totalLines === 0 && data.deltas.length === 0 ? (
+        {series.length === 0 ? (
           <p className="py-16 text-center text-sm text-zinc-500">
-            {teamFilter
-              ? 'No surviving lines match this team filter.'
+            {teamFilter || languages.length
+              ? 'No surviving lines match these filters.'
               : 'No surviving lines outside excluded files.'}
           </p>
         ) : (
@@ -549,7 +549,7 @@ function Charts({ data: raw }: { data: DashboardData }) {
             Churn is shown on the time axis.{' '}
             <button
               className="font-medium text-indigo-600 underline dark:text-indigo-400"
-              onClick={() => setAxis('time')}
+              onClick={() => chooseAxis('time')}
             >
               Switch to time
             </button>
@@ -583,14 +583,12 @@ function Charts({ data: raw }: { data: DashboardData }) {
                 <th className="px-4 py-2 font-medium">Share</th>
                 <th className="px-4 py-2 text-right font-medium">Added</th>
                 <th className="px-4 py-2 text-right font-medium">Removed</th>
-                {countsCommits(dim) && (
-                  <th className="px-4 py-2 text-right font-medium">Commits</th>
-                )}
+                {countsCommits && <th className="px-4 py-2 text-right font-medium">Commits</th>}
               </tr>
             </thead>
             <tbody className="divide-y divide-zinc-100 dark:divide-zinc-800">
               {shownRows.map((r) => {
-                const inSeries = series.some((s) => s.key === r.key);
+                const color = series.find((s) => s.key === r.series)?.color ?? theme.others;
                 return (
                   <tr key={r.key}>
                     <td className="max-w-72 px-4 py-1.5">
@@ -599,7 +597,7 @@ function Charts({ data: raw }: { data: DashboardData }) {
                           aria-hidden="true"
                           className="size-2.5 shrink-0 rounded-sm"
                           style={{
-                            background: inSeries ? slotColor(theme, r.color) : theme.others,
+                            background: color,
                           }}
                         />
                         <span className="truncate" title={r.detail ?? undefined}>
@@ -627,7 +625,7 @@ function Charts({ data: raw }: { data: DashboardData }) {
                     <td className="px-4 py-1.5 text-right tabular-nums">
                       −{whole.format(r.removed)}
                     </td>
-                    {countsCommits(dim) && (
+                    {countsCommits && (
                       <td className="px-4 py-1.5 text-right tabular-nums">
                         {whole.format(r.commits ?? 0)}
                       </td>
@@ -651,7 +649,7 @@ function Charts({ data: raw }: { data: DashboardData }) {
                   )}
                 </td>
                 <td className="px-4 py-2 text-right tabular-nums">{whole.format(periodTotal)}</td>
-                <td colSpan={countsCommits(dim) ? 4 : 3} />
+                <td colSpan={countsCommits ? 4 : 3} />
               </tr>
             </tfoot>
           </table>
@@ -659,128 +657,4 @@ function Charts({ data: raw }: { data: DashboardData }) {
       </Card>
     </div>
   );
-}
-
-function areaChart(
-  data: DashboardData,
-  series: ShownSeries[],
-  axis: Axis,
-  theme: ChartTheme,
-  hidden: ReadonlySet<number>,
-  period: [number, number] | null,
-): ChartOption {
-  const times = data.commits.time;
-  const isTime = axis === 'time';
-  const x = (i: number) => (isTime ? (times[i] ?? 0) * 1000 : i);
-  let zoom: { startValue?: number; endValue?: number } = {};
-  if (period) {
-    if (isTime) zoom = { startValue: period[0], endValue: period[1] };
-    else {
-      const range = commitRange(data, period[0], period[1]);
-      if (range) zoom = { startValue: range[0], endValue: range[1] };
-      else {
-        // No commit in the period: the gap between the commits around it.
-        let before = 0;
-        times.forEach((t, i) => {
-          if (t * 1000 < period[0]) before = i;
-        });
-        zoom = { startValue: before, endValue: Math.min(before + 1, times.length - 1) };
-      }
-    }
-  }
-  return {
-    animation: false,
-    useUTC: true,
-    color: series.map((s) => s.color),
-    grid: { left: 8, right: 16, top: 16, bottom: 56, containLabel: true },
-    // The legend is HTML (keyboard-operable) above the chart; this one only hides series.
-    legend: {
-      show: false,
-      selected: Object.fromEntries(series.map((s) => [s.id, !hidden.has(s.key)])),
-    },
-    tooltip: {
-      trigger: 'axis',
-      axisPointer: { type: 'line', lineStyle: { color: theme.muted, type: 'dashed' } },
-      ...tooltipStyle(theme),
-      formatter: (params: unknown) => {
-        const list = params as {
-          seriesIndex: number;
-          color: string;
-          value: [number, number, number];
-        }[];
-        const idx = list[0]?.value[2] ?? 0;
-        const head = `<div style="margin-bottom:4px"><b>${escapeHtml(dateFmt.format((times[idx] ?? 0) * 1000))}</b> · <span style="font-family:monospace">${escapeHtml(data.commits.sha[idx] ?? '')}</span>${data.commits.merge[idx] ? ' · merge' : ''}</div>`;
-        let total = 0;
-        const lines = [...list]
-          .reverse()
-          .map((p) => {
-            const v = p.value[1];
-            total += v;
-            return `<div style="display:flex;justify-content:space-between;gap:16px"><span>${swatch(p.color)}${escapeHtml(series[p.seriesIndex]?.name ?? '')}</span><span style="font-variant-numeric:tabular-nums">${whole.format(v)}</span></div>`;
-          })
-          .join('');
-        return `${head}${lines}<div style="display:flex;justify-content:space-between;gap:16px;margin-top:4px;border-top:1px solid ${theme.grid};padding-top:4px"><span>Total shown</span><span style="font-variant-numeric:tabular-nums">${whole.format(total)}</span></div>`;
-      },
-    },
-    xAxis: isTime
-      ? { type: 'time', ...axisStyle(theme), splitLine: { show: false } }
-      : {
-          type: 'value',
-          min: 0,
-          max: Math.max(0, times.length - 1),
-          minInterval: 1,
-          name: 'First-parent commits',
-          nameLocation: 'middle',
-          nameGap: 26,
-          nameTextStyle: { color: theme.muted },
-          ...axisStyle(theme),
-          axisLabel: { color: theme.muted, formatter: (v: number) => `#${String(v + 1)}` },
-          splitLine: { show: false },
-        },
-    yAxis: {
-      type: 'value',
-      ...axisStyle(theme),
-      axisLabel: { color: theme.muted, formatter: (v: number) => compact.format(v) },
-    },
-    dataZoom: [
-      { type: 'inside', filterMode: 'none', ...zoom },
-      {
-        type: 'slider',
-        filterMode: 'none',
-        height: 20,
-        bottom: 8,
-        ...zoom,
-        borderColor: theme.grid,
-        fillerColor: theme.zoomFill,
-        backgroundColor: 'transparent',
-        handleStyle: { color: theme.surface, borderColor: theme.muted },
-        moveHandleStyle: { color: theme.muted },
-        textStyle: { color: theme.muted },
-        dataBackground: { lineStyle: { color: theme.muted }, areaStyle: { color: theme.grid } },
-        selectedDataBackground: {
-          lineStyle: { color: theme.muted },
-          areaStyle: { color: theme.grid },
-        },
-        labelFormatter: (v: number) =>
-          isTime ? dateFmt.format(v) : `#${String(Math.round(v) + 1)}`,
-      },
-    ],
-    series: series.map((s) => ({
-      type: 'line',
-      name: s.id,
-      stack: 'lines',
-      symbol: 'none',
-      showSymbol: false,
-      // A thin line in the surface colour separates the stacked fills.
-      lineStyle: { width: 1.5, color: theme.surface },
-      areaStyle: { color: s.color, opacity: 1 },
-      itemStyle: { color: s.color },
-      // The crosshair tooltip reads the values; no fading of the other series on hover.
-      emphasis: { disabled: true },
-      // [x, lines, commit index]; on the time axis, commits sharing a timestamp show the last.
-      data: s.values
-        .map((v, i) => [x(i), v, i])
-        .filter(([, , i]) => !isTime || times[i ?? 0] !== times[(i ?? 0) + 1]),
-    })),
-  };
 }

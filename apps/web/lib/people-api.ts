@@ -1,5 +1,5 @@
 import { ALGO_VERSION, type Db } from '@whodidwhat/core/db';
-import { cachedCube } from './aggregate';
+import { cachedCube } from './cubes';
 import { recentlyDenied, rememberDenial } from './access';
 import { checkProjects, viewerOf } from './analysis-api';
 import { sql } from 'drizzle-orm';

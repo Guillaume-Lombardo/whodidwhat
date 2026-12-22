@@ -790,8 +790,8 @@ describe('dashboards group by person and team at read time', () => {
     const data = ((await res.json()) as { data: DashboardData }).data;
     expect(data.groups).toEqual({
       people: [
-        { name: 'Alice', detail: '2 identities' },
-        { name: 'Bob', detail: 'bob@example.com' },
+        { key: 'p\nalice', name: 'Alice', detail: '2 identities' },
+        { key: 'p\nbob', name: 'Bob', detail: 'bob@example.com' },
       ],
       teams: [
         { key: 't\nweb', name: 'Web' },

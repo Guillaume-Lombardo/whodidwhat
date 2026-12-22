@@ -73,6 +73,26 @@ documented and versioned rules, not enterprise-critical. Repos < 10k commits eac
 - Ownership storage: `ownership_delta(analysis_id, commit_idx, identity_id, language, excluded,
   delta)`; cumulative at read; multi-project aggregation resamples on time buckets with
   carry-forward.
+- **Shared dashboard analytics (lot 14).** One pure calculation runs locally on a single
+  project's commit rows and on the server over compact daily rows for a selection. The browser
+  keeps every first-parent point, including commits with identical timestamps. On the time axis
+  both dashboards show bucket-end ownership and use inclusive UTC days, including both days
+  touched by a zoom (previously a single project could stop partway through the final day).
+  A commit-axis drag retains its exact time range for ownership and commit counts. Commits at
+  the same second count together at a boundary. Churn has day precision on either axis and
+  counts only days inside the period, even for partial weeks or months. A period with no
+  commit carries forward the last ownership and counts no commits.
+- **Grouping and filters.** Both views merge identities by exact name and lower-cased email
+  (§5), including case variants formerly split by local id in a single project's identity view.
+  After filtering, rank entities with ownership or churn rows by head lines, breaking ties by
+  name (English collation). Keep pairs whose changes cancel within a day. A folded entity with
+  only churn keeps the Others legend entry even outside its active period. A commit alone adds
+  a summary row without taking a colour slot. Shares use all filtered lines at period end,
+  before hiding series. Legend choices hide the same series from the visible total and churn.
+  Language filters select both ownership and churn. Excluded lines stay a separate project
+  count. The single-project commit column counts first-parent authors, including merges and
+  empty commits. It is omitted by language or with a language filter since stored deltas do
+  not identify all languages touched by a commit.
 - **Multi-project aggregation (lot 4):** computed per request from the stored deltas, nothing
   precomputed on disk. Buckets are UTC days, ISO weeks (Monday) or calendar months; `auto` picks
   them from the period (day ≤ 92 days, week ≤ 730 days, month beyond), the viewer may force one,
@@ -308,3 +328,10 @@ Lots 7–10 shipped as version 0.2.0.
     budget (§1) on a [synthetic repository](benchmark.md) with 5,201 commits using the
     pinned Git. CI checks a smaller history for deterministic output and consistent counters.
     Run the full benchmark on the target host when changing the engine or the Git pin.
+
+14. **Shared analytics engine.** Both dashboards use the same grouping, team roll-up,
+    cross filters, ranking, colours, cumulative series, churn, facets and period summaries (§2).
+    A single project supports the language filter and local zoom on either axis. Access checks
+    precede reads and the server cache remains independent of the viewer. Fixed-seed tests read
+    the same SQLite histories through both readers and compare every day, week and month end,
+    including the sum of staggered projects.

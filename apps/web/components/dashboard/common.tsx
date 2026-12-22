@@ -1,10 +1,17 @@
 'use client';
 
 import { useRouter } from 'next/navigation';
-import { useEffect } from 'react';
-import type { Bucket } from '@/lib/dashboard-model';
-import type { BranchAccessStatus } from '@/lib/types';
-import { cx } from '../ui';
+import { useEffect, useState } from 'react';
+import * as Popover from '@radix-ui/react-popover';
+import {
+  DAY_MS,
+  type Bucket,
+  type AggregateData,
+  type AggregateSeries,
+  type Facet,
+} from '@/lib/aggregate';
+import type { DashboardData, BranchAccessStatus } from '@/lib/types';
+import { Button, Checkbox, cx } from '../ui';
 import type { ChartOption } from './EChart';
 import type { ChartTheme } from './theme';
 
@@ -26,7 +33,7 @@ export const compact = new Intl.NumberFormat('en', {
   maximumFractionDigits: 1,
 });
 export const whole = new Intl.NumberFormat('en');
-export const DAY_MS = 86_400_000;
+export { DAY_MS };
 
 export function escapeHtml(text: string): string {
   return text.replace(
@@ -220,5 +227,229 @@ export function churnChart(
         data: bars.map((b) => [b.time, -b.removed]),
       },
     ],
+  };
+}
+
+export interface ShownSeries extends AggregateSeries {
+  /** Internal ECharts series name (keys are untrusted text). */
+  id: string;
+  color: string;
+}
+
+/** A filter on one facet: values with their lines (the other filters applied). */
+export function FilterMenu({
+  label,
+  facets,
+  selected,
+  onChange,
+}: {
+  label: string;
+  facets: Facet<string>[];
+  selected: string[];
+  onChange: (values: string[]) => void;
+}) {
+  const [draft, setDraft] = useState<string[]>(selected);
+  const [open, setOpen] = useState(false);
+  const [query, setQuery] = useState('');
+  const chosen = new Set(draft);
+  const q = query.trim().toLowerCase();
+  const list = q === '' ? facets : facets.filter((f) => f.name.toLowerCase().includes(q));
+  return (
+    <Popover.Root
+      open={open}
+      onOpenChange={(o) => {
+        setOpen(o);
+        if (o) setDraft(selected);
+        else {
+          setQuery('');
+          // Applied on close: one server read for a set of choices.
+          if (JSON.stringify(draft) !== JSON.stringify(selected)) onChange(draft);
+        }
+      }}
+    >
+      <Popover.Trigger
+        className={cx(
+          'inline-flex items-center gap-1 rounded-md border px-2 py-1 text-xs font-medium',
+          selected.length > 0
+            ? 'border-indigo-400 bg-indigo-50 text-indigo-700 dark:border-indigo-700 dark:bg-indigo-950 dark:text-indigo-300'
+            : 'border-zinc-300 text-zinc-700 hover:bg-zinc-100 dark:border-zinc-700 dark:text-zinc-300 dark:hover:bg-zinc-800',
+        )}
+      >
+        {label}
+        {selected.length > 0 && ` (${String(selected.length)})`}
+        <svg viewBox="0 0 16 16" className="size-3 shrink-0" aria-hidden="true">
+          <path d="m4 6 4 4 4-4" fill="none" stroke="currentColor" strokeWidth="1.5" />
+        </svg>
+      </Popover.Trigger>
+      <Popover.Portal>
+        <Popover.Content
+          align="start"
+          sideOffset={4}
+          aria-label={`${label} filter`}
+          className="z-50 w-80 rounded-lg border border-zinc-200 bg-white p-2 shadow-lg dark:border-zinc-700 dark:bg-zinc-900"
+        >
+          {facets.length > 8 && (
+            <input
+              type="search"
+              autoFocus
+              value={query}
+              onChange={(e) => setQuery(e.target.value)}
+              placeholder={`Search ${label.toLowerCase()}`}
+              aria-label={`Search ${label.toLowerCase()}`}
+              className="mb-2 w-full rounded-md border border-zinc-300 bg-white px-2 py-1 text-sm dark:border-zinc-700 dark:bg-zinc-950"
+            />
+          )}
+          <ul className="max-h-72 overflow-y-auto">
+            {list.map((f) => (
+              <li key={f.value}>
+                <label className="flex cursor-pointer items-center gap-2 rounded px-2 py-1 text-xs hover:bg-zinc-100 dark:hover:bg-zinc-800">
+                  <Checkbox
+                    label={f.name}
+                    checked={chosen.has(f.value)}
+                    onChange={(c) =>
+                      setDraft((d) => (c ? [...d, f.value] : d.filter((v) => v !== f.value)))
+                    }
+                  />
+                  <span className="min-w-0 flex-1 truncate" title={f.name}>
+                    {f.name}
+                  </span>
+                  <span className="tabular-nums text-zinc-500">{compact.format(f.lines)}</span>
+                </label>
+              </li>
+            ))}
+            {list.length === 0 && <li className="px-2 py-1 text-xs text-zinc-500">No match.</li>}
+          </ul>
+          <div className="mt-2 flex justify-between border-t border-zinc-200 pt-2 dark:border-zinc-800">
+            <Button variant="ghost" className="px-2 py-1 text-xs" onClick={() => setDraft([])}>
+              All
+            </Button>
+            <Popover.Close asChild>
+              <Button variant="primary" className="px-2.5 py-1 text-xs">
+                Apply
+              </Button>
+            </Popover.Close>
+          </div>
+        </Popover.Content>
+      </Popover.Portal>
+    </Popover.Root>
+  );
+}
+
+/**
+ * x of each bucket's point: its last day inside the timeline (the value is the lines owned at the
+ * end of the bucket).
+ */
+export function pointTimes(data: AggregateData): number[] {
+  if (!data.timeline) return [];
+  const last = data.timeline[1];
+  return data.buckets.map((t, i) => Math.min((data.buckets[i + 1] ?? Infinity) - DAY_MS, last));
+}
+
+export function areaChart(
+  data: AggregateData,
+  series: ShownSeries[],
+  xs: number[],
+  theme: ChartTheme,
+  hidden: ReadonlySet<string>,
+  period: [number, number] | null,
+  commits?: DashboardData['commits'],
+): ChartOption {
+  let zoom = period ? { startValue: period[0], endValue: period[1] } : {};
+  if (period && commits) {
+    const first = commits.time.findIndex((t) => t * 1000 >= period[0]);
+    const last = commits.time.findLastIndex((t) => t * 1000 <= period[1]);
+    // A gap without commits is bounded by the surrounding points.
+    if (first >= 0 && last >= 0)
+      zoom = { startValue: Math.min(first, last), endValue: Math.max(first, last) };
+    else zoom = {};
+  }
+  return {
+    animation: false,
+    useUTC: true,
+    color: series.map((s) => s.color),
+    grid: { left: 8, right: 16, top: 16, bottom: 56, containLabel: true },
+    legend: {
+      show: false,
+      selected: Object.fromEntries(series.map((s) => [s.id, !hidden.has(s.key)])),
+    },
+    tooltip: {
+      trigger: 'axis',
+      axisPointer: { type: 'line', lineStyle: { color: theme.muted, type: 'dashed' } },
+      ...tooltipStyle(theme),
+      formatter: (params: unknown) => {
+        const list = params as { seriesIndex: number; value: [number, number, number] }[];
+        const idx = list[0]?.value[2] ?? 0;
+        const head = commits
+          ? `<div style="margin-bottom:4px"><b>${escapeHtml(dateFmt.format((commits.time[idx] ?? 0) * 1000))}</b> · <span style="font-family:monospace">${escapeHtml(commits.sha[idx] ?? '')}</span>${commits.merge[idx] ? ' · merge' : ''}</div>`
+          : `<div style="margin-bottom:4px"><b>End of ${escapeHtml(bucketLabel(data.buckets[idx] ?? 0, data.bucket))}</b></div>`;
+        let total = 0;
+        const lines = [...list]
+          .reverse()
+          .map((p) => {
+            const s = series[p.seriesIndex];
+            const v = p.value[1];
+            total += v;
+            return `<div style="display:flex;justify-content:space-between;gap:16px"><span>${swatch(s?.color ?? theme.others)}${escapeHtml(s?.name ?? '')}</span><span style="font-variant-numeric:tabular-nums">${whole.format(v)}</span></div>`;
+          })
+          .join('');
+        return `${head}${lines}<div style="display:flex;justify-content:space-between;gap:16px;margin-top:4px;border-top:1px solid ${theme.grid};padding-top:4px"><span>Total shown</span><span style="font-variant-numeric:tabular-nums">${whole.format(total)}</span></div>`;
+      },
+    },
+    xAxis: commits
+      ? {
+          type: 'value',
+          min: 0,
+          max: Math.max(0, commits.time.length - 1),
+          minInterval: 1,
+          name: 'First-parent commits',
+          nameLocation: 'middle',
+          nameGap: 26,
+          nameTextStyle: { color: theme.muted },
+          ...axisStyle(theme),
+          axisLabel: { color: theme.muted, formatter: (v: number) => `#${String(v + 1)}` },
+          splitLine: { show: false },
+        }
+      : { type: 'time', ...axisStyle(theme), splitLine: { show: false } },
+    yAxis: {
+      type: 'value',
+      ...axisStyle(theme),
+      axisLabel: { color: theme.muted, formatter: (v: number) => compact.format(v) },
+    },
+    dataZoom: [
+      { type: 'inside', filterMode: 'none', ...zoom },
+      {
+        type: 'slider',
+        filterMode: 'none',
+        height: 20,
+        bottom: 8,
+        ...zoom,
+        borderColor: theme.grid,
+        fillerColor: theme.zoomFill,
+        backgroundColor: 'transparent',
+        handleStyle: { color: theme.surface, borderColor: theme.muted },
+        moveHandleStyle: { color: theme.muted },
+        textStyle: { color: theme.muted },
+        dataBackground: { lineStyle: { color: theme.muted }, areaStyle: { color: theme.grid } },
+        selectedDataBackground: {
+          lineStyle: { color: theme.muted },
+          areaStyle: { color: theme.grid },
+        },
+        labelFormatter: (v: number) =>
+          commits ? `#${String(Math.round(v) + 1)}` : dateFmt.format(v),
+      },
+    ],
+    series: series.map((s) => ({
+      type: 'line',
+      name: s.id,
+      stack: 'lines',
+      symbol: 'none',
+      showSymbol: false,
+      lineStyle: { width: 1.5, color: theme.surface },
+      areaStyle: { color: s.color, opacity: 1 },
+      itemStyle: { color: s.color },
+      emphasis: { disabled: true },
+      // [x, surviving lines, point index]
+      data: s.values.map((v, i) => [commits ? i : (xs[i] ?? 0), v, i]),
+    })),
   };
 }

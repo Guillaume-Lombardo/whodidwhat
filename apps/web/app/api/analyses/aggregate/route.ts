@@ -3,12 +3,12 @@ import {
   aggregate,
   BUCKET_CHOICES,
   type BucketChoice,
-  cachedCube,
   GROUP_BYS,
   type GroupBy,
   MAX_SLOTS,
   type ProjectCube,
 } from '@/lib/aggregate';
+import { cachedCube } from '@/lib/cubes';
 import { checkInstanceParam, checkProjects, database } from '@/lib/analysis-api';
 import { currentAnalysis, readyStatus } from '@/lib/analyses';
 import { PEOPLE_LIMITS, peopleResolver } from '@/lib/people';

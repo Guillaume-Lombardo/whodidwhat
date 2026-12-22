@@ -920,7 +920,7 @@ export function peopleResolver(doc: PeopleDoc): (id: IdentityRef) => ResolvedIde
 
 export interface IdentityGroups {
   /** People (identities in no person are their own), index = person key of `person`. */
-  people: { name: string; detail: string | null }[];
+  people: { key: string; name: string; detail: string | null }[];
   teams: { key: string; name: string }[];
   hierarchy: TeamDoc[];
   /** Per identity of the analysis (same order): index into `people` and into `teams`. */
@@ -943,7 +943,7 @@ export function groupIdentities(
     if (p === undefined) {
       p = out.people.length;
       personIdx.set(r.personKey, p);
-      out.people.push({ name: r.personName, detail: r.personDetail });
+      out.people.push({ key: r.personKey, name: r.personName, detail: r.personDetail });
     }
     let t = teamIdx.get(r.teamKey);
     if (t === undefined) {

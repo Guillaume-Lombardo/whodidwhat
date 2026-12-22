@@ -7,14 +7,13 @@ import { describe, expect, it, vi } from 'vitest';
 import {
   aggregate,
   type AggregateOptions,
-  cachedCube,
-  clearCubeCache,
   MAX_BUCKETS,
   MAX_SUMMARY_ROWS,
   OTHERS_KEY,
   parentGroup,
   type ProjectCube,
 } from '../lib/aggregate';
+import { cachedCube, clearCubeCache } from '../lib/cubes';
 
 const DAY_MS = 86_400_000;
 /** 2024-01-01 (a Monday) as an epoch day. */
