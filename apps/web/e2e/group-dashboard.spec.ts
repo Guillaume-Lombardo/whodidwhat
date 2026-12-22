@@ -119,16 +119,16 @@ test.describe('combined dashboard', () => {
     const period = page.getByTestId('period');
     const full = await period.innerText();
 
-    // Release the first response only after the next selection has rendered.
+    // By default, release the first response after the next selection has rendered.
     async function overlap(
       first: () => Promise<void>,
-      second: () => Promise<void>,
+      second: (release: () => void) => Promise<void>,
       expected: [string | null, string | null],
     ) {
       const release = await holdNextAggregate(page);
       const [old] = await Promise.all([page.waitForRequest(aggregate), first()]);
       try {
-        const [latest] = await Promise.all([page.waitForRequest(aggregate), second()]);
+        const [latest] = await Promise.all([page.waitForRequest(aggregate), second(release)]);
         const params = new URL(latest.url()).searchParams;
         expect([params.get('from'), params.get('to')]).toEqual(expected);
         await expect(page.getByText('Updating…')).toBeHidden();
@@ -200,6 +200,26 @@ test.describe('combined dashboard', () => {
       await canvas.dragTo(canvas, { sourcePosition: { x: 43, y }, targetPosition: { x: 294, y } });
     }, ['2024-01-15', '2024-10-30']);
     await expect(period).toHaveText('Jan 15, 2024 – Oct 30, 2024');
+    // The filter response arrives between movements of the left handle. Taking it all
+    // the way to the edge must still preserve the hidden right bound.
+    await filterCli();
+    await expect(to).toHaveValue('2024-02-07');
+    await overlap(
+      clear,
+      async (release) => {
+        const y = await canvas.evaluate((el) => el.clientHeight - 18);
+        await canvas.hover({ position: { x: 275, y } });
+        await page.mouse.down();
+        await canvas.hover({ position: { x: 300, y } });
+        release();
+        await expect(page.getByText('Updating…')).toBeHidden();
+        await canvas.hover({ position: { x: 20, y } });
+        await page.mouse.up();
+      },
+      [null, '2024-10-30'],
+    );
+    await expect(period).toHaveText('Jan 8, 2024 – Oct 30, 2024');
+
     await filterCli();
     // The shorter project limits the controls without discarding the original request.
     await expect(to).toHaveValue('2024-02-07');

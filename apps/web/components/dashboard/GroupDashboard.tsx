@@ -70,6 +70,16 @@ interface Filters {
 }
 const NO_FILTERS: Filters = { lang: [], project: [], group: [] };
 
+// A project filter can shorten the timeline. Limit only the displayed range.
+function visiblePeriod(
+  period: AggregateData['period'],
+  timeline: AggregateData['timeline'],
+): AggregateData['period'] {
+  if (!period || !timeline) return null;
+  const clamp = (ms: number) => Math.max(timeline[0], Math.min(ms, timeline[1]));
+  return [clamp(period[0]), clamp(period[1])];
+}
+
 /**
  * Aggregated dashboard of several projects: every project is checked with the viewer's token on
  * each read; the ready ones are combined, the others are listed with what they are waiting for.
@@ -182,14 +192,6 @@ export function GroupDashboard({
   const statuses = useAnalysisStatuses(instance, entries, onSessionEnded);
   const bulk = useBulkLaunch(statuses, entries);
   const view = load.state === 'loaded' ? load.view : null;
-  // Controls follow the requested dates, even while the charts still show the last response.
-  // A project filter can shorten the timeline, so apply the same bounds as the aggregate.
-  const timeline = view?.data?.timeline;
-  const selectedPeriod = useMemo<[number, number] | null>(() => {
-    if (!period || !timeline) return null;
-    const clamp = (ms: number) => Math.max(timeline[0], Math.min(ms, timeline[1]));
-    return [clamp(period[0]), clamp(period[1])];
-  }, [period, timeline]);
   const included = view?.projects.find((project) => project.included);
   useRefreshRulesFooter(included?.status);
   const liveStatus = useCallback(
@@ -303,7 +305,7 @@ export function GroupDashboard({
       {view?.data && (
         <Compare
           data={view.data}
-          period={selectedPeriod ?? view.data.timeline}
+          period={visiblePeriod(period, view.data.timeline) ?? view.data.timeline}
           dates={dates}
           onChange={setDates}
           selection={selection}
@@ -321,7 +323,6 @@ export function GroupDashboard({
           top={top}
           bucket={bucket}
           filters={filters}
-          period={selectedPeriod}
           requestedPeriod={period}
           onBy={setBy}
           onTop={setTop}
@@ -478,7 +479,7 @@ function Coverage({
 
 /** Charts, filters and summary of the combined data; every control reads the server again. */
 function Charts({
-  data,
+  data: latest,
   by,
   teamLevel,
   teamFilter,
@@ -487,7 +488,6 @@ function Charts({
   top,
   bucket,
   filters,
-  period,
   requestedPeriod,
   onBy,
   onTop,
@@ -504,7 +504,6 @@ function Charts({
   top: number;
   bucket: BucketChoice;
   filters: Filters;
-  period: [number, number] | null;
   requestedPeriod: [number, number] | null;
   onBy: (v: GroupBy) => void;
   onTop: (v: number) => void;
@@ -515,7 +514,9 @@ function Charts({
   const theme = useChartTheme();
   const [hidden, setHidden] = useState<ReadonlySet<string>>(new Set());
   const [showAll, setShowAll] = useState(false);
-  const drag = useRef<[number, number] | null | undefined>(undefined);
+  // Keep the slider's scale fixed for the gesture, even if a filter response arrives.
+  const [dragData, setDragData] = useState<AggregateData | null>(null);
+  const data = dragData ?? latest;
   const debounce = useRef<ReturnType<typeof setTimeout> | undefined>(undefined);
   useEffect(() => () => clearTimeout(debounce.current), []);
 
@@ -527,14 +528,14 @@ function Charts({
   const timeline = data.timeline;
   const [start, end] = data.period ?? [0, 0];
   const endMs = end + DAY_MS - 1;
-  const [from, to] = period ?? timeline ?? [0, 0];
+  const [from, to] = visiblePeriod(requestedPeriod, timeline) ?? timeline ?? [0, 0];
   // Leave untouched bounds open, as in the aggregate API. The visible timeline may
   // still belong to a project filter that has just been cleared.
   const [requestedFrom, requestedTo] = requestedPeriod ?? [-Infinity, Infinity];
 
   const choosePeriod = (next: [number, number] | null) => {
     clearTimeout(debounce.current);
-    drag.current = undefined;
+    setDragData(null);
     onPeriod(next);
   };
   const toggle = (key: string) =>
@@ -553,38 +554,27 @@ function Charts({
         batch?: { start?: number; end?: number }[];
       };
       const z = e.batch?.[0] ?? e;
-      if (z.start === undefined || z.end === undefined || xs.length === 0) return;
-      const isFull = z.start <= 0 && z.end >= 100;
-      const next: [number, number] | null = isFull
-        ? null
-        : timeWindow(xs, timeline?.[0] ?? 0, z.start, z.end);
-      drag.current = next;
-      // Preserve a bound beyond the visible edge when only the other handle moves.
-      const range: [number, number] | null = next && [
-        z.start <= 0 ? Math.min(requestedFrom, next[0]) : next[0],
-        z.end >= 100 ? Math.max(requestedTo, next[1]) : next[1],
-      ];
+      if (z.start === undefined || z.end === undefined || !timeline || xs.length === 0) return;
+      let [left, right] = timeWindow(xs, timeline[0], z.start, z.end);
+      // A handle at the edge leaves that side open unless the filter hides a chosen date.
+      if (z.start <= 0) left = requestedFrom < timeline[0] ? requestedFrom : -Infinity;
+      if (z.end >= 100) right = requestedTo >= timeline[1] + DAY_MS ? requestedTo : Infinity;
+      const range: [number, number] | null =
+        left === -Infinity && right === Infinity ? null : [left, right];
+      setDragData(data);
       clearTimeout(debounce.current);
       debounce.current = setTimeout(() => {
-        drag.current = undefined;
+        setDragData(null);
         onPeriod(range);
       }, 400);
     },
-    [xs, timeline, onPeriod, requestedFrom, requestedTo],
+    [data, xs, timeline, onPeriod, requestedFrom, requestedTo],
   );
   const handlers = useMemo(() => ({ datazoom: onZoom }), [onZoom]);
 
   const areaOption = useMemo(
-    () =>
-      areaChart(
-        data,
-        series,
-        xs,
-        theme,
-        hidden,
-        drag.current === undefined ? period : drag.current,
-      ),
-    [data, series, xs, theme, hidden, period],
+    () => areaChart(data, series, xs, theme, hidden, visiblePeriod(requestedPeriod, timeline)),
+    [data, series, xs, theme, hidden, requestedPeriod, timeline],
   );
 
   const { bars, rows, periodTotal } = useMemo(() => visibleSummary(data, hidden), [data, hidden]);
@@ -695,7 +685,7 @@ function Charts({
             <span data-testid="period">
               {dateFmt.format(start)} – {dateFmt.format(end)}
             </span>
-            {period && (
+            {requestedPeriod && (
               <Button
                 variant="ghost"
                 className="px-2 py-1 text-xs"
