@@ -45,7 +45,7 @@ function cloneCause(stderr: string, spawnCode?: string) {
     return 'disk_full';
   if (/could not resolve (host|proxy)|name or service not known/i.test(stderr)) return 'dns';
   if (
-    /SSL certificate|server verification failed|certificate (verification|verify) failed|server certificate|unable to get local issuer|error setting certificate/i.test(
+    /SSL certificate|certificate subject name|server verification failed|certificate (verification|verify) failed|server certificate|unable to get local issuer|error setting certificate/i.test(
       stderr,
     )
   )

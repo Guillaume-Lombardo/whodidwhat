@@ -144,27 +144,31 @@ export function startSchedule(targets: ScheduleTarget[], store: Store, queue: Jo
         const previous = saved.find(
           (r) => r.instance === instance && r.projectId === projectId && r.selector === selector,
         );
-        const row: Row =
-          previous?.intervalMs === intervalMs
-            ? previous
-            : {
-                instance,
-                projectId,
-                selector,
-                intervalMs,
-                branch: selector || null,
-                state: 'pending',
-                lastAt: null,
-                nextAt: Date.now(),
-                failures: 0,
-                error: null,
-                analysisId: null,
-                keepUntil: null,
-              };
-        if (row.state === 'running') {
-          row.state = 'pending';
+        const row: Row = previous ?? {
+          instance,
+          projectId,
+          selector,
+          intervalMs,
+          branch: selector || null,
+          state: 'pending',
+          lastAt: null,
+          nextAt: Date.now(),
+          failures: 0,
+          error: null,
+          analysisId: null,
+          keepUntil: null,
+        };
+        // A cadence change must not drop the retention pin before startup purge.
+        if (row.intervalMs !== intervalMs) {
+          row.intervalMs = intervalMs;
           row.nextAt = Date.now();
+        }
+        if (row.state === 'running') {
+          row.failures++;
           row.error = 'interrupted';
+          // Allow one immediate recovery, then bound crash loops across restarts.
+          row.state = row.failures === 1 ? 'pending' : 'failed';
+          row.nextAt = Date.now() + (row.failures === 1 ? 0 : delay(row));
         }
         tx.insert(schedules).values(row).run();
         return { row, target };
@@ -199,11 +203,8 @@ export function startSchedule(targets: ScheduleTarget[], store: Store, queue: Jo
       const { instance, projectId, branch, expectedSha: sha } = request;
       const head = { instance, projectId, branch, sha };
       store.observeHead(head);
-      analysisId = store.readyAnalysis({
-        ...head,
-        algoVersion: ALGO_VERSION,
-        rulesHash: queue.rulesHash,
-      })?.id;
+      const key = { ...head, algoVersion: ALGO_VERSION, rulesHash: queue.rulesHash };
+      analysisId = store.readyAnalysis(key)?.id;
       if (analysisId) {
         request.token = '';
         unchanged = true;
@@ -211,9 +212,10 @@ export function startSchedule(targets: ScheduleTarget[], store: Store, queue: Jo
         const id = await queue.enqueueScheduled(request);
         if (stop.signal.aborted) return;
         const job = db.select().from(jobs).where(eq(jobs.id, id)).get();
-        if (job?.state !== 'done' || !job.analysisId)
-          throw new ScheduleError(job?.errorCode ?? 'job_failed');
-        analysisId = job.analysisId;
+        if (job?.state !== 'done') throw new ScheduleError(job?.errorCode ?? 'job_failed');
+        // A force refresh can replace the result during clone cleanup, clearing the job link.
+        analysisId = job.analysisId ?? store.readyAnalysis(key)?.id;
+        if (!analysisId) throw new ScheduleError('job_failed');
       }
     } catch (e) {
       error =

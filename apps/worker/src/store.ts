@@ -212,15 +212,15 @@ export class Store {
       .run();
   }
 
-  /** Latest job requested for this branch head (any requester), optionally a failure. */
+  /** Latest job requested for this branch head and origin, optionally a failure. */
   lastJob(key: HeadKey, failure?: { codes: string[]; since: number }) {
     return this.db
       .select({ id: jobs.id, state: jobs.state })
       .from(jobs)
       .where(
         and(
-          // An unattended clone failure must never deny a viewer a retry.
-          key.scheduled ? undefined : eq(jobs.scheduled, false),
+          // Keep the scheduler's cooldowns and retry budget independent of user failures.
+          eq(jobs.scheduled, key.scheduled ?? false),
           eq(jobs.instance, key.instance),
           eq(jobs.projectId, key.projectId),
           eq(jobs.branch, key.branch),

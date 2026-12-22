@@ -320,6 +320,7 @@ describe('hardened clone', () => {
     ['Failed to connect to example.test port 443', 'connection_failed'],
     ['OpenSSL SSL_read: SSL_ERROR_SYSCALL, errno 0', 'connection_lost'],
     ['SSL certificate problem: self-signed certificate', 'tls_certificate'],
+    ['SSL: no alternative certificate subject name matches target host name', 'tls_certificate'],
     ['server verification failed: certificate signer not trusted', 'tls_certificate'],
     ['fatal: early EOF', 'connection_lost'],
     ['No space left on device', 'disk_full'],

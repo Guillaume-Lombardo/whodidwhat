@@ -6,6 +6,7 @@ import { join } from 'node:path';
 import { tmpdir } from 'node:os';
 import { getCACertificates, setDefaultCACertificates } from 'node:tls';
 import {
+  ALGO_VERSION,
   analyses,
   checkpoints,
   DB_FILE,
@@ -84,6 +85,68 @@ describe('scheduled refresh', () => {
     expect(startSchedule([], store, queue)).toBeUndefined();
     expect(rows()).toEqual([]);
     expect(vi.getTimerCount()).toBe(0);
+    expect(get).not.toHaveBeenCalled();
+  });
+
+  it('protects the current replacement across queue cleanup and interval changes', async () => {
+    vi.useFakeTimers();
+    const config = target();
+    const sha = 'a'.repeat(40);
+    vi.spyOn(globalThis, 'fetch')
+      .mockResolvedValueOnce(
+        Response.json({ id: 101, path_with_namespace: 'group/app', default_branch: 'main' }),
+      )
+      .mockResolvedValueOnce(Response.json({ name: 'main', commit: { id: sha } }));
+    const key = {
+      instance: config.instance,
+      projectId: config.projectId,
+      branch: 'main',
+      sha,
+      algoVersion: ALGO_VERSION,
+      rulesHash: queue.rulesHash,
+    };
+    const meta = { gitVersion: 'test', firstParentCommits: 1 };
+    vi.spyOn(queue, 'enqueueScheduled').mockImplementation(() => {
+      // A force refresh replaces the original after publication but before queue release.
+      for (const id of ['scheduled', 'forced']) {
+        store.createJob({
+          ...key,
+          id,
+          expectedSha: sha,
+          scheduled: id === 'scheduled',
+          force: id === 'forced',
+        });
+        store.publish(id, store.beginAnalysis(key, meta, 1), 10);
+      }
+      return Promise.resolve('scheduled');
+    });
+    stop = startSchedule([config], store, queue);
+    await vi.advanceTimersByTimeAsync(1);
+    const analysisId = store.readyAnalysis(key)?.id;
+    expect(analysisId).toBeDefined();
+    expect(db.select().from(jobs).get()?.analysisId).toBeNull();
+    expect(rows()[0]).toMatchObject({ state: 'updated', analysisId, failures: 0 });
+    stop?.();
+    stop = startSchedule([{ ...config, intervalMs: intervalMs * 2 }], store, queue);
+    expect(store.purgeExpired(3600000).analyses).toBe(0);
+    expect(rows()[0]).toMatchObject({ analysisId, nextAt: Date.now(), intervalMs: intervalMs * 2 });
+  });
+
+  it('backs off after repeated worker interruptions even across restarts', async () => {
+    vi.useFakeTimers();
+    const get = vi.spyOn(globalThis, 'fetch');
+    startSchedule([target()], store, queue)?.();
+    for (let i = 1; i <= 2; i++) {
+      db.update(schedules).set({ state: 'running' }).run();
+      startSchedule([target()], store, queue)?.();
+      expect(rows()[0]).toMatchObject({
+        error: 'interrupted',
+        failures: i,
+        nextAt: Date.now() + (i === 1 ? 0 : 4 * intervalMs),
+      });
+    }
+    stop = startSchedule([target()], store, queue);
+    await vi.advanceTimersByTimeAsync(3 * intervalMs);
     expect(get).not.toHaveBeenCalled();
   });
 

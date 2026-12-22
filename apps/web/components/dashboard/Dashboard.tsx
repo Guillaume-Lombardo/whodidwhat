@@ -169,7 +169,14 @@ export function Dashboard({
     try {
       const status = await launchAnalysis(projectId, branch);
       lastStatus.current = status;
-      setLoad({ state: 'loaded', view: { status, data: null } });
+      setLoad((prev) => ({
+        state: 'loaded',
+        view: {
+          status,
+          data: null,
+          schedule: prev.state === 'loaded' ? prev.view.schedule : undefined,
+        },
+      }));
       setRound((r) => r + 1);
     } catch (err) {
       if (isSessionEnded(err)) setLoad({ state: 'session_ended' });
@@ -233,7 +240,14 @@ export function Dashboard({
             disabled={isActive(refresh)}
             onStarted={(next) => {
               lastStatus.current = next;
-              setLoad({ state: 'loaded', view: { status: next, data } });
+              setLoad((prev) => ({
+                state: 'loaded',
+                view: {
+                  status: next,
+                  data,
+                  schedule: prev.state === 'loaded' ? prev.view.schedule : undefined,
+                },
+              }));
               setRound((r) => r + 1);
             }}
           />

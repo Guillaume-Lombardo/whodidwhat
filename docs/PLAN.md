@@ -268,8 +268,8 @@ documented and versioned rules, not enterprise-critical. Repos < 10k commits eac
 ## 4. Architecture
 - **Scheduler (lot 19).** Migration 0008 distinguishes unattended jobs and records one
   deadline and outcome per configured target. One worker serializes background checks and
-  gives queued users priority, including the last queue slot. Scheduled failures cannot
-  impose user cooldowns. Both origins use the same replay and limits, with separate
+  gives queued users priority, including the last queue slot. Scheduled and interactive failures
+  have separate cooldowns and retry budgets. Both origins use the same replay and limits, with separate
   requester keys. User-forced jobs still require full replay. A successful scheduled check
   protects the matching analysis from age-based purge until the next deadline plus 15 minutes.
   Same-key replacements inherit protection. Superseded heads still expire.

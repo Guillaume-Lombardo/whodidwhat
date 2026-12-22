@@ -392,6 +392,22 @@ describe('job queue', () => {
     expect(q.enqueue(request()).state).toBe('queued');
   });
 
+  it('keeps interactive timeouts out of the scheduler retry budget and cooldown', async () => {
+    const q = makeQueue({
+      maxRetriesPerUser: 0,
+      clone: (req) =>
+        req.username === 'alice'
+          ? Promise.reject(new CloneError('timeout'))
+          : Promise.resolve({ gitDir: dir, sha: SHA_A }),
+    });
+    q.enqueue(request({ force: true }));
+    await q.whenIdle();
+    expect(jobRow(await q.enqueueScheduled(background()))).toMatchObject({
+      scheduled: true,
+      state: 'done',
+    });
+  });
+
   it('a full refresh waits for a running incremental replay and rebuilds', async () => {
     const release = gate();
     const entered = gate();
