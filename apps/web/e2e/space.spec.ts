@@ -35,10 +35,9 @@ test('private selections, favourite branches and shareable UTC comparisons', asy
   await expect(page.getByTestId('summary')).toContainText('platform/api');
   await save(title);
   await page.goto(BASE + '/dashboard?p=101:main');
-  await button('☆ Pin branch').click();
-  await expect(button('★ Unpin branch')).toBeVisible();
   await page.getByRole('radio', { name: 'Languages' }).click();
-  await save('API languages');
+  await button('Save selection').click();
+  await page.getByLabel('Selection name').fill('API languages');
   await button('Compare dates').press('Enter');
   await page.getByLabel('Date A').fill('2023-12-01');
   await page.getByLabel('Date B').fill('2024-02-14');
@@ -46,6 +45,20 @@ test('private selections, favourite branches and shareable UTC comparisons', asy
   await expect(page.getByText(/Dates limited to the timeline/)).toBeVisible();
   await expect(comparison).toContainText('TypeScript');
   await expect(comparison).not.toContainText('Infinity');
+  // A concurrent edit must not lose the draft, grouping or comparison on retry.
+  const second = await page.context().newPage();
+  await second.goto(page.url());
+  await second.getByRole('button', { name: '☆ Pin branch' }).click();
+  await expect(second.getByRole('button', { name: '★ Unpin branch' })).toBeVisible();
+  await second.close();
+  await button('Save').click();
+  await expect(page.getByText(/changed elsewhere/)).toBeVisible();
+  await expect(button('★ Unpin branch')).toBeVisible();
+  await expect(page.getByLabel('Selection name')).toHaveValue('API languages');
+  await expect(page.getByLabel('Date B')).toHaveValue('2024-02-14');
+  await expect(comparison).toContainText('TypeScript');
+  await button('Save').click();
+  await expect(page.getByText('Saved to your personal space')).toBeVisible();
   await shot('compare-light');
   await button('Sign out').click();
   await expect(page.getByLabel('Access token')).toBeVisible();
@@ -108,6 +121,17 @@ test('private selections, favourite branches and shareable UTC comparisons', asy
   await share.click();
   await expect(comparison).toBeVisible();
   await expect(page.getByLabel('Date A')).toHaveValue('2024-03-01');
+  // A partially specified link still uses combined controls with one named branch.
+  await page.goto(BASE + '/dashboard?p=101:main&p=111');
+  await page.getByRole('radio', { name: 'Projects' }).click();
+  await expect(page.getByTestId('summary')).toContainText('platform/api');
+  await save('One explicit branch');
+  await page.goto(BASE);
+  await link('One explicit branch').click();
+  await expect(page.getByRole('radio', { name: 'Projects' })).toHaveAttribute(
+    'aria-checked',
+    'true',
+  );
   await page.goto(BASE);
   await expect(link(renamed)).toBeVisible();
   await shot('space-dark');

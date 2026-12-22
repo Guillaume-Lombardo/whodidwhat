@@ -24,7 +24,7 @@ import { closeDb } from '../lib/db';
 import { type ImportReport, type PeopleDoc, teamKey } from '../lib/people';
 import type { PeopleState, PeopleView } from '../lib/people-api';
 import { readPeople } from '../lib/people-store';
-import { PEOPLE_PER_USER_LIMIT, resetRateLimits } from '../lib/rate-limit';
+import { PEOPLE_PER_USER_LIMIT, resetRateLimits, SPACE_OPENS_PER_USER } from '../lib/rate-limit';
 import type { AggregateView, DashboardData } from '../lib/types';
 import {
   type FakeGitLab,
@@ -981,6 +981,21 @@ describe('personal space', () => {
     } finally {
       token.active = undefined;
     }
+  });
+
+  it('limits fresh checks per user across tokens without blocking edits or listing', async () => {
+    const mine = await cookieFor(GOOD);
+    const other = await cookieFor(OTHER);
+    const { items, revision } = (await (
+      await request(mine, 'POST', { op: 'pin', entry: entries[0], revision: null })
+    ).json()) as Space;
+    for (let i = 0; i < SPACE_OPENS_PER_USER; i++)
+      expect((await request(mine, 'GET', undefined, items[0]?.id)).status).toBe(200);
+    const limited = await request(other, 'GET', undefined, items[0]?.id);
+    expect(limited.status).toBe(429);
+    expect(Number(limited.headers.get('Retry-After'))).toBeGreaterThan(0);
+    expect((await request(other)).status).toBe(200);
+    expect((await request(other, 'DELETE', { revision })).status).toBe(200);
   });
 
   it('checks branches afresh on every open, even with a warm grant or a different token', async () => {

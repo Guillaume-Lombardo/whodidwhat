@@ -181,6 +181,8 @@ projects and dates puts the instance, project ids, branches and dates in the URL
 may appear in browser history and proxy logs. Private selection names and settings stay
 out of shared links. Home's *Export personal data* downloads the saved items as JSON.
 *Delete personal space* removes the entire row, independently of *People & teams*.
+SQLite may retain traces in unused pages or its write-ahead log. Deleting a row does
+not erase earlier backups.
 
 **Export:** *Export JSON* on the *People & teams* page downloads the viewer's configuration (the
 same names and emails); it is only created on that explicit click. Administrators can back up

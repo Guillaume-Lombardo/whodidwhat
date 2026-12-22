@@ -28,11 +28,24 @@ export function Compare({
   selection: string;
 }) {
   const [open, setOpen] = useState(!!dates);
-  const [a, setA] = useState(dates ? date(dates[0]) : isoDay(data.period?.[0] ?? 0));
-  const [b, setB] = useState(dates ? date(dates[1]) : isoDay(data.period?.[1] ?? 0));
+  const [a, setA] = useState(dates ? date(dates[0]) : '');
+  const [b, setB] = useState(dates ? date(dates[1]) : '');
   const [all, setAll] = useState(false);
   const draft = comparisonDates(a, b);
-  if (!open) return <Button onClick={() => setOpen(true)}>Compare dates</Button>;
+  if (!open)
+    return (
+      <Button
+        disabled={!data.period}
+        onClick={() => {
+          if (!data.period) return;
+          setA(isoDay(data.period[0]));
+          setB(isoDay(data.period[1]));
+          setOpen(true);
+        }}
+      >
+        Compare dates
+      </Button>
+    );
   const timeline = data.timeline;
   const clamped =
     dates && timeline && (dates[0] * DAY_MS < timeline[0] || dates[1] * DAY_MS > timeline[1]);

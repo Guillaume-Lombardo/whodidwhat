@@ -48,7 +48,7 @@ function settingsFor(value: unknown, entries: Branch[], instance: string): Setti
   const { by, top, teamLevel, teamFilter, bucket, axis, filters } = record(value);
   const grouping = GROUP_BYS.find((g) => g === by);
   const size = BUCKET_CHOICES.find((b) => b === bucket);
-  const single = entries.length === 1;
+  const single = entries.length === 1 && record(value).combined !== true;
   if (
     !grouping ||
     !size ||
@@ -86,6 +86,7 @@ function settingsFor(value: unknown, entries: Branch[], instance: string): Setti
   )
     tooLarge();
   return {
+    combined: !single,
     by: grouping,
     top,
     bucket: size,

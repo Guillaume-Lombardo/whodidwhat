@@ -181,6 +181,33 @@ test.describe('people & teams', () => {
     await expect(table.getByText('Engineering', { exact: true })).toBeVisible();
     await page.getByRole('combobox', { name: 'Team level' }).selectOption({ label: 'Engineering' });
     await expect(table.getByText('Frontend', { exact: true })).toBeVisible();
+
+    // Reopening a saved view uses the viewer's hierarchy and merged identities.
+    await page
+      .getByRole('combobox', { name: 'Filter by team' })
+      .selectOption({ label: 'Engineering' });
+    await page.getByRole('button', { name: 'Save selection' }).click();
+    await page.getByLabel('Selection name').fill('Engineering branches');
+    await page.getByLabel('Selection name').press('Enter');
+    await expect(page.getByText('Saved to your personal space')).toBeVisible();
+    await page.goto(BASE);
+    const saved = page.getByRole('link', { name: 'Engineering branches' });
+    await saved.click();
+    await page.getByRole('button', { name: 'Compare dates' }).click();
+    await page.getByRole('button', { name: 'Compare', exact: true }).click();
+    const compared = page.getByTestId('comparison');
+    await expect(compared).toContainText('Frontend');
+    await expect(compared).not.toContainText('Unassigned');
+    await page.getByRole('radio', { name: 'People', exact: true }).click();
+    await expect(compared).toContainText('Alice M.');
+    await page.goto(BASE);
+    page.once('dialog', (d) => d.accept());
+    await page
+      .getByRole('listitem')
+      .filter({ has: saved })
+      .getByRole('button', { name: 'Delete' })
+      .click();
+    await expect(saved).toHaveCount(0);
   });
 });
 

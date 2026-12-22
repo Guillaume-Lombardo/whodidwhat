@@ -6,6 +6,8 @@ export interface Branch {
 }
 
 export interface Settings {
+  /** A combined link can contain just one explicit branch plus ignored bare ids. */
+  combined?: boolean;
   by: GroupBy;
   teamLevel: string;
   teamFilter: string;

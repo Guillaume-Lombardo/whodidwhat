@@ -4,7 +4,7 @@ import { mapLimit, toProject } from '@/lib/gitlab/api';
 import { GitLabError, type GitLabClient } from '@/lib/gitlab/client';
 import { withOriginCheck } from '@/lib/origin';
 import { ownerOf, peopleDatabase, readJsonBody } from '@/lib/people-api';
-import { takeSpaceChange } from '@/lib/rate-limit';
+import { takeSpaceChange, takeSpaceOpen } from '@/lib/rate-limit';
 import type { SessionData } from '@/lib/session';
 import { type OpenView, spaceOwner } from '@/lib/space';
 import { changeSpace, readSpace } from '@/lib/space-store';
@@ -24,12 +24,25 @@ async function verifyUser(client: GitLabClient, id: number) {
     throw new GitLabError('unauthorized', 'Session changed.');
 }
 
+function checkLimit(wait: number | null) {
+  if (wait !== null)
+    throw new RequestError(
+      429,
+      'rate_limited',
+      'Too many personal space requests. Try again later.',
+      {
+        'Retry-After': String(wait),
+      },
+    );
+}
+
 export function GET(request: Request) {
   return withGitLab(request, async (client, session) => {
     const owner = ownerFor(request, session);
+    const id = new URL(request.url).searchParams.get('open');
+    if (id !== null) checkLimit(takeSpaceOpen(spaceOwner(owner.instance, owner.userId)));
     await verifyUser(client, owner.userId);
     const space = readSpace(peopleDatabase(), owner);
-    const id = new URL(request.url).searchParams.get('open');
     if (id === null) return space;
     const item = space.items.find((i) => i.id === id);
     if (!item) throw new RequestError(404, 'not_found', 'Saved item unavailable.');
@@ -54,11 +67,7 @@ export function GET(request: Request) {
 const mutate = (erase: boolean) => (request: Request) =>
   withGitLab(request, async (client, session) => {
     const owner = ownerFor(request, session);
-    const wait = takeSpaceChange(spaceOwner(owner.instance, owner.userId));
-    if (wait !== null)
-      throw new RequestError(429, 'rate_limited', 'Too many changes. Try again later.', {
-        'Retry-After': String(wait),
-      });
+    checkLimit(takeSpaceChange(spaceOwner(owner.instance, owner.userId)));
     const input = await readJsonBody(request, erase ? 4096 : 64 * 1024);
     await verifyUser(client, owner.userId);
     return changeSpace(peopleDatabase(), owner, input, erase);

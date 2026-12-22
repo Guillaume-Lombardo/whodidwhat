@@ -66,6 +66,10 @@ class Limiter {
 const signIn = new Limiter(PER_CLIENT_LIMIT, GLOBAL_LIMIT);
 const peopleChanges = new Limiter(PEOPLE_PER_USER_LIMIT, PEOPLE_GLOBAL_LIMIT);
 const spaceChanges = new Limiter(PEOPLE_PER_USER_LIMIT, PEOPLE_GLOBAL_LIMIT);
+// Each open can require up to two fresh GitLab calls per branch.
+export const SPACE_OPENS_PER_USER = 15;
+const spaceOpens = new Limiter(SPACE_OPENS_PER_USER, 150);
+export const takeSpaceOpen = (key: string) => spaceOpens.take(key, Date.now());
 export const takeSpaceChange = (key: string) => spaceChanges.take(key, Date.now());
 
 /**
@@ -99,4 +103,5 @@ export function resetRateLimits(): void {
   signIn.reset();
   peopleChanges.reset();
   spaceChanges.reset();
+  spaceOpens.reset();
 }

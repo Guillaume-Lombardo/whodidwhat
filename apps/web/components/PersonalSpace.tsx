@@ -46,6 +46,7 @@ export function PersonalSpace({
   const [opened, setOpened] = useState<OpenView | null>(null);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState('');
+  const [conflict, setConflict] = useState(false);
   useEffect(() => {
     const controller = new AbortController();
     const url = open ? '/api/space?open=' + encodeURIComponent(open) : '/api/space';
@@ -71,6 +72,7 @@ export function PersonalSpace({
     if (!space || busy) return false;
     setBusy(true);
     setError('');
+    setConflict(false);
     try {
       const updated = await apiFetch<Space>('/api/space', {
         method: op.op === 'clear' ? 'DELETE' : 'POST',
@@ -80,6 +82,17 @@ export function PersonalSpace({
       setSpace(updated);
       return true;
     } catch (err) {
+      // Never replay a stale write. Refresh the list without losing the dashboard or draft.
+      if (err instanceof ApiError && err.code === 'stale') {
+        const latest = await apiFetch<Space>('/api/space', {
+          headers: { 'x-space-owner': owner },
+        }).catch(() => null);
+        if (latest) {
+          setSpace(latest);
+          setConflict(true);
+          return false;
+        }
+      }
       setError(err instanceof ApiError ? err.message : 'Could not save your changes.');
       return false;
     } finally {
@@ -88,6 +101,11 @@ export function PersonalSpace({
   }
   return (
     <Context.Provider value={{ space, opened, busy, change }}>
+      {conflict && (
+        <Alert tone="warning">
+          Your personal space changed elsewhere. Check the updated list and try again.
+        </Alert>
+      )}
       {error && (
         <div className="mb-3">
           <Alert>
@@ -211,12 +229,13 @@ export function SpaceList() {
 
 export function SaveView({ entries, settings }: { entries: Branch[]; settings: Settings }) {
   const { space, opened, busy, change } = useSpace();
-  const [target, setTarget] = useState(opened?.item.name ? opened.item.id : '');
+  const [selected, setTarget] = useState(opened?.item.name ? opened.item.id : '');
   const [name, setName] = useState(opened?.item.name ?? '');
   const [editing, setEditing] = useState(false);
   const [saved, setSaved] = useState(false);
   if (!space) return null;
   const views = space.items.filter((i) => i.name);
+  const target = views.some((v) => v.id === selected) ? selected : '';
   const entry = entries.length === 1 ? entries[0] : undefined;
   const pin =
     entry &&

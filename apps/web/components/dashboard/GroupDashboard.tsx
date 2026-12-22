@@ -283,7 +283,7 @@ export function GroupDashboard({
       )}
       <SaveView
         entries={opened?.item.entries ?? entries}
-        settings={{ by, top, bucket, filters, teamFilter, teamLevel, axis: 'time' }}
+        settings={{ combined: true, by, top, bucket, filters, teamFilter, teamLevel, axis: 'time' }}
       />
       {view?.data && (
         <Compare data={view.data} dates={dates} onChange={setDates} selection={selection} />

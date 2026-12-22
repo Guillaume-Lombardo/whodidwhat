@@ -26,8 +26,8 @@ export function SavedDashboard({
       </p>
       {!!unavailable.length && (
         <Alert tone="warning">
-          Unavailable with this token and left out of the dashboard. Your saved branches are
-          unchanged.
+          These branches are unavailable or could not be checked. Reload to try again. Your saved
+          branches are unchanged.
           <ul className="wrap-anywhere">
             {unavailable.map((e) => (
               <li key={e.id}>
@@ -38,7 +38,7 @@ export function SavedDashboard({
         </Alert>
       )}
       {first &&
-        (item.entries.length === 1 ? (
+        (item.entries.length === 1 && !item.settings?.combined ? (
           <Dashboard
             instance={instance}
             projectId={first.id}
