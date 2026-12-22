@@ -351,7 +351,7 @@ function Charts({ data }: { data: DashboardData }) {
   const onZoom = useCallback(
     (event: unknown) => {
       // Slider events carry start/end, scroll zooms a batch of them: percentages of the data
-      // extent (first to last bucket, or commit 0 to n - 1).
+      // extent (whole UTC days, or commit 0 to n - 1).
       const e = event as {
         start?: number;
         end?: number;
@@ -382,7 +382,7 @@ function Charts({ data }: { data: DashboardData }) {
   );
   const handlers = useMemo(() => ({ datazoom: onZoom }), [onZoom]);
 
-  // The ownership stack stays fixed while dragging, except when Auto changes buckets.
+  // Snap the time chart to whole days after the debounce. Leave a commit drag untouched.
   const areaOption = useMemo(
     () =>
       areaChart(
@@ -394,7 +394,7 @@ function Charts({ data }: { data: DashboardData }) {
         periodRef.current,
         axis === 'commit' ? data.commits : undefined,
       ),
-    [cube, options, theme, hidden, rebuild, bucket],
+    [cube, options, theme, hidden, rebuild, bucket, axis === 'time' ? period : null],
   );
   const { bars, rows, periodTotal } = useMemo(
     () => visibleSummary(result, hidden),

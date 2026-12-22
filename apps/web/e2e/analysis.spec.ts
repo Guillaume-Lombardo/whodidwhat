@@ -6,6 +6,7 @@ import {
   openDatabase,
   rulesHash,
 } from '@whodidwhat/core/db';
+import { emptyPeopleDoc, groupIdentities } from '../lib/people';
 import { BASE, expect, signIn, test } from './helpers';
 
 /**
@@ -127,4 +128,67 @@ test.describe('analysis and dashboard', () => {
     ).toBeVisible();
     await expect(page.getByTestId('summary')).toHaveCount(0);
   });
+});
+
+test('the right edge of ownership stops on the selected day', async ({ page }) => {
+  await signIn(page);
+  const identities = [{ id: 0, name: 'Alice', email: 'alice@example.com' }];
+  const days = [0, 1, 2].map((i) => Date.parse('2025-01-01') / 86_400_000 + i);
+  const analysis = {
+    projectId: 101,
+    branch: 'main',
+    sha: 'a'.repeat(40),
+    publishedAt: 0,
+    commits: 3,
+    durationMs: 1,
+  };
+  const hash = await page.locator('footer').getAttribute('data-rules-hash');
+  const data = {
+    analysis,
+    identities,
+    languages: ['Python'],
+    groups: groupIdentities(identities, emptyPeopleDoc()),
+    commits: {
+      time: days.map((d) => d * 86_400),
+      sha: ['a', 'b', 'c'],
+      author: [0, 0, 0],
+      merge: [0, 0, 0],
+    },
+    deltas: days.map((_, i) => [i, 0, 0, 1]),
+    churn: days.map((d) => [d, 0, 0, 1, 0]),
+    excludedLines: 0,
+  };
+  await page.route('**/api/analyses/data?**', (route) =>
+    route.fulfill({ json: { status: { state: 'ready', ...analysis, rulesHash: hash }, data } }),
+  );
+  await page.goto(`${BASE}/dashboard?p=101:main`);
+  const chart = page.getByRole('img', { name: /Stacked area chart/ });
+  const canvas = chart.locator('canvas');
+  await expect(canvas).toBeVisible();
+  const reads: string[] = [];
+  page.on('request', (r) => {
+    if (r.url().includes('/api/analyses/')) reads.push(r.url());
+  });
+  const width = await canvas.evaluate((el) => el.clientWidth);
+  for (const day of ['2', '1']) {
+    await page.getByLabel('To', { exact: true }).fill(`2025-01-0${day}`);
+    await expect(page.getByTestId('summary').locator('tfoot td').nth(1)).toHaveText(day);
+    await canvas.hover({ position: { x: width - 18, y: 120 } });
+    await expect(chart).toContainText('Total shown');
+    await expect(chart).toContainText(`End of Jan ${day}, 2025`);
+    await expect(chart.getByText('Total shown').locator('..')).toHaveText(`Total shown${day}`);
+  }
+
+  // Move the one-day bar a little less than one day.
+  const y = await canvas.evaluate((el) => el.clientHeight - 18);
+  await canvas.dragTo(canvas, {
+    sourcePosition: { x: width * 0.18, y },
+    targetPosition: { x: width * 0.46, y },
+  });
+  await expect(page.getByLabel('From', { exact: true })).toHaveValue('2025-01-02');
+  await expect(page.getByLabel('To', { exact: true })).toHaveValue('2025-01-02');
+  await canvas.hover({ position: { x: width - 18, y: 120 } });
+  await expect(chart).toContainText('End of Jan 2, 2025');
+  await expect(chart.getByText('Total shown').locator('..')).toHaveText('Total shown2');
+  expect(reads).toEqual([]);
 });
